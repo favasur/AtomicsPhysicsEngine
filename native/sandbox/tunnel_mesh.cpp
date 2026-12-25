@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "tunnel.h"
+
 namespace sandbox {
 namespace {
 
@@ -35,17 +37,39 @@ void mixDouble(uint64_t& h, double v) {
   mix64(h, b);
 }
 
-// Tunnel nodes of the world's body that sit on chartId, in store order.
-std::vector<ExcavationRecord> chartNodes(const WorldAdapter& world, const EditStore& store, uint64_t chartId) {
+// Tunnel nodes of the world's body that sit on chartId, in store order. extraNodes are cache-only natural cave
+// nodes (CaveVirtualIdBit set): they join the chart list without ever being written to the store.
+std::vector<ExcavationRecord> chartNodes(const WorldAdapter& world, const EditStore& store, uint64_t chartId,
+                                         const std::vector<ExcavationRecord>* extraNodes = nullptr) {
   std::vector<ExcavationRecord> out;
-  for (const ExcavationRecord& n : store.tunnelNodes(world)) {
-    if (n.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) continue;
-    if (!(n.radius > 0.0) || !std::isfinite(n.radius) || !std::isfinite(n.height) || !std::isfinite(n.collapse)) continue;
+  auto accept = [&](const ExcavationRecord& n, bool natural) {
+    if (n.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) return;
+    if (!(n.radius > 0.0) || !std::isfinite(n.radius) || !std::isfinite(n.height) || !std::isfinite(n.collapse)) return;
+    if (natural && ((n.id & CaveVirtualIdBit) == 0 || n.id == 0)) return;
+    if (!natural && (n.id & CaveVirtualIdBit) != 0) return;
     const PlanetAnchor a{ n.nx, n.ny, n.nz, n.height };
-    if (world.chartOf(a).id != chartId) continue;
+    if (world.chartOf(a).id != chartId) return;
     out.push_back(n);
+  };
+  for (const ExcavationRecord& n : store.tunnelNodes(world)) accept(n, false);
+  if (extraNodes != nullptr) {
+    for (const ExcavationRecord& n : *extraNodes) {
+      if (n.body != static_cast<uint8_t>(world.body())) continue;
+      accept(n, true);
+    }
   }
   return out;
+}
+
+uint64_t hash64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+double unitHash(uint64_t h) {
+  return static_cast<double>(hash64(h) >> 11) * (1.0 / 9007199254740992.0);
 }
 
 // One connected group of node indices (a drift, hall or chamber) with its stable key (smallest node id).
@@ -173,11 +197,31 @@ void buildGroupGeometry(const WorldAdapter& world, uint64_t chartId, const std::
     ux /= ul;
     uy /= ul;
     uz /= ul;
-    const double R = nl.rec.radius;
+    const double baseR = nl.rec.radius;
+    const bool natural = (nl.rec.id & CaveVirtualIdBit) != 0;
+    const uint64_t nodeHash = hash64(nl.rec.id ^ 0x452821e638d01377ull);
+    auto sampleAtPoint = [&](double x, double z, double y) {
+      const PlanetAnchor vertexAnchor = world.anchorAt(nl.chart, x, z, y);
+      PlanetAnchor flat = vertexAnchor;
+      flat.height = 0.0;
+      const double ground = world.groundHeight(flat);
+      const double depth = std::isfinite(ground) ? std::max(0.0, ground - y) : 0.0;
+      const double ln = std::sqrt(vertexAnchor.nx * vertexAnchor.nx + vertexAnchor.ny * vertexAnchor.ny +
+                                  vertexAnchor.nz * vertexAnchor.nz);
+      const D3 dir = ln > 1e-12 ? D3{ vertexAnchor.nx / ln, vertexAnchor.ny / ln, vertexAnchor.nz / ln } : D3{ 0, 1, 0 };
+      return sampleAt(world, dir, depth);
+    };
     for (int s = 0; s < TunnelMeshSides; s++) {
       const double a = 2.0 * Pi * static_cast<double>(s) / static_cast<double>(TunnelMeshSides);
       const double ca = std::cos(a), sa = std::sin(a);
       const double ox = sx * ca + ux * sa, oy = sy * ca + uy * sa, oz = sz * ca + uz * sa;
+      double R = baseR;
+      if (natural) {
+        // Natural caves: the sampled rock at the nominal ring point controls the wall cross-section, so a ring
+        // that crosses a strata contact changes shape across the contact. Player tunnel rings skip this branch.
+        const GeologySample nominal = sampleAtPoint(nl.x + ox * R, nl.z + oz * R, nl.h + oy * R);
+        R *= naturalCaveWallScale(nominal.rock, a, s, TunnelMeshSides, nodeHash);
+      }
       TunnelMeshVertex& v = rings[k][static_cast<std::size_t>(s)];
       v.x = nl.x + ox * R;
       v.y = nl.h + oy * R;
@@ -187,15 +231,8 @@ void buildGroupGeometry(const WorldAdapter& world, uint64_t chartId, const std::
       v.ny = static_cast<float>(oy);
       v.nz = static_cast<float>(oz);
       flipNormalTowardCenterline(v, nl.x, nl.h, nl.z);
-      const PlanetAnchor vertexAnchor = world.anchorAt(nl.chart, v.x, v.z, v.y);
-      PlanetAnchor flat = vertexAnchor;
-      flat.height = 0.0;
-      const double ground = world.groundHeight(flat);
-      const double depth = std::isfinite(ground) ? std::max(0.0, ground - v.y) : 0.0;
-      const double ln = std::sqrt(vertexAnchor.nx * vertexAnchor.nx + vertexAnchor.ny * vertexAnchor.ny +
-                                  vertexAnchor.nz * vertexAnchor.nz);
-      const D3 dir = ln > 1e-12 ? D3{ vertexAnchor.nx / ln, vertexAnchor.ny / ln, vertexAnchor.nz / ln } : D3{ 0, 1, 0 };
-      const GeologySample sample = sampleAt(world, dir, depth);
+      // Exposed ores: sampleAt at the final modulated wall point colours strata and ore discs where the wall cuts them.
+      const GeologySample sample = sampleAtPoint(v.x, v.z, v.y);
       float rgb[3] = {};
       tunnelColour(sample, rgb);
       v.r = rgb[0];
@@ -238,6 +275,40 @@ void buildGroupGeometry(const WorldAdapter& world, uint64_t chartId, const std::
 
 }  // namespace
 
+double naturalCaveWallScale(RockType rock, double angle, int side, int sides, uint64_t nodeHash) {
+  if (!std::isfinite(angle) || sides <= 0 || side < 0) return 1.0;
+  const double sa = std::sin(angle);
+  const double h0 = unitHash(nodeHash ^ 0x243f6a8885a308d3ull);
+  const double hSide = unitHash(nodeHash ^ (0x13198a2e03707344ull * (static_cast<uint64_t>(side) + 1ull)));
+  double scale = 1.0;
+  switch (rock) {
+    case RockType::Sedimentary: {
+      // Flat bedded ceilings and floors with stepped ledges: compress the vertical extremes and quantize them.
+      const double flat = 1.0 - 0.20 * sa * sa;
+      const double quant = std::floor((sa + 1.0) * 3.0 + h0) / 3.0;  // 0..2 steps
+      scale = flat + 0.12 * (quant - 1.0);
+      break;
+    }
+    case RockType::Metamorphic: {
+      // Tilted angular slot: an elongated cross-section rotated off the vertical, quantized into facets.
+      const double tilt = 0.45 + 0.70 * h0;
+      const double slot = std::fabs(std::cos(angle - tilt));
+      const double q = std::floor(slot * 4.0 + 0.5) / 4.0;
+      scale = 0.80 + 0.36 * q;
+      break;
+    }
+    case RockType::Igneous:
+    case RockType::DeepBasalt: {
+      // Rough blocky walls and a domed ceiling into cooling pockets; deep basalt is slightly smoother and more domed.
+      const bool basalt = rock == RockType::DeepBasalt;
+      const double block = std::floor(hSide * 4.0) / 3.0 - 0.5;  // -0.5..0.5 stepped blocks
+      scale = 1.0 + (basalt ? 0.22 : 0.28) * block + (basalt ? 0.10 : 0.08) * sa;
+      break;
+    }
+  }
+  return std::clamp(scale, 0.70, 1.30);
+}
+
 bool flipNormalTowardCenterline(TunnelMeshVertex& v, double cx, double cy, double cz) {
   const double dx = v.x - cx, dy = v.y - cy, dz = v.z - cz;
   const double dot = v.nx * dx + v.ny * dy + v.nz * dz;
@@ -271,10 +342,20 @@ void tunnelColour(const GeologySample& sample, float rgb[3]) {
 }
 
 uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store, uint64_t chartId) {
-  return chartSignature(chartId, chartNodes(world, store, chartId));
+  return tunnelMeshSignature(world, store, std::vector<ExcavationRecord>{}, chartId);
+}
+
+uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store,
+                             const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId) {
+  return chartSignature(chartId, chartNodes(world, store, chartId, &extraTunnelNodes));
 }
 
 void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
+  updateTunnelMesh(world, store, std::vector<ExcavationRecord>{}, chartId, out);
+}
+
+void updateTunnelMesh(const WorldAdapter& world, const EditStore& store,
+                      const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId, TunnelMesh& out) {
   if (out.chart != chartId) {
     out.groups.clear();
     out.vertices.clear();
@@ -288,7 +369,7 @@ void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_
   out.keptGroups = 0;
   out.truncated = false;
   out.nodeCenters.clear();
-  const std::vector<ExcavationRecord> recs = chartNodes(world, store, chartId);
+  const std::vector<ExcavationRecord> recs = chartNodes(world, store, chartId, &extraTunnelNodes);
   out.signature = chartSignature(chartId, recs);  // one chart pass per update, not one per frame
 
   std::vector<NodeLocal> nodes;
@@ -400,12 +481,17 @@ void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_
 }
 
 void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
+  buildTunnelMesh(world, store, std::vector<ExcavationRecord>{}, chartId, out);
+}
+
+void buildTunnelMesh(const WorldAdapter& world, const EditStore& store,
+                     const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId, TunnelMesh& out) {
   out.groups.clear();
   out.vertices.clear();
   out.nodeCenters.clear();
   out.signature = 0;
   out.chart = ~0ull;  // force the cache to start empty
-  updateTunnelMesh(world, store, chartId, out);
+  updateTunnelMesh(world, store, extraTunnelNodes, chartId, out);
 }
 
 bool tunnelMeshNear(const TunnelMesh& mesh, double camX, double camY, double camZ, double range) {

@@ -4,11 +4,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "adapter.h"
+#include "cave_gen.h"
 #include "edit_store.h"
 #include "geology.h"
 #include "interaction.h"
@@ -2719,6 +2722,1044 @@ void testTunnelMesh() {
   check(none.vertices.empty() && none.nodes == 0, "another chart has no tunnel mesh");
 }
 
+bool sameCaveFeature(const sandbox::CaveFeature& a, const sandbox::CaveFeature& b) {
+  return a.key == b.key && a.seed == b.seed && a.type == b.type && a.n.x == b.n.x && a.n.y == b.n.y &&
+         a.n.z == b.n.z && a.depth == b.depth && a.radius == b.radius && a.length == b.length &&
+         a.pillarRadius == b.pillarRadius && a.hasMouth == b.hasMouth;
+}
+
+bool sameMeshVertex(const sandbox::TunnelMeshVertex& a, const sandbox::TunnelMeshVertex& b) {
+  return a.x == b.x && a.y == b.y && a.z == b.z && a.nx == b.nx && a.ny == b.ny && a.nz == b.nz && a.r == b.r &&
+         a.g == b.g && a.b == b.b;
+}
+
+sandbox::ExcavationRecord syntheticNaturalNode(const sandbox::WorldAdapter& world, const sandbox::ChartFrame& chart,
+                                               double x, double z, double height, double depth, double radius,
+                                               uint64_t sampleIndex, uint64_t featureTag = 0x1234567ull) {
+  using namespace sandbox;
+  ExcavationRecord r;
+  r.id = CaveVirtualIdBit | ((featureTag & ((1ull << 51) - 1ull)) << 12) | (sampleIndex & 0xfffu);
+  r.body = static_cast<uint8_t>(world.body());
+  const PlanetAnchor a = world.anchorAt(chart, x, z, height);
+  r.nx = a.nx;
+  r.ny = a.ny;
+  r.nz = a.nz;
+  r.depth = depth;
+  r.height = height;
+  r.radius = radius;
+  r.revision = 1;
+  r.collapse = 0.0;
+  r.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  const double len = std::sqrt(a.nx * a.nx + a.ny * a.ny + a.nz * a.nz);
+  r.ore = static_cast<uint8_t>(sampleAt(world, D3{a.nx / len, a.ny / len, a.nz / len}, depth).ore);
+  return r;
+}
+
+bool sameCaveNode(const sandbox::ExcavationRecord& a, const sandbox::ExcavationRecord& b) {
+  return a.id == b.id && a.body == b.body && a.nx == b.nx && a.ny == b.ny && a.nz == b.nz && a.depth == b.depth &&
+         a.radius == b.radius && a.revision == b.revision && a.height == b.height && a.collapse == b.collapse &&
+         a.kind == b.kind && a.ore == b.ore;
+}
+
+void testCaveGeneratorDescriptors() {
+  using namespace sandbox;
+  RadiusWorld large(600000.0, 0), small(120000.0, 0), moon0(31700.0, 0), moon1(31700.0, 1);
+
+  bool deterministic = true, typeMatches = true, rangesOk = true, keysOk = true;
+  bool seen[3] = {};
+  CaveFeature probe;
+  bool haveProbe = false;
+  for (int j = 0; j < 5; j++) {
+    for (int i = 0; i < 14; i++) {
+      for (int band = 0; band < static_cast<int>(CaveDepthBands); band++) {
+        const CaveFeatureKey key{ 0, 8140 + i, 8170 + j, band };
+        CaveFeature f, again;
+        if (!caveFeatureInCell(large, key, f)) continue;
+        if (!caveFeatureInCell(large, key, again) || !sameCaveFeature(f, again)) deterministic = false;
+        if (f.key != key) keysOk = false;
+        if (cavePassageTypeAt(large, f.n, f.depth) != f.type) typeMatches = false;
+        const int ti = static_cast<int>(f.type);
+        if (ti >= 0 && ti < 3) seen[ti] = true;
+        if (f.type == CavePassageType::Fissure) {
+          if (f.radius < 1.0 - 1e-12 || f.radius > 1.25 + 1e-12 || f.length < 18.0 - 1e-9 || f.length > 32.0 + 1e-9)
+            rangesOk = false;
+        } else if (f.type == CavePassageType::Conduit) {
+          if (f.radius < 1.25 - 1e-12 || f.radius > 1.80 + 1e-12 || f.length < 24.0 - 1e-9 ||
+              f.length > 46.0 + 1e-9)
+            rangesOk = false;
+        } else {
+          if (f.radius < 1.80 - 1e-12 || f.radius > 2.50 + 1e-12 || !(f.pillarRadius > 0.0) || !(f.length > 0.0))
+            rangesOk = false;
+        }
+        if (!haveProbe) {
+          probe = f;
+          haveProbe = true;
+          CaveFeature byDirection;
+          if (!caveFeatureAt(large, f.n, f.depth, byDirection) || !sameCaveFeature(f, byDirection))
+            deterministic = false;
+        }
+      }
+    }
+  }
+  check(haveProbe, "the angular cave cells carry generated natural cave features");
+  check(deterministic && typeMatches && keysOk, "cave features are deterministic and use the strata passage blend");
+  check(seen[0] && seen[1] && seen[2], "fissures, conduits and dissolution chambers all appear");
+  check(rangesOk, "each cave family uses its radius and length range and chambers keep a pillar radius");
+
+  // A feature retained on the 31.7 km moon must also exist at 120 km and 600 km, with the same descriptor.
+  bool gotMoon = false, invariant = true, moonBodyOk = false;
+  CaveFeature moonFeature;
+  for (int j = 8168; j <= 8216 && !gotMoon; j++) {
+    for (int i = 8168; i <= 8216 && !gotMoon; i++) {
+      for (int band = 0; band < static_cast<int>(CaveDepthBands) && !gotMoon; band++) {
+        const CaveFeatureKey key{ 0, i, j, band };
+        CaveFeature f;
+        if (!caveFeatureInCell(moon0, key, f)) continue;
+        gotMoon = true;
+        moonFeature = f;
+        CaveFeature atLarge, atSmall;
+        if (!caveFeatureInCell(large, key, atLarge) || !sameCaveFeature(f, atLarge)) invariant = false;
+        if (!caveFeatureInCell(small, key, atSmall) || !sameCaveFeature(f, atSmall)) invariant = false;
+      }
+    }
+  }
+  check(gotMoon, "the moon radius generates natural cave features");
+  check(invariant, "a cave feature keeps its descriptor across 120 km, 600 km and moon radii");
+  if (gotMoon) {
+    check(moonFeature.depth >= CaveMinDepth && moonFeature.depth < CaveMaxDepth &&
+              moonFeature.key.depthBand >= 0 && moonFeature.key.depthBand < static_cast<int>(CaveDepthBands),
+          "a cave feature sits inside its depth band");
+  }
+
+  bool gotMoonBody = false;
+  for (int j = 8168; j <= 8216 && !gotMoonBody; j++) {
+    for (int i = 8168; i <= 8216 && !gotMoonBody; i++) {
+      for (int band = 0; band < static_cast<int>(CaveDepthBands) && !gotMoonBody; band++) {
+        CaveFeature f;
+        if (caveFeatureInCell(moon1, CaveFeatureKey{ 0, i, j, band }, f)) {
+          gotMoonBody = cavePassageTypeAt(moon1, f.n, f.depth) == f.type &&
+                        f.radius >= 1.0 - 1e-12 && f.radius <= 2.50 + 1e-12;
+          if (gotMoonBody) break;
+        }
+      }
+    }
+  }
+  check(gotMoonBody, "natural caves also generate deterministically on the moon body");
+}
+
+void testCaveStreamCache() {
+  using namespace sandbox;
+  RadiusWorld world(600000.0, 0);
+  CaveFeature chosen;
+  bool found = false;
+  for (int dj = 0; dj < 12 && !found; dj++) {
+    for (int di = 0; di < 12 && !found; di++) {
+      for (int band = 0; band < static_cast<int>(CaveDepthBands) && !found; band++) {
+        CaveFeature f;
+        if (!caveFeatureInCell(world, CaveFeatureKey{ 0, 8186 + di, 8186 + dj, band }, f)) continue;
+        if (f.type == CavePassageType::Chamber) continue;  // its loop does not cross the anchor at radius zero
+        chosen = f;
+        found = true;
+      }
+    }
+  }
+  check(found, "a fissure or conduit feature is found near the test direction");
+  if (!found) return;
+
+  const PlanetAnchor viewer{ chosen.n.x, chosen.n.y, chosen.n.z, -chosen.depth };  // RadiusWorld ground is 0
+  const PlanetAnchor viewerFlat{ viewer.nx, viewer.ny, viewer.nz, 0.0 };
+  CaveStreamCache cache;
+  cache.update(world, viewer);
+  const std::vector<ExcavationRecord>& nodes = cache.nodes();
+  check(!nodes.empty() && cache.stats().nodes == nodes.size() &&
+            cache.stats().featuresLoaded == cache.features().size() && cache.stats().featuresLoaded > 0 &&
+            cache.stats().featuresFound >= cache.stats().featuresLoaded && cache.stats().cellsProbed > 0 &&
+            cache.stats().slotsTested > 0,
+        "the streamed cave cache materialises only the active bubble features");
+  bool chosenLoaded = false;
+  for (const CaveFeature& f : cache.features())
+    if (sameCaveFeature(f, chosen)) chosenLoaded = true;
+  check(chosenLoaded, "the anchor feature is loaded into the cache descriptor list");
+
+  bool inBubble = true, fieldsOk = true, idsOk = true, depthsOk = true;
+  std::vector<uint64_t> ids;
+  ids.reserve(nodes.size());
+  for (const ExcavationRecord& n : nodes) {
+    const PlanetAnchor flat{ n.nx, n.ny, n.nz, 0.0 };
+    const double across = world.distanceMeters(viewerFlat, flat);
+    const double dist = std::hypot(across, viewer.height - n.height);
+    if (!(dist <= CaveActiveRadius + 1e-6)) inBubble = false;
+    if ((n.id & CaveVirtualIdBit) == 0 || n.id == 0) idsOk = false;
+    if (n.body != 0 || n.kind != static_cast<uint8_t>(ExcavationKind::Tunnel) || n.collapse != 0.0 ||
+        n.radius < 1.0 - 1e-9 || n.radius > 2.50 + 1e-9)
+      fieldsOk = false;
+    if (!(n.depth > 0.0) || !near(n.height, -n.depth, 1e-9)) depthsOk = false;
+    ids.push_back(n.id);
+  }
+  std::sort(ids.begin(), ids.end());
+  check(std::adjacent_find(ids.begin(), ids.end()) == ids.end() && idsOk, "virtual cave node ids are set and unique");
+  check(inBubble, "every cached natural cave node centre lies inside the 80 m active bubble");
+  check(fieldsOk && depthsOk, "cached cave nodes are tunnel records with positive depth and family radii");
+
+  // Nodes are sorted by virtual id, whose high bits identify a feature and low bits keep the sample order.
+  // At least one complete resampled chain (the chosen anchor feature) keeps consecutive nodes inside link reach.
+  std::size_t bestChain = 0;
+  bool bestSequential = false, bestLinked = false;
+  for (std::size_t start = 0; start < nodes.size();) {
+    const uint64_t group = nodes[start].id >> 12;
+    std::size_t end = start + 1;
+    while (end < nodes.size() && (nodes[end].id >> 12) == group) end++;
+    if (end - start > bestChain) {
+      bestChain = end - start;
+      bestSequential = true;
+      bestLinked = true;
+      for (std::size_t k = start + 1; k < end; k++) {
+        if ((nodes[k].id & 0xfffu) != (nodes[k - 1].id & 0xfffu) + 1u) bestSequential = false;
+        const ExcavationRecord& a = nodes[k - 1];
+        const ExcavationRecord& b = nodes[k];
+        const double dAcross = world.distanceMeters(PlanetAnchor{ a.nx, a.ny, a.nz, 0.0 },
+                                                    PlanetAnchor{ b.nx, b.ny, b.nz, 0.0 });
+        const double d3 = std::sqrt(dAcross * dAcross + (a.height - b.height) * (a.height - b.height));
+        const double reach = std::max(0.30, 0.25 * (a.radius + b.radius));
+        if (d3 > reach + 1e-9) bestLinked = false;
+      }
+    }
+    start = end;
+  }
+  check(bestChain >= 10 && bestSequential && bestLinked,
+        "consecutive resampled cave nodes stay close enough to link into tunnel chains");
+
+  CaveStreamCache repeat;
+  repeat.update(world, viewer);
+  bool sameNodes = repeat.nodes().size() == nodes.size() && repeat.features().size() == cache.features().size();
+  if (sameNodes) {
+    for (std::size_t i = 0; i < nodes.size() && sameNodes; i++)
+      if (!sameCaveNode(nodes[i], repeat.nodes()[i])) sameNodes = false;
+    for (std::size_t i = 0; i < cache.features().size() && sameNodes; i++)
+      if (!sameCaveFeature(cache.features()[i], repeat.features()[i])) sameNodes = false;
+  }
+  check(sameNodes, "streaming the same viewer twice gives identical cave nodes and features");
+
+  CaveStreamCache tight;
+  tight.update(world, viewer, 6.0);
+  bool tightInside = !tight.nodes().empty() && tight.nodes().size() < nodes.size();
+  for (const ExcavationRecord& n : tight.nodes()) {
+    const double across = world.distanceMeters(viewerFlat, PlanetAnchor{ n.nx, n.ny, n.nz, 0.0 });
+    if (!(std::hypot(across, viewer.height - n.height) <= 6.0 + 1e-6)) tightInside = false;
+  }
+  check(tightInside, "a smaller active radius keeps a strict in-bubble subset of the cave nodes");
+
+  const PlanetAnchor farViewer{ -chosen.n.x, -chosen.n.y, -chosen.n.z, -chosen.depth };
+  const PlanetAnchor farFlat{ farViewer.nx, farViewer.ny, farViewer.nz, 0.0 };
+  cache.update(world, farViewer);
+  bool farInside = true, oldGone = true;
+  for (const ExcavationRecord& n : cache.nodes()) {
+    const double across = world.distanceMeters(farFlat, PlanetAnchor{ n.nx, n.ny, n.nz, 0.0 });
+    if (!(std::hypot(across, farViewer.height - n.height) <= CaveActiveRadius + 1e-6)) farInside = false;
+    if (std::binary_search(ids.begin(), ids.end(), n.id)) oldGone = false;
+  }
+  check(farInside && oldGone, "moving the viewer unloads the old bubble and keeps only the new active nodes");
+
+  cache.clear();
+  check(cache.empty() && cache.nodes().empty() && cache.features().empty() && cache.stats().nodes == 0,
+        "clearing the streamed cave cache drops all active nodes");
+
+  // Natural cave nodes never enter EditStore or the sandbox save file: an empty store saves the same bytes
+  // before and after streaming a non-empty cave bubble.
+  EditStore store;
+  const std::string pathA = "sandbox_caves_empty_a.bin", pathB = "sandbox_caves_empty_b.bin";
+  std::string err;
+  check(saveSandboxFile(pathA, world, store, &err), "the empty sandbox file saves before cave streaming");
+  cache.update(world, viewer);
+  check(!cache.empty() && store.excavationCount() == 0 && store.tunnelNodes(world).empty() && store.revision() == 0,
+        "streaming natural caves never writes nodes into EditStore");
+  check(saveSandboxFile(pathB, world, store, &err), "the sandbox file saves after cave streaming");
+  auto bytesOf = [](const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::string bytesA = bytesOf(pathA), bytesB = bytesOf(pathB);
+  check(!bytesA.empty() && bytesA == bytesB, "untouched natural caves add zero bytes to the sandbox save file");
+  std::remove(pathA.c_str());
+  std::remove(pathB.c_str());
+}
+
+void testCaveWallShapeAndOres() {
+  using namespace sandbox;
+  const double pi = 3.14159265358979323846;
+  bool finiteOk = true, boundsOk = true;
+  const RockType rocks[4] = { RockType::Sedimentary, RockType::Metamorphic, RockType::Igneous, RockType::DeepBasalt };
+  for (uint64_t h = 1; h <= 8; h++) {
+    for (RockType rock : rocks) {
+      for (int s = 0; s < TunnelMeshSides; s++) {
+        const double a = 2.0 * pi * s / TunnelMeshSides;
+        const double sc = naturalCaveWallScale(rock, a, s, TunnelMeshSides, h * 0x9e3779b97f4a7c15ull);
+        if (!std::isfinite(sc)) finiteOk = false;
+        if (sc < 0.70 - 1e-12 || sc > 1.30 + 1e-12) boundsOk = false;
+      }
+    }
+  }
+  check(finiteOk && boundsOk, "natural cave wall modulation stays finite and bounded inside its ring band");
+
+  // Sedimentary: vertical extremes flatten and stepped ledges jump around the ring.
+  const uint64_t sh = 0x243f6a8885a308d3ull;
+  const double sedTop = naturalCaveWallScale(RockType::Sedimentary, pi * 0.5, 2, 10, sh);
+  const double sedSide = naturalCaveWallScale(RockType::Sedimentary, 0.0, 0, 10, sh);
+  check(sedTop < sedSide - 0.03, "sedimentary cave rings flatten ceilings and floors into bedded walls");
+  bool sedStep = false;
+  double prevSed = naturalCaveWallScale(RockType::Sedimentary, 0.0, 0, 10, sh);
+  for (int i = 1; i < 360; i++) {
+    const double cur = naturalCaveWallScale(RockType::Sedimentary, 2.0 * pi * i / 360.0, i % 10, 10, sh);
+    if (std::fabs(cur - prevSed) > 0.03) sedStep = true;
+    prevSed = cur;
+  }
+  check(sedStep, "sedimentary ledges step discretely around the ring");
+
+  // Metamorphic: tilted angular slots are symmetric under a half turn and depend on the tilt axis.
+  bool metaSym = true, metaVaries = false, metaTilted = false;
+  for (uint64_t h = 1; h <= 8; h++) {
+    const double m0 = naturalCaveWallScale(RockType::Metamorphic, 0.0, 0, 10, h);
+    const double m90 = naturalCaveWallScale(RockType::Metamorphic, pi * 0.5, 2, 10, h);
+    if (std::fabs(m0 - m90) > 0.05) metaTilted = true;
+    double lo = 2.0, hi = -1.0;
+    for (int i = 0; i < 120; i++) {
+      const double a = 2.0 * pi * i / 120.0;
+      const double v = naturalCaveWallScale(RockType::Metamorphic, a, i % 10, 10, h);
+      const double vHalf = naturalCaveWallScale(RockType::Metamorphic, a + pi, (i + 60) % 10, 10, h);
+      if (std::fabs(v - vHalf) > 1e-9) metaSym = false;
+      lo = std::min(lo, v);
+      hi = std::max(hi, v);
+    }
+    if (hi - lo > 0.25) metaVaries = true;
+  }
+  check(metaSym && metaVaries && metaTilted,
+        "metamorphic cave rings cut a tilted faceted slot that repeats across opposite walls");
+
+  // Igneous and deep basalt: rough blocky walls and a domed ceiling.
+  double topAvg = 0.0, bottomAvg = 0.0;
+  int topN = 0, bottomN = 0;
+  bool rough = true;
+  for (uint64_t h = 1; h <= 48; h++) {
+    double side[10];
+    for (int s = 0; s < 10; s++) {
+      const double a = 2.0 * pi * s / 10.0;
+      const double sc = naturalCaveWallScale(RockType::Igneous, a, s, 10, h * 0x9e3779b97f4a7c15ull);
+      side[s] = sc;
+      if (std::sin(a) > 0.55) {
+        topAvg += sc;
+        topN++;
+      } else if (std::sin(a) < -0.55) {
+        bottomAvg += sc;
+        bottomN++;
+      }
+    }
+    if (std::fabs(side[0] - side[1]) < 0.01 && std::fabs(side[1] - side[2]) < 0.01) rough = false;
+  }
+  check(topN > 0 && bottomN > 0 && topAvg / topN > bottomAvg / bottomN + 0.03,
+        "igneous cave rings dome the ceiling above the floor");
+  check(rough, "igneous cave rings have rough blocky wall facets");
+  double dbTop = 0.0, dbBottom = 0.0;
+  for (uint64_t h = 1; h <= 48; h++) {
+    for (int s = 0; s < 10; s++) {
+      const double a = 2.0 * pi * s / 10.0;
+      const double sc = naturalCaveWallScale(RockType::DeepBasalt, a, s, 10, h * 0x9e3779b97f4a7c15ull);
+      if (std::sin(a) > 0.55) dbTop += sc;
+      else if (std::sin(a) < -0.55) dbBottom += sc;
+    }
+  }
+  const double topCount = 48.0 * 3.0;
+  check(dbTop / topCount > dbBottom / topCount + 0.03, "deep basalt cave rings keep domed cooling-pocket walls");
+
+  // Natural cave mesh: modulation only on natural ids, sampled ore colours on the modulated wall.
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the natural cave wall mesh check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0.0;
+  const double surface = world.groundHeight(flat);
+  const double height = surface - 5.0;
+  const PlanetAnchor anchor{ n.x, n.y, n.z, height };
+  const ChartFrame chart = world.chartOf(anchor);
+  const LocalPoint local = world.toLocal(anchor);
+  std::vector<ExcavationRecord> extras;
+  extras.push_back(syntheticNaturalNode(world, chart, local.x, local.z, height, 5.0, 1.5, 0));
+  extras.push_back(syntheticNaturalNode(world, chart, local.x + 0.42, local.z, height, 5.0, 1.5, 1));
+  EditStore empty;
+  TunnelMesh naturalMesh;
+  buildTunnelMesh(world, empty, extras, chart.id, naturalMesh);
+  check(naturalMesh.nodes == 2 && naturalMesh.segments == 1 && naturalMesh.groups.size() == 1 &&
+            naturalMesh.vertices.size() == TunnelMeshVerticesPerSegment,
+        "two linked cache-only cave nodes build a natural cave mesh segment");
+  check(naturalMesh.signature == tunnelMeshSignature(world, empty, extras, chart.id) && !naturalMesh.truncated,
+        "the natural cave mesh signature covers cache-only nodes without touching the store");
+  check(empty.excavationCount() == 0 && empty.tunnelNodes(world).empty() && empty.revision() == 0,
+        "building a natural cave mesh writes nothing to EditStore");
+
+  const LocalPoint la = world.toLocal(world.anchorAt(chart, local.x, local.z, height));
+  const LocalPoint lb = world.toLocal(world.anchorAt(chart, local.x + 0.42, local.z, height));
+  bool naturalRadiusOk = true, naturalModulated = false, naturalInward = true, naturalColourOk = true;
+  for (const TunnelMeshVertex& v : naturalMesh.vertices) {
+    const double da = std::sqrt((v.x - la.x) * (v.x - la.x) + (v.y - height) * (v.y - height) +
+                                (v.z - la.z) * (v.z - la.z));
+    const double db = std::sqrt((v.x - lb.x) * (v.x - lb.x) + (v.y - height) * (v.y - height) +
+                                (v.z - lb.z) * (v.z - lb.z));
+    const double r0 = da <= db ? extras[0].radius : extras[1].radius;
+    const double cx0 = da <= db ? la.x : lb.x, cz0 = da <= db ? la.z : lb.z;
+    const double d0 = da <= db ? da : db;
+    if (!(d0 >= 0.70 * r0 - 1e-6 && d0 <= 1.30 * r0 + 1e-6)) naturalRadiusOk = false;
+    if (std::fabs(d0 - r0) > 0.01) naturalModulated = true;
+    if (!(v.nx * (v.x - cx0) + v.ny * (v.y - height) + v.nz * (v.z - cz0) < 0.0)) naturalInward = false;
+    const PlanetAnchor va = world.anchorAt(chart, v.x, v.z, v.y);
+    PlanetAnchor vflat = va;
+    vflat.height = 0.0;
+    const double ground = world.groundHeight(vflat);
+    const double depth = std::isfinite(ground) ? std::max(0.0, ground - v.y) : 0.0;
+    const double ln = std::sqrt(va.nx * va.nx + va.ny * va.ny + va.nz * va.nz);
+    const D3 dir = ln > 1e-12 ? D3{ va.nx / ln, va.ny / ln, va.nz / ln } : D3{ 0, 1, 0 };
+    float rgb[3] = {};
+    tunnelColour(sampleAt(world, dir, depth), rgb);
+    if (!near(v.r, rgb[0], 1e-5) || !near(v.g, rgb[1], 1e-5) || !near(v.b, rgb[2], 1e-5)) naturalColourOk = false;
+  }
+  check(naturalRadiusOk && naturalModulated, "natural cave rings modulate their radius by rock type instead of plain circles");
+  check(naturalInward, "modulated natural cave normals still point toward the centreline");
+  check(naturalColourOk, "modulated natural cave vertex colours come from sampleAt at the wall point");
+
+  TunnelMesh cachedMesh = naturalMesh;
+  updateTunnelMesh(world, empty, extras, chart.id, cachedMesh);
+  check(cachedMesh.rebuiltGroups == 0 && cachedMesh.keptGroups == 1 && cachedMesh.groups.size() == 1 &&
+            cachedMesh.vertices.size() == naturalMesh.vertices.size(),
+        "an unchanged natural cave group keeps its cached mesh");
+  std::vector<ExcavationRecord> changedExtras = extras;
+  changedExtras[1].radius = 1.75;
+  updateTunnelMesh(world, empty, changedExtras, chart.id, cachedMesh);
+  check(cachedMesh.rebuiltGroups == 1 && cachedMesh.keptGroups == 0 && cachedMesh.signature != naturalMesh.signature,
+        "changing a natural cave descriptor rebuilds its group without EditStore involvement");
+
+  // Synthetic extras whose virtual bit is not set are ignored, so store nodes cannot be duplicated through the cache.
+  std::vector<ExcavationRecord> fakeExtras = extras;
+  fakeExtras[0].id &= ~CaveVirtualIdBit;
+  fakeExtras[1].id &= ~CaveVirtualIdBit;
+  TunnelMesh fakeMesh;
+  buildTunnelMesh(world, empty, fakeExtras, chart.id, fakeMesh);
+  check(fakeMesh.nodes == 0 && fakeMesh.vertices.empty() && fakeMesh.groups.empty(),
+        "the cache overload ignores extra records that are not cache-only natural cave nodes");
+
+  // A player tunnel pair in EditStore keeps its exact circular rings and its group is identical in a mesh that also
+  // carries separate natural cave nodes in the same chart.
+  EditStore playerStore;
+  ExcavationRecord pa = extras[0], pb = extras[1];
+  pa.id = pb.id = 0;  // addTunnelNode assigns real store ids
+  pa.ore = pb.ore = 0;
+  check(playerStore.addTunnelNode(world, pa) && playerStore.addTunnelNode(world, pb), "the player tunnel pair is stored");
+  TunnelMesh playerMesh, playerViaOverload;
+  buildTunnelMesh(world, playerStore, chart.id, playerMesh);
+  std::vector<ExcavationRecord> farExtras;
+  farExtras.push_back(syntheticNaturalNode(world, chart, local.x + 5.0, local.z, height, 5.0, 1.5, 0, 0x3333333ull));
+  farExtras.push_back(syntheticNaturalNode(world, chart, local.x + 5.42, local.z, height, 5.0, 1.5, 1, 0x3333333ull));
+  buildTunnelMesh(world, playerStore, farExtras, chart.id, playerViaOverload);
+  check(playerMesh.nodes == 2 && playerMesh.segments == 1 && playerMesh.vertices.size() == TunnelMeshVerticesPerSegment,
+        "the player tunnel pair builds its ordinary mesh");
+  check(playerViaOverload.nodes == 4 && playerViaOverload.groups.size() == 2 &&
+            playerViaOverload.segments == 2,
+        "natural cave nodes in the same chart add a separate group next to the player tunnel group");
+  const uint64_t playerGroupKey = playerMesh.groups.empty() ? 0 : playerMesh.groups[0].key;
+  const TunnelMeshGroup* plainGroup = nullptr;
+  const TunnelMeshGroup* mixedGroup = nullptr;
+  for (const TunnelMeshGroup& g : playerMesh.groups)
+    if (g.key == playerGroupKey) plainGroup = &g;
+  for (const TunnelMeshGroup& g : playerViaOverload.groups)
+    if (g.key == playerGroupKey) mixedGroup = &g;
+  bool sameGroup = plainGroup != nullptr && mixedGroup != nullptr &&
+                   plainGroup->vertices.size() == mixedGroup->vertices.size() &&
+                   plainGroup->signature == mixedGroup->signature;
+  if (sameGroup) {
+    for (std::size_t i = 0; i < plainGroup->vertices.size(); i++) {
+      if (!sameMeshVertex(plainGroup->vertices[i], mixedGroup->vertices[i])) sameGroup = false;
+    }
+  }
+  check(sameGroup && playerMesh.signature != playerViaOverload.signature,
+        "cached natural nodes do not alter ordinary player tunnel mesh output");
+  bool plainRadius = true;
+  for (const TunnelMeshVertex& v : playerMesh.vertices) {
+    const double da = std::sqrt((v.x - la.x) * (v.x - la.x) + (v.y - height) * (v.y - height) +
+                                (v.z - la.z) * (v.z - la.z));
+    const double db = std::sqrt((v.x - lb.x) * (v.x - lb.x) + (v.y - height) * (v.y - height) +
+                                (v.z - lb.z) * (v.z - lb.z));
+    const double r0 = da <= db ? 1.5 : 1.5;
+    const double d0 = da <= db ? da : db;
+    if (!near(d0, r0, 1e-6)) plainRadius = false;
+  }
+  check(plainRadius, "player tunnel rings stay plain circles of their node radius");
+
+  // An ore-bearing wall: vertices whose sampleAt lands in a disc expose the ore colour.
+  OreDisc disc;
+  bool foundDisc = findDisc(world, OreType::Copper, disc);
+  check(foundDisc, "a copper disc is found for the exposed ore mesh check");
+  if (foundDisc) {
+    PlanetAnchor cuFlat{ disc.center.x, disc.center.y, disc.center.z, 0.0 };
+    const double cuGround = world.groundHeight(cuFlat);
+    const double cuHeight = cuGround - disc.depth;
+    const PlanetAnchor cuAnchor{ disc.center.x, disc.center.y, disc.center.z, cuHeight };
+    const ChartFrame cuChart = world.chartOf(cuAnchor);
+    const LocalPoint cuLocal = world.toLocal(cuAnchor);
+    std::vector<ExcavationRecord> cuNodes;
+    cuNodes.push_back(syntheticNaturalNode(world, cuChart, cuLocal.x, cuLocal.z, cuHeight, disc.depth, 2.0, 0, 0x2222222ull));
+    cuNodes.push_back(syntheticNaturalNode(world, cuChart, cuLocal.x + 0.42, cuLocal.z, cuHeight, disc.depth, 2.0, 1, 0x2222222ull));
+    TunnelMesh cuMesh;
+    buildTunnelMesh(world, empty, cuNodes, cuChart.id, cuMesh);
+    bool cuOre = false, cuColour = true;
+    for (const TunnelMeshVertex& v : cuMesh.vertices) {
+      const PlanetAnchor va = world.anchorAt(cuChart, v.x, v.z, v.y);
+      PlanetAnchor vflat = va;
+      vflat.height = 0.0;
+      const double ground = world.groundHeight(vflat);
+      const double depth = std::isfinite(ground) ? std::max(0.0, ground - v.y) : 0.0;
+      const double ln = std::sqrt(va.nx * va.nx + va.ny * va.ny + va.nz * va.nz);
+      const D3 dir = ln > 1e-12 ? D3{ va.nx / ln, va.ny / ln, va.nz / ln } : D3{ 0, 1, 0 };
+      const GeologySample sample = sampleAt(world, dir, depth);
+      if (sample.ore != OreType::None && sample.richness > 0.0) cuOre = true;
+      float rgb[3] = {};
+      tunnelColour(sample, rgb);
+      if (!near(v.r, rgb[0], 1e-5) || !near(v.g, rgb[1], 1e-5) || !near(v.b, rgb[2], 1e-5)) cuColour = false;
+    }
+    check(cuMesh.vertices.size() == TunnelMeshVerticesPerSegment && cuOre && cuColour,
+          "natural cave walls expose ore discs through sampleAt colours at modulated vertices");
+  }
+
+  // A streamed cache's own natural nodes render through the overload, never through the store-only overload.
+  CaveFeature nearFeature;
+  bool gotFeature = false;
+  const CaveFeatureKey baseKey = caveFeatureKeyAt(n, 5.0);
+  for (int band = 0; band < 7 && !gotFeature; band++) {
+    for (int dj = -6; dj <= 6 && !gotFeature; dj++) {
+      for (int di = -6; di <= 6 && !gotFeature; di++) {
+        CaveFeatureKey k = baseKey;
+        k.i += di;
+        k.j += dj;
+        k.depthBand = band;
+        CaveFeature f;
+        if (caveFeatureInCell(world, k, f)) {
+          nearFeature = f;
+          gotFeature = true;
+        }
+      }
+    }
+  }
+  check(gotFeature, "a natural feature is found near the good hit for the mesh stream check");
+  if (gotFeature) {
+    PlanetAnchor ff{ nearFeature.n.x, nearFeature.n.y, nearFeature.n.z, 0.0 };
+    const double fg = world.groundHeight(ff);
+    const PlanetAnchor streamViewer{ nearFeature.n.x, nearFeature.n.y, nearFeature.n.z, fg - nearFeature.depth };
+    CaveStreamCache live;
+    live.update(world, streamViewer);
+    check(!live.empty(), "the natural feature streams into the cave cache");
+    const uint64_t streamChart = world.chartOf(PlanetAnchor{ nearFeature.n.x, nearFeature.n.y, nearFeature.n.z, 0.0 }).id;
+    TunnelMesh streamMesh, storeOnlyMesh;
+    buildTunnelMesh(world, empty, live.nodes(), streamChart, streamMesh);
+    buildTunnelMesh(world, empty, streamChart, storeOnlyMesh);
+    bool streamWithin = true;
+    int streamModulated = 0;
+    for (const TunnelMeshVertex& v : streamMesh.vertices) {
+      bool within = false, plain = false;
+      for (const TunnelMeshNode& nc : streamMesh.nodeCenters) {
+        const double dx = v.x - nc.x, dy = v.y - nc.height, dz = v.z - nc.z;
+        const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d >= 0.70 * nc.radius - 1e-6 && d <= 1.30 * nc.radius + 1e-6) within = true;
+        if (std::fabs(d - nc.radius) <= 1e-6) plain = true;
+      }
+      if (!within) streamWithin = false;
+      if (within && !plain) streamModulated++;
+    }
+    check(streamWithin && streamModulated > 0,
+          "streamed natural cave rings are strata-modulated rather than plain circular pipes");
+    check(streamMesh.nodes > 0 && streamMesh.segments > 0 && !streamMesh.vertices.empty() &&
+              streamMesh.vertices.size() <= MaxTunnelMeshVertices,
+          "streamed natural cave nodes render triangles through the natural-node mesh overload");
+    check(storeOnlyMesh.nodes == 0 && storeOnlyMesh.vertices.empty(),
+          "the same streamed natural caves render nothing through the store-only mesh overload");
+    check(streamMesh.signature == tunnelMeshSignature(world, empty, live.nodes(), streamChart) &&
+              empty.excavationCount() == 0,
+          "streamed natural cave mesh signatures stay outside EditStore");
+  }
+}
+
+void testCaveChamberCaveIns() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the natural cave-in check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0.0;
+  const double surface = world.groundHeight(flat);
+  const PlanetAnchor anchor{ n.x, n.y, n.z, surface - 1.5 };
+  const ChartFrame chart = world.chartOf(anchor);
+  const LocalPoint local = world.toLocal(anchor);
+
+  // A near-surface 2.0 m natural chamber has no roof cover and no beam: it caves in and is stored.
+  ExcavationRecord wide = syntheticNaturalNode(world, chart, local.x, local.z, surface - 1.5, 1.5, 2.0, 0);
+  EditStore store;
+  check(isNaturalCaveId(wide.id), "a generated natural node id is marked cache-only");
+  check(!isNaturalNodeSupported(world, store, wide), "a wide near-surface natural chamber is unsupported");
+  NaturalCaveInResult in = caveInNaturalNode(world, store, wide);
+  check(in.applied && in.newlyStored && !in.supported && in.widened && in.nodeId != 0 && !isNaturalCaveId(in.nodeId),
+        "an unsupported wide natural chamber caves in and is adopted as a real store node");
+  check(near(in.ceilingRaise, CaveInCeilingRaise, 1e-12), "the natural cave-in raises the ceiling by the existing step");
+  check(in.rubble == 4 && in.rubble == TunnelShards && in.rubbleEdits.size() == 4,
+        "the natural cave-in drops four loose shard records");
+  double rubbleVolume = 0.0;
+  bool rubbleOk = true;
+  for (const BulkEdit& e : in.rubbleEdits) {
+    rubbleVolume += e.amount;
+    if (e.material != Material::StoneShard || !near(e.amount, TunnelShardVolume, 1e-12) || !e.loose ||
+        e.kind != EditKind::Deposited || e.anchor.height > in.node.height) {
+      rubbleOk = false;
+    }
+  }
+  check(near(rubbleVolume, TunnelDigVolume, 1e-9) && rubbleOk,
+        "natural cave-in rubble is 4 x 0.0625 m3 loose StoneShard on the floor, conserving 0.25 m3");
+  check(store.tunnelNodes(world).size() == 1 && store.bulkCount() == 4 && store.supportBeamCount() == 0,
+        "only the caved-in natural chamber and its rubble enter EditStore");
+  const ExcavationRecord* stored = store.findTunnelNodeById(in.nodeId);
+  check(stored != nullptr && stored->radius == 2.0 && near(stored->collapse, CaveInCeilingRaise, 1e-12) &&
+            near(stored->height, anchor.height, 1e-12) && stored->kind == static_cast<uint8_t>(ExcavationKind::Tunnel),
+        "the adopted tunnel record keeps its radius, height and raised collapse");
+  check(near(in.node.collapse, CaveInCeilingRaise, 1e-12) && in.node.id == in.nodeId,
+        "the cave-in result reports the stored record after collapse");
+
+  // A second collapse at the same natural anchor updates that stored node instead of duplicating it. The existing
+  // rubble positions are already occupied, so addBulk rejects duplicate shards and no extra volume is stacked.
+  NaturalCaveInResult again = caveInNaturalNode(world, store, wide);
+  check(again.applied && !again.newlyStored && again.nodeId == in.nodeId && again.rubble == 0 &&
+            store.tunnelNodes(world).size() == 1 && store.bulkCount() == 4,
+        "a second natural cave-in at the same anchor updates the adopted node without stacking duplicate rubble");
+  const ExcavationRecord* twice = store.findTunnelNodeById(in.nodeId);
+  check(twice != nullptr && near(twice->collapse, 2.0 * CaveInCeilingRaise, 1e-12),
+        "repeat natural cave-ins raise the ceiling up to the existing cap");
+
+  // A timber beam within support reach stabilizes the same chamber: no new store or rubble writes.
+  SupportBeam post;
+  post.radius = 0.08;
+  post.a = PlanetAnchor{ anchor.nx, anchor.ny, anchor.nz, anchor.height - wide.radius };
+  post.b = PlanetAnchor{ anchor.nx, anchor.ny, anchor.nz, anchor.height + wide.radius + twice->collapse };
+  check(store.addSupportBeam(world, post), "a timber beam supports the natural chamber check");
+  const uint32_t revBefore = store.revision();
+  const std::size_t bulkBefore = store.bulkCount();
+  NaturalCaveInResult held = caveInNaturalNode(world, store, *twice);
+  check(!held.applied && !held.newlyStored && held.supported && held.widened &&
+            store.revision() == revBefore && store.bulkCount() == bulkBefore && store.tunnelNodes(world).size() == 1,
+        "a supported natural chamber does not cave in or write anything to the store");
+
+  // A narrow natural fissure/conduit (radius <= 1.25 m) is self-supporting even near the surface.
+  const PlanetAnchor bBase = offsetGround(world, p.hit.anchor, 8.0, 0.0);
+  PlanetAnchor bFlat = bBase;
+  bFlat.height = 0.0;
+  const double surfaceB = world.groundHeight(bFlat);
+  const ChartFrame chartB = world.chartOf(PlanetAnchor{ bFlat.nx, bFlat.ny, bFlat.nz, surfaceB - 1.5 });
+  const LocalPoint localB = world.toLocal(PlanetAnchor{ bFlat.nx, bFlat.ny, bFlat.nz, surfaceB - 1.5 });
+  ExcavationRecord narrow = syntheticNaturalNode(world, chartB, localB.x, localB.z, surfaceB - 1.5, 1.5, 1.25, 2);
+  EditStore untouched;
+  NaturalCaveInResult narrowResult = caveInNaturalNode(world, untouched, narrow);
+  check(!narrowResult.applied && !narrowResult.newlyStored && narrowResult.supported && !narrowResult.widened &&
+            untouched.excavationCount() == 0 && untouched.bulkCount() == 0 && untouched.revision() == 0,
+        "a narrow natural passage is self-supporting and stays cache-only");
+
+  // A wide chamber deep in rock is held by intact rock cover and stays cache-only.
+  ExcavationRecord deep = syntheticNaturalNode(world, chartB, localB.x, localB.z, surfaceB - 20.0, 20.0, 2.5, 3);
+  NaturalCaveInResult deepResult = caveInNaturalNode(world, untouched, deep);
+  check(!deepResult.applied && !deepResult.newlyStored && deepResult.supported && deepResult.widened &&
+            untouched.excavationCount() == 0 && untouched.bulkCount() == 0 && untouched.revision() == 0,
+        "a wide natural chamber deep in rock is supported by intact cover and stays cache-only");
+
+  // A beam within 2.0 m holds a near-surface wide chamber without storing the chamber.
+  EditStore beamOnly;
+  SupportBeam guard;
+  guard.radius = 0.08;
+  guard.a = PlanetAnchor{ bFlat.nx, bFlat.ny, bFlat.nz, surfaceB - 1.5 - 2.0 };
+  guard.b = PlanetAnchor{ bFlat.nx, bFlat.ny, bFlat.nz, surfaceB - 1.5 + 2.0 };
+  check(beamOnly.addSupportBeam(world, guard), "the guard beam is stored");
+  const uint32_t beamRev = beamOnly.revision();
+  ExcavationRecord aroundBeam = syntheticNaturalNode(world, chartB, localB.x, localB.z, surfaceB - 1.5, 1.5, 2.0, 4);
+  NaturalCaveInResult guarded = caveInNaturalNode(world, beamOnly, aroundBeam);
+  check(!guarded.applied && !guarded.newlyStored && guarded.supported && beamOnly.tunnelNodes(world).empty() &&
+            beamOnly.bulkCount() == 0 && beamOnly.revision() == beamRev,
+        "a beam-supported natural chamber is not stored and does not write rubble");
+  check(isNaturalNodeSupported(world, beamOnly, aroundBeam), "isNaturalNodeSupported agrees with the beam rule");
+  check(!isNaturalNodeSupported(world, untouched, aroundBeam), "isNaturalNodeSupported agrees with rock cover");
+
+  // The saved TUNN and BULK sections carry the caved-in chamber and its four loose 0.0625 m3 shards.
+  const std::string path = "sandbox_cave_in_test.bin";
+  std::string err;
+  check(saveSandboxFile(path, world, store, &err), "the caved-in natural chamber saves through the existing file");
+  EditStore loaded;
+  SandboxSaveStats stats;
+  err.clear();
+  check(loadSandboxFile(path, world, loaded, &stats, &err), "the caved-in natural chamber file loads");
+  check(stats.tunnels == 1 && stats.bulk == 4 && loaded.tunnelNodes(world).size() == 1 && loaded.bulkCount() == 4,
+        "the loaded file keeps the adopted chamber and all rubble records");
+  const ExcavationRecord* loadedNode = loaded.findTunnelNodeNear(world, anchor, 0.001);
+  check(loadedNode != nullptr && loadedNode->radius == 2.0 && near(loadedNode->collapse, 2.0 * CaveInCeilingRaise, 1e-12),
+        "the loaded tunnel node keeps the natural chamber radius and collapse");
+  bool loadedRubble = true;
+  uint32_t looseCount = 0;
+  for (const BulkEdit& e : loaded.bulkRecords(world)) {
+    if (e.loose) {
+      looseCount++;
+      if (e.material != Material::StoneShard || !near(e.amount, TunnelShardVolume, 1e-12)) loadedRubble = false;
+    }
+  }
+  check(looseCount == 4 && loadedRubble, "every loaded natural cave-in pile is a loose 0.0625 m3 StoneShard");
+  std::remove(path.c_str());
+
+  // The cache wrapper applies the same rule to a streamed node (a narrow one stays cache-only) and rejects unknown ids.
+  RadiusWorld radiusWorld(600000.0, 0);
+  CaveFeature any;
+  bool got = false;
+  for (int dj = -2; dj <= 2 && !got; dj++) {
+    for (int di = -2; di <= 2 && !got; di++) {
+      for (int band = 0; band < 4 && !got; band++) {
+        CaveFeature f;
+        if (caveFeatureInCell(radiusWorld, CaveFeatureKey{ 0, static_cast<int>(CaveFeatureKey{}.i) + 8190 + di, 8190 + dj, band }, f) &&
+            f.type != CavePassageType::Chamber) {
+          any = f;
+          got = true;
+        }
+      }
+    }
+  }
+  if (got) {
+    CaveStreamCache cache;
+    cache.update(radiusWorld, PlanetAnchor{ any.n.x, any.n.y, any.n.z, -any.depth });
+    if (!cache.empty()) {
+      const ExcavationRecord& first = cache.nodes().front();
+      EditStore cacheStore;
+      NaturalCaveInResult wrapper = caveInCaveNode(radiusWorld, cacheStore, cache, first.id);
+      const bool narrowNode = first.radius <= SelfSupportRadius;
+      check(narrowNode ? (!wrapper.applied && wrapper.supported && cacheStore.excavationCount() == 0 &&
+                          cacheStore.bulkCount() == 0 && cacheStore.revision() == 0)
+                       : true,
+            "caveInCaveNode keeps a supported streamed node out of EditStore");
+      NaturalCaveInResult missing = caveInCaveNode(radiusWorld, cacheStore, cache, 0xdeadbeefull);
+      check(!missing.applied && !missing.newlyStored && cacheStore.excavationCount() == 0,
+            "caveInCaveNode ignores unknown natural node ids");
+    }
+  }
+}
+
+void testCaveWaterPools() {
+  using namespace sandbox;
+  RadiusWorld world(600000.0, 0);
+  const D3 dir = normalized(D3{ 0.9, 0.35, -0.25 });
+  const CaveWaterRegion r1 = caveWaterRegionAt(world, dir);
+  const CaveWaterRegion r1b = caveWaterRegionAt(world, dir);
+  const double ground = world.groundHeight(PlanetAnchor{ dir.x, dir.y, dir.z, 0.0 });
+  const double span = CaveMaxDepth - CaveMinDepth;
+  const double minDepth = CaveMinDepth + span * 0.04;
+  const double maxDepth = CaveMinDepth + span * CaveWaterMaxDepthRatio;
+  check(r1.key == r1b.key && r1.waterHeight == r1b.waterHeight && std::isfinite(r1.waterHeight),
+        "a cave water region has one deterministic waterHeight");
+  check(near(r1.center.x * r1.center.x + r1.center.y * r1.center.y + r1.center.z * r1.center.z, 1.0, 1e-9),
+        "the water region centre is a unit direction");
+  check(r1.waterHeight <= ground - minDepth + 1e-9 && r1.waterHeight >= ground - maxDepth - 1e-9 &&
+            r1.waterHeight < 0.0 && ground == 0.0,
+        "perched waterHeight sits below ground and sea level inside the aquifer depth range");
+  check(near(caveWaterHeightAt(world, dir), r1.waterHeight, 1e-12), "caveWaterHeightAt returns the region waterHeight");
+
+  // Nearby directions in one angular region share its waterHeight; separate regions have independent values.
+  bool sameRegionSame = true;
+  int testedSame = 0;
+  for (int f = 0; f < 6; f++) {
+    for (int i = 0; i < 6 && testedSame < 12; i++) {
+      const double u = -0.5 + 0.3 * i;
+      const double v = 0.15;
+      D3 center;
+      switch (f) {
+        case 0: center = normalized(D3{ 1.0, u, v }); break;
+        case 1: center = normalized(D3{ -1.0, u, v }); break;
+        case 2: center = normalized(D3{ u, 1.0, v }); break;
+        case 3: center = normalized(D3{ u, -1.0, v }); break;
+        case 4: center = normalized(D3{ u, v, 1.0 }); break;
+        default: center = normalized(D3{ u, v, -1.0 }); break;
+      }
+      const double w0 = caveWaterHeightAt(world, center);
+      const double w1 = caveWaterHeightAt(world, normalized(D3{ center.x * 1.00003, center.y * 1.00003, center.z * 1.00003 }));
+      if (!near(w0, w1, 1e-12)) sameRegionSame = false;
+      testedSame++;
+    }
+  }
+  check(sameRegionSame, "directions inside one angular water region share the same waterHeight");
+
+  std::vector<CaveWaterRegionKey> keys;
+  std::vector<double> heights;
+  bool rangeOk = true;
+  for (int f = 0; f < 6; f++) {
+    for (int i = 0; i < 9; i++) {
+      for (int j = 0; j < 3; j++) {
+        const double u = -0.7 + 0.17 * i;
+        const double v = -0.4 + 0.35 * j;
+        D3 d;
+        switch (f) {
+          case 0: d = normalized(D3{ 1.0, u, v }); break;
+          case 1: d = normalized(D3{ -1.0, u, v }); break;
+          case 2: d = normalized(D3{ u, 1.0, v }); break;
+          case 3: d = normalized(D3{ u, -1.0, v }); break;
+          case 4: d = normalized(D3{ u, v, 1.0 }); break;
+          default: d = normalized(D3{ u, v, -1.0 }); break;
+        }
+        const CaveWaterRegion r = caveWaterRegionAt(world, d);
+        if (r.waterHeight > ground - minDepth + 1e-9 || r.waterHeight < ground - maxDepth - 1e-9 || !(r.waterHeight < 0.0))
+          rangeOk = false;
+        if (std::find(keys.begin(), keys.end(), r.key) == keys.end()) {
+          keys.push_back(r.key);
+          heights.push_back(r.waterHeight);
+        }
+      }
+    }
+  }
+  std::size_t distinctHeights = 0;
+  for (std::size_t i = 0; i < heights.size(); i++) {
+    bool first = true;
+    for (std::size_t j = 0; j < i; j++)
+      if (near(heights[j], heights[i], 1e-12)) first = false;
+    if (first) distinctHeights++;
+  }
+  check(keys.size() > 4 && distinctHeights > 1 && rangeOk,
+        "separate angular water regions hold independent waterHeight values without touching sea level");
+
+  // Dry / partial / flooded states from the node floor and ceiling against the region plane.
+  ExcavationRecord node;
+  node.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  node.radius = 1.5;
+  node.collapse = 0.0;
+  const double w = r1.waterHeight;
+  node.height = w + node.radius;  // floor exactly at the water plane
+  check(caveFloodState(node, w) == CaveFloodState::Dry, "a cave node whose floor is at the water table is dry");
+  node.height = w + node.radius + 0.5;
+  check(caveFloodState(node, w) == CaveFloodState::Dry, "a cave node above the region water table is dry");
+  node.height = w;
+  check(caveFloodState(node, w) == CaveFloodState::Partial,
+        "a cave node whose floor dips below the water plane floods partially");
+  node.height = w - node.radius - 0.5;
+  check(caveFloodState(node, w) == CaveFloodState::Flooded, "a cave node wholly below the water plane is flooded");
+  node.height = w - 2.0;
+  node.collapse = 1.0;  // floor w-3.5, ceiling w-2+1.5+1 = w+0.5
+  check(caveFloodState(node, w) == CaveFloodState::Partial,
+        "a collapsed ceiling above the water plane still leaves a partially flooded cave node");
+  node.height = w - node.radius - 0.5;
+  node.collapse = 0.5;  // ceiling exactly at the water plane
+  check(caveFloodState(node, w) == CaveFloodState::Flooded, "a ceiling at or below the water plane counts as flooded");
+
+  // Streamed cache flood counts follow the same per-region water plane and leave the surface height untouched.
+  CaveFeature deepFeature;
+  bool gotDeep = false;
+  for (int band = static_cast<int>(CaveDepthBands) - 1; band >= 0 && !gotDeep; band--) {
+    for (int dj = -6; dj <= 6 && !gotDeep; dj++) {
+      for (int di = -6; di <= 6 && !gotDeep; di++) {
+        CaveFeatureKey key{ 0, 8190 + di, 8190 + dj, band };
+        CaveFeature f;
+        if (!caveFeatureInCell(world, key, f)) continue;
+        if (f.type == CavePassageType::Chamber) continue;
+        const double wh = caveWaterHeightAt(world, f.n);
+        if (f.depth > -wh + 6.0) {
+          deepFeature = f;
+          gotDeep = true;
+        }
+      }
+    }
+  }
+  check(gotDeep, "a deep natural feature below its region water table is found");
+  if (gotDeep) {
+    const PlanetAnchor flatViewer{ deepFeature.n.x, deepFeature.n.y, deepFeature.n.z, 0.0 };
+    const double viewerGround = world.groundHeight(flatViewer);
+    const PlanetAnchor viewer{ deepFeature.n.x, deepFeature.n.y, deepFeature.n.z, viewerGround - deepFeature.depth };
+    const double groundBefore = world.groundHeight(flatViewer);
+    CaveStreamCache cache;
+    cache.update(world, viewer);
+    uint32_t recomputedFlooded = 0;
+    bool regionMatches = true;
+    std::vector<CaveWaterRegionKey> touched;
+    for (const ExcavationRecord& c : cache.nodes()) {
+      const double wh = caveWaterHeightAt(world, normalized(D3{ c.nx, c.ny, c.nz }));
+      if (caveFloodState(c, wh) != CaveFloodState::Dry) recomputedFlooded++;
+      const CaveWaterRegionKey key = caveWaterRegionKeyAt(normalized(D3{ c.nx, c.ny, c.nz }));
+      const bool whOk = wh < 0.0 && near(wh, caveWaterHeightAt(world, normalized(D3{ c.nx, c.ny, c.nz })), 1e-12);
+      if (!whOk) regionMatches = false;
+      if (std::find(touched.begin(), touched.end(), key) == touched.end()) touched.push_back(key);
+    }
+    const double groundAfter = world.groundHeight(flatViewer);
+    check(regionMatches && cache.stats().floodedNodes == recomputedFlooded && cache.stats().floodedNodes > 0,
+          "streamed nodes below their independent region waterHeight flood and are counted");
+    check(cache.waterRegions().size() == touched.size() && cache.stats().waterRegions == cache.waterRegions().size(),
+          "the cache reports one water region per distinct angular region it touched");
+    bool uniqueRegions = true;
+    for (std::size_t i = 0; i < cache.waterRegions().size(); i++) {
+      const CaveWaterRegion& r = cache.waterRegions()[i];
+      if (!std::isfinite(r.waterHeight) || !(r.waterHeight < 0.0)) uniqueRegions = false;
+      for (std::size_t j = i + 1; j < cache.waterRegions().size(); j++)
+        if (cache.waterRegions()[j].key == r.key) uniqueRegions = false;
+    }
+    check(uniqueRegions, "each reported water region carries its own finite perched waterHeight");
+    check(groundBefore == groundAfter && groundAfter == 0.0,
+          "cave water tables never alter the surface grid or sea level");
+  }
+}
+
+void testCaveMouthPortals() {
+  using namespace sandbox;
+  check(caveMouthPinchRadius(1.5, 0.0) == CaveMouthMinRadius, "the mouth pinch clamps to the 0.25 m minimum at zero depth");
+  check(near(caveMouthPinchRadius(1.5, 1.5), 0.75, 1e-12), "the mouth pinch scales the radius linearly under 3.0 m");
+  check(caveMouthPinchRadius(1.5, 2.999) < 1.5 && caveMouthPinchRadius(1.5, 2.999) > 0.75,
+        "the mouth pinch is still active just above the 3.0 m threshold");
+  check(caveMouthPinchRadius(1.5, 3.0) == 1.5 && caveMouthPinchRadius(1.5, 20.0) == 1.5,
+        "cave bores at or below 3.0 m depth are unpinched");
+  check(caveMouthPinchRadius(0.20, 1.0) == 0.20, "the mouth pinch never enlarges or shrinks below a narrower raw radius");
+
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the natural cave mouth portal check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0.0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  // Find a shallow generated mouth feature near the test direction, deep enough inside to pass the 3.0 m pinch.
+  CaveFeature mouth;
+  bool found = false;
+  const CaveFeatureKey baseKey = caveFeatureKeyAt(n, 1.0);
+  for (int dj = -100; dj <= 100 && !found; dj++) {
+    for (int di = -100; di <= 100 && !found; di++) {
+      CaveFeatureKey k = baseKey;
+      k.i += di;
+      k.j += dj;
+      k.depthBand = 0;
+      CaveFeature f;
+      if (!caveFeatureInCell(world, k, f)) continue;
+      if (f.hasMouth && f.depth > 2.0 && f.type != CavePassageType::Chamber) {
+        mouth = f;
+        found = true;
+      }
+    }
+  }
+  check(found, "a shallow generated cave feature with a mouth is found");
+  if (!found) return;
+  check(mouth.depth > CaveMouthShallowDepth && mouth.depth < CaveMouthPinchDepth && mouth.hasMouth,
+        "the generated mouth anchor sits under 3.0 m with a rising ramp");
+
+  PlanetAnchor mFlat{ mouth.n.x, mouth.n.y, mouth.n.z, 0.0 };
+  const double mGround = world.groundHeight(mFlat);
+  const PlanetAnchor viewer{ mouth.n.x, mouth.n.y, mouth.n.z, mGround - mouth.depth };
+  CaveStreamCache cache;
+  cache.update(world, viewer);
+  check(!cache.empty(), "the generated mouth feature streams into the active cave cache");
+  const ExcavationRecord* mouthNode = nullptr;
+  bool deepNode = false;
+  bool pinchOk = true;
+  uint32_t shallowNodes = 0;
+  for (const ExcavationRecord& c : cache.nodes()) {
+    if (c.depth < CaveMouthPinchDepth) {
+      shallowNodes++;
+      const double limit = std::max(CaveMouthMinRadius, 1.80 * c.depth / CaveMouthPinchDepth);
+      if (c.radius > limit + 1e-9 || c.radius < CaveMouthMinRadius - 1e-9) pinchOk = false;
+      if (std::fabs(c.radius - CaveMouthMinRadius) < 1e-12 && c.depth <= CaveMouthShallowDepth + 1e-6) {
+        if (mouthNode == nullptr || c.depth < mouthNode->depth) mouthNode = &c;
+      }
+    } else {
+      deepNode = true;
+    }
+  }
+  const ExcavationRecord* shallowest = nullptr;
+  for (const ExcavationRecord& c : cache.nodes()) {
+    if (shallowest == nullptr || c.depth < shallowest->depth) shallowest = &c;
+  }
+  check(shallowest != nullptr && shallowest->radius == CaveMouthMinRadius && shallowest->depth < 0.5,
+        "the shallowest natural mouth node is pinched to the 0.25 m mouth radius");
+  check(shallowNodes > 0 && deepNode && pinchOk,
+        "every natural cave node under 3.0 m honours the pinch rule while deeper nodes stay unpinched");
+  if (shallowest == nullptr) return;
+  mouthNode = shallowest;
+
+  EditStore store;
+  PortalMask caveMask, overloadMask;
+  const std::size_t caveCells = buildCavePortalMask(world, store, cache, caveMask);
+  const std::size_t overloadCells = buildPortalMask(world, store, cache.nodes(), overloadMask);
+  check(caveCells > 0 && caveCells == overloadCells && caveCells == caveMask.count(),
+        "a generated cave mouth marks portal cells through the existing PortalMask");
+  bool sameCells = caveMask.count() == overloadMask.count();
+  for (const PortalCell& c : caveMask.cells())
+    if (!overloadMask.test(c.chart, c.x, c.z)) sameCells = false;
+  check(sameCells, "both natural portal mask entry points mark identical doors");
+
+  bool ownersShallow = true, cellsInside = true;
+  std::size_t ownedNatural = 0;
+  for (const ExcavationRecord& c : cache.nodes()) {
+    const std::vector<PortalCell>* owned = caveMask.cellsOwnedBy(c.id);
+    if (owned == nullptr) continue;
+    ownedNatural += owned->size();
+    if (c.depth >= CaveMouthPinchDepth || c.radius + 1e-9 < c.depth) ownersShallow = false;
+    const LocalPoint nl = world.toLocal(PlanetAnchor{ c.nx, c.ny, c.nz, c.height });
+    const ChartFrame nc = world.chartOf(PlanetAnchor{ c.nx, c.ny, c.nz, c.height });
+    for (const PortalCell& pc : *owned) {
+      if (pc.chart != nc.id) cellsInside = false;
+      const double mx = (static_cast<double>(pc.x) + 0.5) * PortalCellSize;
+      const double mz = (static_cast<double>(pc.z) + 0.5) * PortalCellSize;
+      if (std::hypot(mx - nl.x, mz - nl.z) > c.radius + 1e-9) cellsInside = false;
+    }
+  }
+  check(ownersShallow && caveMask.trackedNodes() > 0 && ownedNatural == caveMask.count(),
+        "only shallow pinched natural cave mouth nodes own portal cells");
+  check(cellsInside, "natural cave portal cells stay inside their pinched mouth radius");
+
+  // Compare with the same shallow node widened artificially to 1.0 m: the pinch keeps the mouth opening small.
+  const std::vector<PortalCell>* mouthCells = caveMask.cellsOwnedBy(mouthNode->id);
+  ExcavationRecord unpinched = *mouthNode;
+  unpinched.radius = 1.0;
+  const std::vector<PortalCell> wideList = portalCellsForNodeList(world, store, unpinched);
+  check(mouthCells != nullptr && !mouthCells->empty() && wideList.size() > mouthCells->size(),
+        "the depth-under-3.0 m pinch shrinks the generated mouth doorway versus an unpinched radius");
+
+  // Incremental natural-node update: refresh keeps cells, a non-tunnel record releases only its own cells.
+  PortalMask incMask = caveMask;
+  const PortalChange refresh = updatePortalCellsForNode(world, store, *mouthNode, incMask);
+  check(refresh.present && refresh.added == 0 && refresh.removed == 0 && mouthCells != nullptr &&
+            refresh.kept == mouthCells->size() && incMask.count() == caveMask.count(),
+        "refreshing an unchanged natural mouth node keeps its portal cells");
+  PortalMask releaseMask = caveMask;
+  const std::size_t countBefore = releaseMask.count();
+  ExcavationRecord gone = *mouthNode;
+  gone.kind = static_cast<uint8_t>(ExcavationKind::Shaft);
+  const PortalChange released = updatePortalCellsForNode(world, store, gone, releaseMask);
+  const std::size_t ownedCount = mouthCells != nullptr ? mouthCells->size() : 0;
+  check(!released.present && released.removed == ownedCount && released.added == 0 &&
+            releaseMask.count() == countBefore - ownedCount && releaseMask.cellsOwnedBy(mouthNode->id) == nullptr,
+        "releasing a natural mouth node clears only its own portal cells");
+
+  // Store-only mask ignores natural caves; adding a real player mouth to the store combines both masks.
+  PortalMask storeOnly;
+  check(buildPortalMask(world, store, storeOnly) == 0 && storeOnly.empty(),
+        "generated cave mouths never appear in the store-only portal mask");
+  check(store.excavationCount() == 0 && store.revision() == 0 && store.bulkCount() == 0,
+        "building cave mouth portal masks leaves EditStore untouched");
+  const TunnelDigResult playerMouth = mineTunnel(world, store, PlanetAnchor{ n.x, n.y, n.z, surface }, cx);
+  check(playerMouth.ok, "a real player drift mouth is stored alongside the generated cave mouths");
+  PortalMask combined;
+  const std::size_t combinedCells = buildPortalMask(world, store, cache.nodes(), combined);
+  bool combinedHasCave = true, combinedHasStore = true;
+  if (mouthCells != nullptr) {
+    for (const PortalCell& c : *mouthCells)
+      if (!combined.test(c.chart, c.x, c.z)) combinedHasCave = false;
+  }
+  const std::vector<PortalCell>* playerCells = combined.cellsOwnedBy(playerMouth.nodeId);
+  if (playerCells == nullptr) combinedHasStore = false;
+  check(combinedCells >= caveCells && combined.trackedNodes() >= 2 && combinedHasCave && combinedHasStore,
+        "the combined portal mask keeps both generated cave mouths and store tunnel mouths");
+}
+
 }  // namespace
 
 int main() {
@@ -2755,6 +3796,12 @@ int main() {
   testTunnelSaveFile();
   testSandboxSaveFile();
   testTunnelMesh();
+  testCaveGeneratorDescriptors();
+  testCaveStreamCache();
+  testCaveWallShapeAndOres();
+  testCaveChamberCaveIns();
+  testCaveWaterPools();
+  testCaveMouthPortals();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

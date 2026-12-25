@@ -68,6 +68,25 @@ struct TunnelMesh {
 // Rock and ore colour for a geology sample: rock base colour mixed with the ore colour by richness.
 void tunnelColour(const GeologySample& sample, float rgb[3]);
 
+// Scale factor for one natural-cave ring vertex relative to its nominal node radius (1.0 = a plain circular ring).
+// Rock comes from strataAt/sampleAt at that vertex, so a ring crossing a rock contact changes shape across the
+// contact. Sedimentary rock flattens vertical extremes into bedded/stepped ledges; metamorphic rock cuts tilted
+// angular slots; igneous and deep basalt rock roughen the wall and dome the ceiling into cooling pockets. angle is
+// the ring angle (sin(angle) is the vertical offset), side is the ring side index, sides is the ring side count and
+// nodeHash is a deterministic hash of the natural node id. Player tunnel rings never use this modulation.
+double naturalCaveWallScale(RockType rock, double angle, int side, int sides, uint64_t nodeHash);
+
+// Natural-cave overloads. extraTunnelNodes are cache-only nodes (CaveVirtualIdBit set, for example CaveStreamCache
+// nodes): they are meshed exactly like tunnel nodes on chartId but stay outside EditStore. Their rings use
+// naturalCaveWallScale from the sampled rock at each vertex and sampleAt ore colours at the modulated wall point.
+// Nodes whose id does not carry CaveVirtualIdBit are ignored, so ordinary store nodes are never duplicated.
+uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store,
+                             const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId);
+void updateTunnelMesh(const WorldAdapter& world, const EditStore& store,
+                      const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId, TunnelMesh& out);
+void buildTunnelMesh(const WorldAdapter& world, const EditStore& store,
+                     const std::vector<ExcavationRecord>& extraTunnelNodes, uint64_t chartId, TunnelMesh& out);
+
 // Signature of the tunnel nodes of one chart (id, revision, radius, collapse, height and direction). A different
 // signature means the mesh and the portal mask must be rebuilt. It does not depend on the player's position.
 uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store, uint64_t chartId);
