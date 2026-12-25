@@ -642,6 +642,20 @@ struct Game {
   int sandboxHold = 0;  // frames to ignore sandbox clicks after a held aim point, until stateAt is fresh again
   uint64_t sandboxChart = 0;
 
+  // ---- sandbox tunnels (tunnel.inc): chart mesh, portal mask, player light and collision handoff
+  sandbox::PortalMask sandboxPortals;       // portal cells at tunnel mouths (sparse chart cell list)
+  sandbox::TunnelMesh sandboxTunnelMesh;    // triangle-list mesh of the current chart
+  uint64_t sandboxTunnelSig = 0;            // signature the mesh and portal cells were built for
+  uint64_t sandboxPortalWin[2] = {};        // window key and chart the GPU portal mask was uploaded for
+  uint32_t sandboxPortalWords = 0;          // uints in the portal bit mask
+  bool sandboxTunnelDirty = true;           // rebuild mesh and portal cells before the next frame
+  bool sandboxTunnelLoaded = false;
+  bool sandboxHasTunnels = false;           // this chart has tunnel nodes (collision check runs only then)
+  bool sandboxTunnelOn = false;             // the player is inside a tunnel volume or portal cell
+  uint64_t sandboxTunnelNode = 0;           // node the player is inside
+  sandbox::PlanetAnchor sandboxFeet;        // last resolved feet anchor inside the tunnel
+  double sandboxFeetX = 0, sandboxFeetZ = 0;  // its local chart x and z
+
   planet::D3 under() const { return W.chart.dir(eye.x, eye.z); }
 
   // charts.inc
@@ -910,6 +924,18 @@ struct Game {
   void sandboxBrushDig(float radius, float rate, float step);
   bool sandboxHarvest();
   bool sandboxPlace();
+
+  // tunnel.inc
+  std::string sandboxTunnelPath() const;
+  void sandboxTunnelInit();
+  void sandboxTunnelSave() const;
+  void sandboxTunnelChanged();
+  void sandboxTunnelUploadMesh();
+  void sandboxTunnelUploadPortal();
+  void sandboxTunnelFrame(Globals& g, float dt);
+  bool sandboxTunnelDig(const Vec3& aimDir, bool widen);
+  bool sandboxTunnelSupport();
+  bool sandboxTunnelMove(float dt, bool low);
 
   // frame.inc
   void packPart(Globals& g);

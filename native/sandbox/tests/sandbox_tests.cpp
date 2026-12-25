@@ -16,6 +16,7 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "tunnel.h"
+#include "tunnel_mesh.h"
 #include "../../beach/sandbox_sink.h"
 
 namespace {
@@ -1995,6 +1996,97 @@ void testTunnelSaveFile() {
   std::remove(oldPath.c_str());
 }
 
+void testTunnelMesh() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the tunnel mesh check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  EditStore store;
+  const PlanetAnchor face{ n.x, n.y, n.z, surface - 10.0 };
+  const TunnelDigResult d0 = mineTunnel(world, store, face, cx);
+  const TunnelDigResult d1 = d0.ok ? mineTunnel(world, store, d0.face, cx) : TunnelDigResult{};
+  check(d0.ok && d1.ok, "a two-node drift is dug for the tunnel mesh");
+  if (!(d0.ok && d1.ok)) return;
+  const ExcavationRecord* a = store.findTunnelNodeById(d0.nodeId);
+  const ExcavationRecord* b = store.findTunnelNodeById(d1.nodeId);
+  if (a == nullptr || b == nullptr) {
+    check(false, "the mesh drift nodes exist");
+    return;
+  }
+  const uint64_t chart = world.chartOf(PlanetAnchor{ a->nx, a->ny, a->nz, a->height }).id;
+
+  const uint64_t sig0 = tunnelMeshSignature(world, store, chart);
+  TunnelMesh mesh;
+  buildTunnelMesh(world, store, chart, mesh);
+  check(mesh.signature == sig0 && mesh.nodes == 2 && mesh.segments == 1 && !mesh.truncated,
+        "two connected drift nodes build one ring segment");
+  check(mesh.vertices.size() == TunnelMeshVerticesPerSegment && mesh.vertices.size() <= MaxTunnelMeshVertices,
+        "the tunnel mesh stays inside its vertex budget");
+  check(mesh.vertices[0].y > surface - 12.0 && mesh.vertices[0].y < surface - 8.0,
+        "the mesh ring sits at the node centreline height, not at the surface heightfield");
+
+  // Every vertex uses a node's own radius, its normal points to the centreline, and its colour matches sampleAt there.
+  const LocalPoint la = world.toLocal(PlanetAnchor{ a->nx, a->ny, a->nz, a->height });
+  const LocalPoint lb = world.toLocal(PlanetAnchor{ b->nx, b->ny, b->nz, b->height });
+  const ChartFrame cf = world.chartOf(PlanetAnchor{ a->nx, a->ny, a->nz, a->height });
+  bool inward = true, radiusOk = true, colourOk = true;
+  for (const TunnelMeshVertex& v : mesh.vertices) {
+    const double da = std::sqrt((v.x - la.x) * (v.x - la.x) + (v.y - a->height) * (v.y - a->height) +
+                                (v.z - la.z) * (v.z - la.z));
+    const double db = std::sqrt((v.x - lb.x) * (v.x - lb.x) + (v.y - b->height) * (v.y - b->height) +
+                                (v.z - lb.z) * (v.z - lb.z));
+    const double cx0 = da <= db ? la.x : lb.x, cy0 = da <= db ? a->height : b->height, cz0 = da <= db ? la.z : lb.z;
+    const double r0 = da <= db ? a->radius : b->radius, d0r = da <= db ? da : db;
+    if (!near(d0r, r0, 1e-6)) radiusOk = false;
+    if (!(v.nx * (v.x - cx0) + v.ny * (v.y - cy0) + v.nz * (v.z - cz0) < 0.0f)) inward = false;
+  }
+  check(radiusOk, "each mesh ring uses its node's own radius");
+  check(inward, "all tunnel mesh normals point inward towards the centreline");
+  const TunnelMeshVertex& v0 = mesh.vertices[0];
+  const PlanetAnchor va = world.anchorAt(cf, v0.x, v0.z, v0.y);
+  PlanetAnchor vflat = va;
+  vflat.height = 0.0;
+  const double depth = std::max(0.0, world.groundHeight(vflat) - v0.y);
+  const double vn = std::sqrt(va.nx * va.nx + va.ny * va.ny + va.nz * va.nz);
+  float rgb[3] = {};
+  tunnelColour(sampleAt(world, D3{ va.nx / vn, va.ny / vn, va.nz / vn }, depth), rgb);
+  colourOk = near(v0.r, rgb[0], 1e-5) && near(v0.g, rgb[1], 1e-5) && near(v0.b, rgb[2], 1e-5);
+  check(colourOk, "tunnel mesh vertex colours come from sampleAt strata and ore");
+
+  // Signature is stable without a change and moves when the node changes; a widening rebuilds with the wider ring.
+  check(tunnelMeshSignature(world, store, chart) == sig0, "the tunnel mesh signature is stable without a node change");
+  const TunnelDigResult wide = widenTunnelNode(world, store, d0.nodeId);
+  check(wide.ok, "a drift node widens for the mesh check");
+  TunnelMesh wideMesh;
+  buildTunnelMesh(world, store, chart, wideMesh);
+  check(wideMesh.signature != sig0 && wideMesh.nodes == 2, "widening a node changes the mesh signature");
+  const ExcavationRecord* aw = store.findTunnelNodeById(d0.nodeId);
+  const ExcavationRecord* bw = store.findTunnelNodeById(d1.nodeId);
+  bool wideRadius = aw != nullptr && bw != nullptr;
+  if (aw != nullptr && bw != nullptr) {
+    for (const TunnelMeshVertex& v : wideMesh.vertices) {
+      const double dA = std::sqrt((v.x - la.x) * (v.x - la.x) + (v.y - aw->height) * (v.y - aw->height) +
+                                  (v.z - la.z) * (v.z - la.z));
+      const double dB = std::sqrt((v.x - lb.x) * (v.x - lb.x) + (v.y - bw->height) * (v.y - bw->height) +
+                                  (v.z - lb.z) * (v.z - lb.z));
+      const double want = dA <= dB ? aw->radius : bw->radius, got = dA <= dB ? dA : dB;
+      if (!near(got, want, 1e-6)) wideRadius = false;
+    }
+  }
+  check(wideRadius, "the rebuilt mesh uses each node's own new radius");
+  TunnelMesh none;
+  buildTunnelMesh(world, store, chart + 12345, none);
+  check(none.vertices.empty() && none.nodes == 0, "another chart has no tunnel mesh");
+}
+
 }  // namespace
 
 int main() {
@@ -2027,6 +2119,7 @@ int main() {
   testTunnelPortalMask();
   testTunnelCollision();
   testTunnelSaveFile();
+  testTunnelMesh();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

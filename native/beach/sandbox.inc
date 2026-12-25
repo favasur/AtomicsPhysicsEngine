@@ -7,6 +7,7 @@
 void Game::sandboxInit() {
   sandboxReady = true;
   sandboxChart = W.chart.id;
+  sandboxTunnelInit();
   static const char* paths[] = { "native/sandbox/recipes.txt", "sandbox/recipes.txt", "../sandbox/recipes.txt",
                                  "../../sandbox/recipes.txt" };
   std::string err;
@@ -27,6 +28,11 @@ void Game::sandboxChartChanged() {
   sandboxQueue.clear();
   sandboxAimFix = false;
   sandboxHold = 0;
+  sandboxTunnelDirty = true;
+  sandboxTunnelOn = false;
+  sandboxTunnelNode = 0;
+  sandboxFeet = {};
+  sandboxFeetX = sandboxFeetZ = 0;
 }
 
 void Game::sandboxLocal(const sandbox::PlanetAnchor& a, float out[3]) const {
@@ -132,13 +138,30 @@ void Game::sandboxControl(float dt) {
   // held aim point, so the target and its height are current.
   const bool wait = settling || !sandboxQueue.empty();
   if (pressL && !wait) sandboxHarvest();
-  if (pressR && !wait) sandboxPlace();
+  if (pressR && !wait) {
+    if (sandboxTunnelOn) sandboxTunnelSupport();
+    else sandboxPlace();
+  }
   in.left = in.right = false;  // sandbox clicks do not also pick up, throw or dig
   (void)dt;
 }
 
 bool Game::sandboxHarvest() {
   sandbox::AnalyticAdapter world(planet::body);
+  // Level aim digs a horizontal drift (tunnel.inc); steep aim harvests the ground as before.
+  {
+    const Vec3 f = fwd();
+    const planet::D3 up = W.chart.dir(eye.x, eye.z);
+    planet::D3 cx, cz;
+    W.chart.axes(up, cx, cz);
+    const double dir[3] = { cx.x * f.x + up.x * f.y + cz.x * f.z, cx.y * f.x + up.y * f.y + cz.y * f.z,
+                            cx.z * f.x + up.z * f.y + cz.z * f.z };
+    const double vertical = dir[0] * up.x + dir[1] * up.y + dir[2] * up.z;
+    if (std::fabs(vertical) <= sandbox::MaxTunnelAimSlope) {
+      sandboxTunnelDig(f, in.key[VK_SHIFT] && sandboxTunnelOn);
+      return true;
+    }
+  }
   sandbox::RayHit hit;
   if (!sandboxTarget(world, hit)) {
     tell("Sandbox: no ground in reach.", 2.5f);
@@ -153,6 +176,7 @@ bool Game::sandboxHarvest() {
     tell("Sandbox: nothing to harvest here.", 2.5f);
     return false;
   }
+  sandboxTunnelDirty = true;  // a pit near a tunnel mouth can change its portal cells
   if (!r.drops.empty()) {
     uint32_t got = 0, left = 0;
     for (const sandbox::Drop& d : r.drops) {
@@ -249,6 +273,7 @@ bool Game::sandboxPlace() {
   sandboxLocal(r.edit.anchor, local);
   const sandbox::EngineEdit edit = sandbox::toEngineEdit(r.edit, local);
   if (edit.useBrush) sandboxQueue.push_back(edit);
+  sandboxTunnelDirty = true;
   char msg[96];
   snprintf(msg, sizeof msg, "Placed %s.", sandbox::materialName(material));
   tell(msg, 2.5f);
@@ -265,9 +290,11 @@ void Game::sandboxBrushDig(float radius, float rate, float step) {
   if (!std::isfinite(lowering) || !(lowering > 0.0)) return;
   const sandbox::Material material = sandbox::materialForRock(sandbox::groundRockAt(world, sandboxStore, hit.anchor));
   sandbox::brushDig(world, sandboxStore, hit, radius, lowering, material);
+  sandboxTunnelDirty = true;
 }
 
 void Game::sandboxFrame(Globals& g, float dt) {
+  sandboxTunnelFrame(g, dt);
   sandboxAimFix = false;
   sandbox::EngineEdit e;
   if (!sandboxQueue.empty()) {

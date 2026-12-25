@@ -9,6 +9,7 @@ add_library(sandbox STATIC
   recipes.cpp
   sandbox_file.cpp
   tunnel.cpp
+  tunnel_mesh.cpp
 )
 
 target_include_directories(sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
