@@ -2010,11 +2010,14 @@ void testTunnelMesh() {
   world.axesAt(p.hit.anchor, cx, cz);
 
   EditStore store;
+  const uint32_t rev0 = store.revision();
   const PlanetAnchor face{ n.x, n.y, n.z, surface - 10.0 };
   const TunnelDigResult d0 = mineTunnel(world, store, face, cx);
   const TunnelDigResult d1 = d0.ok ? mineTunnel(world, store, d0.face, cx) : TunnelDigResult{};
   check(d0.ok && d1.ok, "a two-node drift is dug for the tunnel mesh");
   if (!(d0.ok && d1.ok)) return;
+  const uint32_t revDug = store.revision();
+  check(revDug > rev0, "the store revision changes when tunnel nodes are added");
   const ExcavationRecord* a = store.findTunnelNodeById(d0.nodeId);
   const ExcavationRecord* b = store.findTunnelNodeById(d1.nodeId);
   if (a == nullptr || b == nullptr) {
@@ -2063,6 +2066,18 @@ void testTunnelMesh() {
   colourOk = near(v0.r, rgb[0], 1e-5) && near(v0.g, rgb[1], 1e-5) && near(v0.b, rgb[2], 1e-5);
   check(colourOk, "tunnel mesh vertex colours come from sampleAt strata and ore");
 
+  // The draw distance check uses the node centres: inside about 80 m the tunnel is drawn, farther it is skipped.
+  check(mesh.nodeCenters.size() == 2, "the mesh keeps the centre of every tunnel node for the draw range check");
+  const TunnelMeshNode& cn = mesh.nodeCenters[0];
+  check(tunnelMeshNear(mesh, cn.x, cn.height - 1.6, cn.z, TunnelDrawRange),
+        "a tunnel node inside the 80 m draw range keeps the tunnel draw on");
+  check(tunnelMeshNear(mesh, cn.x + TunnelDrawRange + cn.radius - 1.0, cn.height, cn.z, TunnelDrawRange),
+        "a tunnel node just inside the 80 m draw range is drawn");
+  check(!tunnelMeshNear(mesh, cn.x + TunnelDrawRange + cn.radius + 1.0, cn.height, cn.z, TunnelDrawRange),
+        "no tunnel node within 80 m skips the tunnel draw");
+  TunnelMesh emptyMesh;
+  check(!tunnelMeshNear(emptyMesh, 0.0, 0.0, 0.0), "an empty tunnel mesh is never drawn");
+
   // A normal that points away from the centreline is flipped; one that already points inward is kept.
   TunnelMeshVertex flipTest;
   flipTest.x = 2.0;
@@ -2080,8 +2095,10 @@ void testTunnelMesh() {
 
   // Signature is stable without a change and moves when the node changes; a widening rebuilds with the wider ring.
   check(tunnelMeshSignature(world, store, chart) == sig0, "the tunnel mesh signature is stable without a node change");
+  const uint32_t revBeforeWide = store.revision();
   const TunnelDigResult wide = widenTunnelNode(world, store, d0.nodeId);
   check(wide.ok, "a drift node widens for the mesh check");
+  check(store.revision() > revBeforeWide, "the store revision changes when a tunnel node is widened");
   const uint64_t groupSigBefore = mesh.groups.empty() ? 0 : mesh.groups[0].signature;
   updateTunnelMesh(world, store, chart, mesh);
   check(mesh.signature != sig0 && mesh.nodes == 2 && mesh.rebuiltGroups == 1 && mesh.keptGroups == 0 && !mesh.groups.empty() &&

@@ -19,6 +19,7 @@ namespace sandbox {
 
 constexpr int TunnelMeshSides = 10;                    // sides of each ring
 constexpr std::size_t MaxTunnelMeshVertices = 32768;   // vertex budget for one chart mesh (non-indexed triangle list)
+constexpr double TunnelDrawRange = 80.0;               // metres; no tunnel node this near the camera means no tunnel draw
 constexpr std::size_t TunnelMeshVerticesPerSegment = TunnelMeshSides * 2 * 3;
 
 // One triangle-list vertex: local chart x and z in metres, y in metres over the sea (double precision), inward normal
@@ -43,9 +44,18 @@ struct TunnelMeshGroup {
   std::vector<TunnelMeshVertex> vertices;  // cached group geometry, three vertices per triangle
 };
 
+// Centre of one tunnel node in local chart coordinates, kept for the draw distance check (no mesh rebuild needed).
+struct TunnelMeshNode {
+  double x = 0, z = 0;  // local chart metres
+  double height = 0;    // centreline height over the sea
+  double radius = 0;
+  uint64_t group = 0;   // key of the group the node belongs to
+};
+
 struct TunnelMesh {
   std::vector<TunnelMeshGroup> groups;       // per-group cache, sorted by key
   std::vector<TunnelMeshVertex> vertices;    // combined triangle list ready to draw
+  std::vector<TunnelMeshNode> nodeCenters;   // every tunnel node of the chart, for the draw distance check
   uint64_t signature = 0;                    // changes when any tunnel node of the chart changes
   uint64_t chart = 0;
   uint32_t nodes = 0;                        // tunnel nodes in this chart
@@ -62,10 +72,16 @@ void tunnelColour(const GeologySample& sample, float rgb[3]);
 // signature means the mesh and the portal mask must be rebuilt. It does not depend on the player's position.
 uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store, uint64_t chartId);
 
-// Updates the mesh of chartId and rebuilds only the groups whose nodes or links changed since the last call. Groups
-// that did not change keep their cached vertices. The combined vertices never exceed MaxTunnelMeshVertices. Rings use
-// each node's own radius and height; normals are flipped toward the node centreline. Changing chartId clears the cache.
+// Updates the mesh of chartId and rebuilds only the groups whose nodes or links changed since the last call (node
+// revisions from the store). Groups that did not change keep their cached vertices. The combined vertices never exceed
+// MaxTunnelMeshVertices. Rings use each node's own radius and height; normals are flipped toward the node centreline.
+// Changing chartId clears the cache.
 void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out);
+
+// True when at least one tunnel node is within range of the camera point (local chart x and z in metres, height over
+// the sea). The distance is measured to the node's sphere: distance to the centre minus its radius. An empty chart
+// returns false, so the tunnel draw is skipped when no tunnel node is within about 80 m.
+bool tunnelMeshNear(const TunnelMesh& mesh, double camX, double camY, double camZ, double range = TunnelDrawRange);
 
 // Full rebuild from an empty group cache (same result as a first updateTunnelMesh call). Rings use each node's own
 // radius and height; normals point inward towards the node centreline. Nodes without a connected neighbour in the same

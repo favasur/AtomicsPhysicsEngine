@@ -246,6 +246,7 @@ bool EditStore::removeBulk(uint64_t id) {
   if (v.empty()) bulk_.erase(bucket);
   bulkKeyOf_.erase(k);
   bulkCount_--;
+  ++revision_;
   return true;
 }
 
@@ -307,6 +308,7 @@ bool EditStore::removeLog(uint64_t id) {
   if (v.empty()) logs_.erase(bucket);
   logKeyOf_.erase(k);
   logCount_--;
+  ++revision_;
   return true;
 }
 
@@ -364,6 +366,7 @@ bool EditStore::removeExcavation(uint64_t id) {
   if (v.empty()) excavations_.erase(bucket);
   excavationKeyOf_.erase(k);
   excavationCount_--;
+  ++revision_;
   return true;
 }
 
@@ -515,6 +518,7 @@ bool EditStore::removeSupportBeam(uint64_t id) {
   if (v.empty()) supports_.erase(bucket);
   supportKeyOf_.erase(k);
   supportCount_--;
+  ++revision_;
   return true;
 }
 

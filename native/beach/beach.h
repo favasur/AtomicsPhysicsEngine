@@ -98,7 +98,8 @@ struct Beach {
   static constexpr VkDeviceSize TUNNEL_BYTES = (VkDeviceSize)TUNNEL_VERTS * 3 * 16;
   vk::Buffer TUN, TUNstage, PORTAL, PORTALstage;
   VkPipeline tunnelDraw = nullptr;
-  uint32_t tunnelVerts = 0;  // triangle-list vertices to draw this frame
+  uint32_t tunnelVerts = 0;      // uploaded triangle-list vertices
+  uint32_t tunnelDrawCount = 0;  // vertices to draw this frame (0 when no tunnel node is within 80 m)
   uint32_t tunnelRevision = 0, tunnelCopied = ~0u;  // staged tunnel data changes
   VkPipeline gearDraw[5] = {}, caveDraw = nullptr;  // gearDraw: one for every family of formulas (gear_family.glsl)
   bool indoors = false;  // you are in a house: its walls are drawn before the plants, which they hide

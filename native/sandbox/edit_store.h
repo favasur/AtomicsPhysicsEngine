@@ -120,6 +120,9 @@ class EditStore {
   double removedDepthNear(const WorldAdapter& world, const PlanetAnchor& anchor, double radius) const;
   bool removeBulk(uint64_t id);
   std::size_t bulkCount() const { return bulkCount_; }
+  // Revision of the whole store: increases on every add, change or remove of any record. The tunnel bridge uses it
+  // to skip per-frame scans, and a tunnel group is rebuilt only when a node revision in that group changed.
+  uint32_t revision() const { return revision_; }
 
   // Adds a log record. Returns false (and changes nothing) if endpoints or sizes are not valid, or if another log of
   // the same body has a middle within DuplicateTolerance of this log's middle. On success, log.id and log.revision

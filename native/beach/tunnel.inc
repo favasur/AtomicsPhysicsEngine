@@ -124,6 +124,7 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
   if (!sandboxReady || surv) {
     g.tunnelLamp[0] = g.tunnelLamp[1] = g.tunnelLamp[2] = g.tunnelLamp[3] = 0.0f;
     beach.tunnelVerts = 0;
+    beach.tunnelDrawCount = 0;
     if (surv && sandboxPortalWin[0] != ~0ull) {
       // survival has no sandbox tunnels: clear the portal mask so the heightfield stays whole
       if (beach.PORTALstage.map != nullptr) {
@@ -138,12 +139,14 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
     return;
   }
   sandbox::AnalyticAdapter world(planet::body);
-  const uint64_t sig = sandbox::tunnelMeshSignature(world, sandboxStore, W.chart.id);
+  // The store revision tells whether any record changed. No chart scan and no mesh rebuild happen on frames where it
+  // did not change. When it did, updateTunnelMesh rebuilds only the tunnel groups whose node revisions changed.
+  const uint32_t storeRev = sandboxStore.revision();
+  const bool chartChanged = sandboxTunnelMesh.chart != W.chart.id;
   const uint64_t winKey = (uint64_t)(uint32_t)beach.pg.win[0] | ((uint64_t)(uint32_t)beach.pg.win[1] << 32);
-  if (sandboxTunnelDirty || sig != sandboxTunnelSig || sandboxTunnelMesh.chart != W.chart.id) {
+  if (sandboxTunnelDirty || storeRev != sandboxTunnelStoreRev || chartChanged) {
     const uint64_t oldSig = sandboxTunnelMesh.signature;
-    const bool chartChanged = sandboxTunnelMesh.chart != W.chart.id;
-    sandboxTunnelSig = sig;
+    sandboxTunnelStoreRev = storeRev;
     sandbox::updateTunnelMesh(world, sandboxStore, W.chart.id, sandboxTunnelMesh);
     sandbox::buildPortalMask(world, sandboxStore, sandboxPortals);
     sandboxTunnelDirty = false;
@@ -159,6 +162,12 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
     sandboxPortalWin[0] = winKey;
     sandboxPortalWin[1] = W.chart.id;
   }
+  // Skip the tunnel draw when no tunnel node is within about 80 m of the camera (TunnelDrawRange). This check runs
+  // every frame on node centres only, so walking far from the tunnels costs one small loop and no rebuild.
+  const bool near = sandboxTunnelMesh.nodes > 0 &&
+                    sandbox::tunnelMeshNear(sandboxTunnelMesh, (double)eye.x, (double)(eye.y + W.datum), (double)eye.z,
+                                            sandbox::TunnelDrawRange);
+  beach.tunnelDrawCount = (near && beach.tunnelVerts > 0) ? beach.tunnelVerts : 0;
   // One local player light at the eye: full strength inside a tunnel, faint near a mouth.
   g.tunnelLamp[0] = eye.x;
   g.tunnelLamp[1] = eye.y;

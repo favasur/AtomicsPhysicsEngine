@@ -55,6 +55,25 @@ struct GroupPlan {
   std::vector<int> nodes;  // indices into the chart node list, sorted by node id
 };
 
+uint64_t chartSignature(uint64_t chartId, const std::vector<ExcavationRecord>& recs) {
+  uint64_t h = 1469598103934665603ull;
+  mix64(h, chartId);
+  mix64(h, recs.size());
+  for (const ExcavationRecord& n : recs) {
+    mix64(h, n.id);
+    mix64(h, n.revision);
+    mix64(h, static_cast<uint64_t>(n.kind));
+    mix64(h, static_cast<uint64_t>(n.ore));
+    mixDouble(h, n.nx);
+    mixDouble(h, n.ny);
+    mixDouble(h, n.nz);
+    mixDouble(h, n.height);
+    mixDouble(h, n.radius);
+    mixDouble(h, n.collapse);
+  }
+  return h;
+}
+
 uint64_t groupSignature(uint64_t chartId, const std::vector<NodeLocal>& nodes, const std::vector<int>& members) {
   uint64_t h = 1469598103934665603ull;
   mix64(h, chartId);
@@ -252,23 +271,7 @@ void tunnelColour(const GeologySample& sample, float rgb[3]) {
 }
 
 uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store, uint64_t chartId) {
-  uint64_t h = 1469598103934665603ull;
-  mix64(h, chartId);
-  const std::vector<ExcavationRecord> nodes = chartNodes(world, store, chartId);
-  mix64(h, nodes.size());
-  for (const ExcavationRecord& n : nodes) {
-    mix64(h, n.id);
-    mix64(h, n.revision);
-    mix64(h, static_cast<uint64_t>(n.kind));
-    mix64(h, static_cast<uint64_t>(n.ore));
-    mixDouble(h, n.nx);
-    mixDouble(h, n.ny);
-    mixDouble(h, n.nz);
-    mixDouble(h, n.height);
-    mixDouble(h, n.radius);
-    mixDouble(h, n.collapse);
-  }
-  return h;
+  return chartSignature(chartId, chartNodes(world, store, chartId));
 }
 
 void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
@@ -284,9 +287,10 @@ void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_
   out.rebuiltGroups = 0;
   out.keptGroups = 0;
   out.truncated = false;
-  out.signature = tunnelMeshSignature(world, store, chartId);
-
+  out.nodeCenters.clear();
   const std::vector<ExcavationRecord> recs = chartNodes(world, store, chartId);
+  out.signature = chartSignature(chartId, recs);  // one chart pass per update, not one per frame
+
   std::vector<NodeLocal> nodes;
   nodes.reserve(recs.size());
   for (const ExcavationRecord& n : recs) {
@@ -348,6 +352,21 @@ void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_
   }
   std::sort(plans.begin(), plans.end(), [](const GroupPlan& a, const GroupPlan& b) { return a.key < b.key; });
 
+  // Node centres for the draw distance check, each tagged with its group.
+  std::vector<uint64_t> nodeGroup(nodes.size(), 0);
+  for (const GroupPlan& plan : plans)
+    for (int idx : plan.nodes) nodeGroup[static_cast<std::size_t>(idx)] = plan.key;
+  out.nodeCenters.reserve(nodes.size());
+  for (std::size_t i = 0; i < nodes.size(); i++) {
+    TunnelMeshNode nc;
+    nc.x = nodes[i].x;
+    nc.z = nodes[i].z;
+    nc.height = nodes[i].h;
+    nc.radius = nodes[i].rec.radius;
+    nc.group = nodeGroup[i];
+    out.nodeCenters.push_back(nc);
+  }
+
   // Reuse the cached geometry of every group whose key and signature did not change; rebuild only changed groups.
   const std::vector<TunnelMeshGroup> old = std::move(out.groups);
   out.groups.clear();
@@ -383,9 +402,21 @@ void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_
 void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
   out.groups.clear();
   out.vertices.clear();
+  out.nodeCenters.clear();
   out.signature = 0;
   out.chart = ~0ull;  // force the cache to start empty
   updateTunnelMesh(world, store, chartId, out);
+}
+
+bool tunnelMeshNear(const TunnelMesh& mesh, double camX, double camY, double camZ, double range) {
+  if (!(range >= 0.0) || !std::isfinite(range)) return false;
+  if (!std::isfinite(camX) || !std::isfinite(camY) || !std::isfinite(camZ)) return false;
+  for (const TunnelMeshNode& n : mesh.nodeCenters) {
+    const double dx = camX - n.x, dy = camY - n.height, dz = camZ - n.z;
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz) - (n.radius > 0.0 ? n.radius : 0.0);
+    if (distance <= range) return true;
+  }
+  return false;
 }
 
 }  // namespace sandbox

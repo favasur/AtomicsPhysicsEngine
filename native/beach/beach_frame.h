@@ -567,10 +567,10 @@ inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
   }
   stamp();
 
-  if (tunnelVerts && tunnelDraw != nullptr) {
+  if (tunnelDrawCount && tunnelDraw != nullptr) {
     vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, tunnelDraw);
     constants(c, push(0));
-    vkCmdDraw(c, tunnelVerts, 1, 0, 0);
+    vkCmdDraw(c, tunnelDrawCount, 1, 0, 0);
   }
   vk->passed(c);
   vk->passing(c, "drawing the sky");

@@ -645,7 +645,7 @@ struct Game {
   // ---- sandbox tunnels (tunnel.inc): chart mesh, portal mask, player light and collision handoff
   sandbox::PortalMask sandboxPortals;       // portal cells at tunnel mouths (sparse chart cell list)
   sandbox::TunnelMesh sandboxTunnelMesh;    // triangle-list mesh of the current chart
-  uint64_t sandboxTunnelSig = 0;            // signature the mesh and portal cells were built for
+  uint32_t sandboxTunnelStoreRev = ~0u;     // store revision the mesh and portal cells were built for
   uint64_t sandboxPortalWin[2] = {};        // window key and chart the GPU portal mask was uploaded for
   uint32_t sandboxPortalWords = 0;          // uints in the portal bit mask
   bool sandboxTunnelDirty = true;           // rebuild mesh and portal cells before the next frame
