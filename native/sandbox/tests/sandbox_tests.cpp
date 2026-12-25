@@ -1318,6 +1318,103 @@ void testDeepStrataRubble() {
   check(near(deeperDepth - floorDepth, oneDig, 1e-9), "the next dig goes one dig deeper");
 }
 
+void testDeepStrataOreDrops() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  AnalyticAdapter world(0);
+  const double oneDig = 0.25 / (Pi * DigRadius * DigRadius);
+
+  check(!hostSupports(RockType::Sedimentary, OreType::Copper) &&
+            !hostSupports(RockType::Sedimentary, OreType::Tin) &&
+            !hostSupports(RockType::Igneous, OreType::Iron) &&
+            !hostSupports(RockType::DeepBasalt, OreType::Iron),
+        "the sampleAt host-rock rules reject incompatible hosts");
+
+  const OreType ores[] = { OreType::Copper, OreType::Tin, OreType::Iron };
+  for (OreType want : ores) {
+    OreDisc disc;
+    const bool found = findDisc(world, want, disc);
+    check(found, "an ore disc is found for the deep-strata ore drop check");
+    if (!found) continue;
+    const D3 n = normalized(disc.center);
+    const GeologySample centreSample = sampleAt(world, n, disc.depth);
+    const RockType host = strataAt(world, n, disc.depth);
+    check(centreSample.ore == want && centreSample.richness > 0.0,
+          "sampleAt reports the disc ore at its center");
+    check(hostSupports(host, want), "the disc ore sits in a host rock that supports it");
+
+    // Start one dig above the disc center depth so the new floor lands on the disc center.
+    const PlanetAnchor flat{ n.x, n.y, n.z, 0.0 };
+    const double surface = world.groundHeight(flat);
+    RayHit hit;
+    hit.hit = true;
+    hit.anchor = flat;
+    hit.anchor.height = surface - (disc.depth - oneDig);
+    EditStore store;
+    const Material ground = materialForRock(groundRockAt(world, hit.anchor));
+    const HarvestResult dig = harvestBulk(world, store, hit, ground, 0.25);
+    const double floorDepth = dugDepthAt(world, store, hit.anchor, DigRadius);
+    const GeologySample floorSample = sampleAt(world, n, floorDepth);
+    check(dig.ok && dig.fromGround, "a dig into ore-bearing rock succeeds");
+    check(floorSample.ore == want, "the new hole floor lies inside the ore disc");
+    check(dig.drops.size() == 1 && dig.drops[0].material == materialForOre(want) &&
+              near(dig.drops[0].amount, 0.25, 1e-9),
+          "an ore dig drops one 0.25 m3 drop of the ore material");
+    check(dig.drops.size() == 1 && itemCountForVolume(dig.drops[0].material, dig.drops[0].amount) == 4,
+          "one ore dig gives four counted ore nuggets");
+    check(dig.rubble == 0 && dig.rubbleEdits.empty(), "an ore dig leaves no stone rubble on the floor");
+    check(store.bulkCount() == 1 && store.excavationCount() == 1,
+          "an ore dig keeps one removed bulk record and one excavation record");
+    PlanetAnchor floorAnchor = hit.anchor;
+    floorAnchor.height = surface - floorDepth;
+    const BulkEdit* removed = store.findBulkNear(world, floorAnchor, 0.05);
+    check(removed != nullptr && removed->kind == EditKind::Removed && removed->material == ground,
+          "the removed ore-bearing ground record stays at the new hole floor");
+  }
+
+  // A deep stone dig away from every ore disc keeps the old cobblestone rubble behavior.
+  D3 empty;
+  const bool haveEmpty = findEmptyDirection(world, empty);
+  check(haveEmpty, "a direction without an ore disc is found for the stone rubble check");
+  if (haveEmpty) {
+    PlanetAnchor flat{ empty.x, empty.y, empty.z, 0.0 };
+    const double surface = world.groundHeight(flat);
+    double boundary = 0;
+    for (double d = 0.0; d < 300.0; d += 0.25) {
+      if (strataAt(world, empty, d) != RockType::Sedimentary) {
+        boundary = d;
+        break;
+      }
+    }
+    check(boundary > 0.0, "a deeper stone stratum exists away from every ore disc");
+    if (boundary > 0.0) {
+      RayHit stoneHit;
+      stoneHit.hit = true;
+      stoneHit.anchor = flat;
+      stoneHit.anchor.height = surface - (boundary - 0.25);
+      EditStore stoneStore;
+      const Material ground = materialForRock(groundRockAt(world, stoneHit.anchor));
+      const HarvestResult stone = harvestBulk(world, stoneStore, stoneHit, ground, 0.25);
+      const double floorDepth = dugDepthAt(world, stoneStore, stoneHit.anchor, DigRadius);
+      check(sampleAt(world, empty, floorDepth).ore == OreType::None,
+            "sampleAt reports no ore at the non-ore stone floor");
+      check(stone.ok && stone.fromGround && stone.drops.empty(), "a deep non-ore stone dig gives no direct drop");
+      check(stone.rubble == 4 && stone.rubbleEdits.size() == 4,
+            "a deep non-ore stone dig keeps four loose rubble shards");
+      bool stoneShards = stone.rubbleEdits.size() == 4;
+      for (const BulkEdit& e : stone.rubbleEdits) {
+        if (!e.loose || e.kind != EditKind::Deposited || e.material != Material::StoneShard ||
+            !near(e.amount, 0.0625, 1e-12)) {
+          stoneShards = false;
+        }
+      }
+      check(stoneShards, "the non-ore rubble shards are 0.0625 m3 loose stone shards");
+      check(stoneStore.bulkCount() == 5 && stoneStore.excavationCount() == 1,
+            "the non-ore stone dig stores one removed record, four shards and one excavation");
+    }
+  }
+}
+
 void testRubbleBridgeEdits() {
   using namespace sandbox;
   const float local[3] = { 12.5f, 3.0f, -7.25f };
@@ -2646,6 +2743,7 @@ int main() {
   testExcavationStore();
   testGeologyTerrainBridge();
   testDeepStrataRubble();
+  testDeepStrataOreDrops();
   testRubbleBridgeEdits();
   testRubbleVolumeRoundTrip();
   testBrushDigRecords();
