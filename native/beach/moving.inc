@@ -8,17 +8,32 @@ void Game::control(float dt) {
   }
   if (in.hit[VK_ESCAPE]) {
     in.hit[VK_ESCAPE] = false;
+    if (surv && !menuOpen && menuPage == Settings::POWERPAGE) menuPage = craft_.page;  // making things has its own key, Tab
     setMenu(!menuOpen);
   }
   // the survival game has its own use for most keys; the sandbox does not get to see them
   Input mine;
+
+  // the buttons are taken from it for this frame only: the window tells of a button when it goes down, not that it is held
+  struct Held {
+    bool on = false, left = false, right = false;
+
+    ~Held() {
+      if (on && !menuOpen && (in.look || testing)) in.left = left, in.right = right;
+    }
+  } keep;
+
   if (surv && !menuOpen) {
     mine = in;
     const bool bare = surv->hand < 0 && surv->building < 0 && surv->making < 0 && !surv->inCave;
     for (const char* k = "OIJYLKGHVRBCXZTMNEQF123456789"; *k; k++)
-      if (*k != 'M' && *k != 'N' && !(testing && *k == 'F')) in.hit[(int)*k] = in.key[(int)*k] = false;
+      if (*k != 'M' && *k != 'N' && !((testing || surv->creative) && *k == 'F')) {
+        in.hit[(int)*k] = false;
+        if (*k != 'E') in.key[(int)*k] = false;  // E is held to take something down
+      }
     in.hit[VK_DELETE] = in.hit[VK_MENU] = in.use = false;
     in.wheel = bare && clickHold ? in.wheel : 0;
+    keep = { !bare, in.left, in.right };
     if (!bare) in.left = in.right = false;
     else in.right = in.right && clickHold;  // bare hands: LMB takes up earth or water, RMB throws it
   }
@@ -31,11 +46,12 @@ void Game::control(float dt) {
   stretchOrb(dt);
   jolt *= std::exp(-4.5f * dt);
   play();
-  sandboxControl(dt);
+  if (!surv) sandboxControl(dt);  // the survival game has its own ways to dig and to carry
   if (menuOpen) {
     ui.wheel += (int)std::lround(in.wheel);
     in.wheel = in.dx = in.dy = 0;
     in.left = in.right = false;
+    craft_.enter = in.hit[VK_RETURN];
     memset(in.key, 0, sizeof in.key);
     memset(in.hit, 0, sizeof in.hit);
   }
@@ -89,7 +105,7 @@ void Game::control(float dt) {
     if (!airborne) {
       airborne = true;
       jump = 3;
-    } else if (!surv || testing) {
+    } else if (!surv || testing || surv->creative) {
       fly = true;
       airborne = false;
       vel.y = std::max(vel.y, jump);
@@ -236,9 +252,10 @@ void Game::control(float dt) {
     standingOn = on;
     float target = fly ? gr[0] + 0.15f : low ? ground + 0.60f : std::max(ground + 1.60f, gr[1] + 0.12f);
     if (fly) eye.y = std::max(eye.y, target);
-    else eye.y += (target - eye.y) * (1.0f - std::exp(-dt * (low ? 12.0f : 9.0f)));
+    else if (seat < 0) eye.y += (target - eye.y) * (1.0f - std::exp(-dt * (low ? 12.0f : 9.0f)));
   }
-  stride += fly || airborne ? 0 : std::min(n, 1.0f) * sp * dt;
+  if (surv) sitDown(dt);
+  stride += fly || airborne || seat >= 0 ? 0 : std::min(n, 1.0f) * sp * dt;
   stamp = false;
   if (stride > (low ? 0.47f : 0.72f)) {
     stride = 0;
@@ -285,6 +302,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
     const double alt = eye.y + W.datum, agl = std::max(0.0, alt - std::max(0.0, planet::height(under(), true)));
     sp = float(std::clamp(3.6 + agl * 0.8, 3.6, 60000.0)) * (in.key[VK_SHIFT] ? 3.f : 1.f) * (beach.live() ? 1.f : pace);
     if (editing) sp = std::min(sp, 8.f);
+    if (surv && !testing) sp = std::min(sp, in.key[VK_SHIFT] ? 30.f : 12.f);  // a small planet
     want.y = d.y * f + float(in.key[VK_SPACE]) - float(in.key[VK_CONTROL]) +
              (editing ? float(in.key['E']) - float(in.key['Q']) : 0.f);
   }
@@ -325,6 +343,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   if (surv && !fly) bump();
   if (fly) eye.y += vel.y * dt;
   else vel.y = 0;
+  if (fly && surv && !testing) eye.y = std::min(eye.y, float(std::max(0.0, planet::height(under())) - W.datum) + 90);
   if (!fly && beach.live() && beach.liveFrames > 4) {
     const float* t = beach.stateAt(14);
     const float x = eye.x - t[0], z = eye.z - t[1], l = std::hypot(x, z), gap = t[2] + 0.30f - l;

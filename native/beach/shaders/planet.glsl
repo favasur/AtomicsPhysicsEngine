@@ -1,6 +1,6 @@
 // The planet: one set of formulas for its ground, its ocean and its light, from a grain of sand under your feet to the whole
 // globe. Positions near you are metres on a flat chart that touches the globe (x, z) with height y. Floats cannot hold a place on
-// a globe of 600 km to a millimetre, so the program works out in double precision where the chart touches every octave of noise
+// a globe of 120 km to a millimetre, so the program works out in double precision where the chart touches every octave of noise
 // (I: whole cells, F: the rest), and the shaders only ever add the small step `dl` from there, in units of the radius. planet.h
 // holds the same formulas for the processor: change both.
 layout(buffer_reference, scalar) buffer Planet {
@@ -67,4 +67,5 @@ layout(buffer_reference, scalar) buffer Planet {
   ivec4 voxNow[24];  // per face and level: the first column kept, now and the frame before
   ivec4 voxOn;  // 1 = this is one; which bodies the next two are
   vec4 worlds[2];  // other bodies in the sky, besides g.moon: the way there, sine of half their width
+  vec4 floors[48];  // survival: what somebody built on the ground, x, -, z, how far round it nothing grows; propN.z of them
 };

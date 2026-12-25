@@ -26,7 +26,7 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![Dragging a cloud over the sea](docs/images/cloud_drag.jpg)
   ![The curve of the planet under the clouds](docs/images/clouds.jpg)
 
-- **A whole globe.** Beaches, dunes, coves, fields, mountains with snow, and waterfalls, on a planet of 600 km radius. Fly up and watch the horizon curve.
+- **A whole globe.** Beaches, dunes, coves, fields, mountains with snow, and waterfalls, on a planet of 120 km radius. Fly up and watch the horizon curve.
 
   ![The beach where you start](docs/images/beach.jpg)
   ![In the wood](docs/images/wood.jpg)
@@ -57,9 +57,11 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
 
   ![The moon in pieces](docs/images/power_moon.jpg)
 
-- **Survival.** A second game on a much smaller planet: woods, rivers, swamps, ruins, camps and small caves. Gather sticks and stones, make a knife, carve a spear or a bow with it (every stroke takes wood off), hunt, fish, build a house from walls that snap together, and mine in the caves with a pickaxe you made.
+- **Survival.** A second game on a much smaller planet: woods, rivers, swamps, ruins, camps and small caves. Gather sticks and stones, make a knife, carve a spear or a bow with it (every stroke takes wood off), fish, hunt deer, boar, hares and foxes, and put up a shelter before the night. Caves behind outcrops of rock hold copper, coal and iron: smelt the ore in a furnace, hammer the glowing bar on an anvil, and fit the head to a handle you carved. Build with sticks, planks, logs and stone: floors, walls, stairs, roofs and foundations that follow a slope. Furnish the house: a stone hearth with a chimney, beds, chairs, shelves and tool racks that show what is on them, lanterns, glass windows, and panels you carve with the knife. Pages of a lost survey crew tell how things are made and what became of them.
 
   ![A house from walls that snap together](docs/images/survival_house.jpg)
+  ![Hammering an axe on the anvil](docs/images/survival_forge.jpg)
+  ![The way into a cave](docs/images/survival_cave.jpg)
   ![Carving a spear](docs/images/survival_carving.jpg)
   ![A ruin in the wood](docs/images/survival_ruin.jpg)
 
@@ -78,6 +80,7 @@ If Windows shows a blue window "Windows protected your PC", click **More info**,
 You need:
 - Windows 10 or 11, 64 bit
 - A graphics card with Vulkan 1.3, DirectX 12 or OpenGL 4.6 (most NVIDIA, AMD and Intel cards from the last few years)
+- Play in a window, a borderless window or full screen: Settings, Picture, Window
 - The game looks at your graphics card, processor and memory when it starts, times a few seconds of real frames and picks the quality level that holds 60 frames a second. Change a quality setting yourself and it leaves them alone; the checkbox is on the Picture page of the Esc menu
 - A processor with AVX
 
@@ -145,7 +148,11 @@ Packs are not part of this project and keep their authors' terms.
 | M | Main menu |
 | Delete | Editor |
 
-Only in Survival: 1 to 9 or the mouse wheel take a tool, Q empties your hands, E takes what you look at, F eats.
+Only in the Sandbox: F2 turns digging and carrying on and off. The left mouse button digs, the right one places, F3 picks what you place, F4 crafts.
+
+Only in Survival: 1 to 9 or the mouse wheel take a tool, Q empties your hands, E takes or uses what you look at, F eats, B builds (R and the mouse wheel turn a piece). With the hammer in hand, the left mouse button raises a wall to a better one; hold E with it to take a piece down. E also sits down on a chair, opens a store, lights the hearth and lamps, and moves shutters and curtains; with the knife in hand, hold the left mouse button at a panel or a figure to carve it.
+
+Creative mode, under Settings, Cheats, makes everything in Survival free, keeps you from harm and lets you fly: Space twice, F to land. Your own things come back when you turn it off.
 
 ## Build it yourself
 

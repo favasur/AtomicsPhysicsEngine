@@ -77,6 +77,7 @@ namespace beachgame {
 #include "picture.h"
 #include "recorder.h"
 #include "survival.h"
+#include "survival_lore.inc"
 #include "game.h"
 
 // the large functions of struct Game
@@ -92,7 +93,14 @@ namespace beachgame {
 #include "moving.inc"
 #include "space.inc"
 #include "survival.inc"
+#include "survival_build.inc"
+#include "survival_home.inc"
 #include "survival_play.inc"
+#include "survival_hands.inc"
+#include "survival_cave.inc"
+#include "survival_forge.inc"
+#include "survival_beasts.inc"
+#include "survival_craft.inc"
 #include "charts.inc"
 #include "sandbox.inc"
 #include "frame.inc"
@@ -314,6 +322,8 @@ static void loading(int done, int all) {
 
 bool wild() { return planet::wild; }
 
+int window() { return (int)set_[Settings::WINDOW]; }
+
 bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool changed, bool survival, std::string& err) {
   if (!startContext(engineWindow, docsDir, test, err)) return false;
   Game* g = made;
@@ -330,7 +340,7 @@ bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool chang
       const std::wstring saves = docs + L"\\..\\saves";
       CreateDirectoryW(saves.c_str(), nullptr);
       if (!test)
-        g->W.load(saves + L"\\planet_7_5f3759df.bin" /* the number goes up when the land changes its shape: what was dug in the old land does not fit the new one */);
+        g->W.load(saves + L"\\planet_5_5f3759df.bin" /* the number goes up when the land changes its shape: what was dug in the old land does not fit the new one */);
       if (!test)
         g->beach.cells = dx12::on ? 768 : Settings::cellsFor(set_[Settings::AREA]); /* the other shaders are made for 768 */
       else if (wcsstr(GetCommandLineW(), L" tour") &&

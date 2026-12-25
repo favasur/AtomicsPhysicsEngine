@@ -89,14 +89,31 @@ struct Beach {
 
   // the survival game (survival.inc): what stands, lies and flies near you, handed over every frame; the cave you are in, copied
   // over when you go in and wherever you dig
-  static constexpr int THINGS = 384;
+  static constexpr int THINGS = 640;
   static constexpr int CAVEX = 192, CAVEY = 96, CAVEZ = 192;  // cells of 25 cm
   vk::Buffer GEAR[FRAMES], CAVE, caveStage[FRAMES];
-  VkPipeline gearDraw = nullptr, caveDraw = nullptr;
-  uint32_t things = 0, thingsHeld = 0;  // in GEAR; the first ones are in your hands
+  VkPipeline gearDraw[5] = {}, caveDraw = nullptr;  // gearDraw: one for every family of formulas (gear_family.glsl)
+  bool indoors = false;  // you are in a house: its walls are drawn before the plants, which they hide
+  uint32_t things = 0, thingsHeld = 0, families = 0;  // in GEAR; the first ones are in your hands
   uint32_t only = ~0u;  // for tests: which of the groups of a picture are drawn, 1 trees, 2 things of the survival game
   bool inCave = false;  // then nothing outside it is worked out or drawn
   cave::Cave* cave_ = nullptr;  // whose changes have to be copied
+
+  // the crafting screen (survival_craft.inc, beach_craft.h): pictures of things and its board, kept behind the cave in CAVE. The
+  // numbers are those of shaders/craft.glsl
+  struct Crafting {
+    static constexpr int MANY = 112, ONE = 65536 + 16384 + 4096 + 1024, BOARD = 7200000, PARTS = 192, STRIPES = 8;
+    static constexpr uint32_t ASK = (1024 + 3 * PARTS) * 16;  // bytes behind the corners of the panels
+    std::vector<std::array<float, 16>> things;  // what is to be made a picture of (Game::pictureOf)
+    int made = 0, stripe = 0;  // how many there are, and how far the next one has come
+    bool hurry = false;  // somebody is looking
+    std::vector<float> parts;  // of the board: 12 numbers each
+    int wide = 0, high = 0;  // in dots
+    float scale = 1;
+    bool fresh = false;  // it has to be made
+  } crafting;
+
+  VkPipeline iconC[5] = {}, boardC = nullptr;
 
   // what the drawing reads of the simulation while the next frame's simulation runs beside it: the bodies and the map of them,
   // which a step clears and builds again, copied at the end of each frame's simulation; and the table of trees. Everything else
@@ -134,7 +151,7 @@ struct Beach {
   } packAt;
 
   struct {
-    VkPipeline body = nullptr, treeCover = nullptr, tree = nullptr, prop = nullptr, gear = nullptr, surface = nullptr,
+    VkPipeline body = nullptr, treeCover = nullptr, tree = nullptr, prop = nullptr, gear[5] = {}, surface = nullptr,
                surfFar = nullptr, vox = nullptr, voxFar = nullptr;
   } packDraw;
 
@@ -162,6 +179,10 @@ struct Beach {
 
   // ---- the window that follows you
   planet::World* world = nullptr;
+  float bare[4][4] = {};  // survival: circles where no low plant grows, the ways into caves (x, -, z, how far)
+  int bareN = 0;
+  float floors[48][4] = {};  // survival: the same under what you built
+  int floorN = 0;
   planet::Gpu pg{};
   bool turned = false;  // this frame you walked onto the next chart
   Globals last{};  // for flush()
@@ -202,10 +223,10 @@ struct Beach {
   // the letters of the menu, grey levels: drawn by Windows for the size they are shown at, not a file
   void letters(const std::vector<uint8_t>& grey) {
     if (FONT.at) vkDeviceWaitIdle(vk->dev);
-    else {
-      FONT = vk->buffer(grey.size(), true);
-      fontStage = vk->buffer(grey.size(), false);
-    }
+    else FONT = vk->buffer(grey.size(), true);
+    // makeSky throws the copy away once it has been used: for letters of another size there has to be a new one
+    if (!fontStage.b) fontStage = vk->buffer(grey.size(), false);
+    stageAge = 0;
     memcpy(fontStage.map, grey.data(), grey.size());
     newLetters = true;
   }
@@ -227,7 +248,7 @@ struct Beach {
     const VkDeviceSize cells = (16 + (VkDeviceSize)CAVEX * CAVEY * CAVEZ / 2) * 4;
     for (auto& x : GEAR) x = vk->buffer(160 + 48 * THINGS, false);
     for (auto& x : caveStage) x = vk->buffer(cells, false);
-    CAVE = vk->buffer(cells, true);
+    CAVE = vk->buffer(cells + (Crafting::MANY * (VkDeviceSize)Crafting::ONE + Crafting::BOARD) * 4, true);
   }
 
   void init(vk::Context& c) {
@@ -356,8 +377,9 @@ private:
   void drawWorld(VkCommandBuffer c, const Now& now);
   void drawInside(VkCommandBuffer c);
   void bringCave(VkCommandBuffer c);
+  void bakeCrafting(VkCommandBuffer c);
   void drawCave(VkCommandBuffer c);
-  void drawGear(VkCommandBuffer c, VkPipeline p = nullptr);
+  void drawGear(VkCommandBuffer c, const VkPipeline* p = nullptr);
   void finish(VkCommandBuffer c, const Now& now);
 
   // ---- parts of them
@@ -473,7 +495,7 @@ inline void Beach::makeBuffers(vk::Context& c) {
   }
   globalsFlush = c.buffer(sizeof(Globals), false);
   if (planet::wild) makeSurvival();
-  for (auto& x : UIV) x = c.buffer(UIMAX * 32, false);
+  for (auto& x : UIV) x = c.buffer(UIMAX * 32 + Crafting::ASK, false);
 }
 
 // The driver turns each shader into GPU code here, the slowest part of a first start. What is needed comes first, short ones and
@@ -545,10 +567,20 @@ inline void Beach::makePipelines(vk::Context& c) {
   detailed("treecover", treeCover, spv::tree_vert, spv::treecover_frag, { .writeDepth = true, .twice = 1 });
   detailed("treedraw", treeDraw, spv::tree_vert, spv::tree_frag, { .twice = 2 });
   draw(LATER, "props", propDraw, spv::prop_vert, spv::prop_frag, { .writeDepth = true });
-  draw(LATER, "gear", gearDraw, spv::gear_vert, spv::gear_frag, { .writeDepth = true });
+  draw(LATER, "gear", gearDraw[0], spv::gear_vert, spv::gear_frag, { .writeDepth = true });
+  draw(LATER, "gear_build", gearDraw[1], spv::gear_build_vert, spv::gear_build_frag, { .writeDepth = true });
+  draw(LATER, "gear_home", gearDraw[4], spv::gear_home_vert, spv::gear_home_frag, { .writeDepth = true });
+  draw(LATER, "gear_metal", gearDraw[2], spv::gear_metal_vert, spv::gear_metal_frag, { .writeDepth = true });
+  draw(LATER, "gear_beast", gearDraw[3], spv::gear_beast_vert, spv::gear_beast_frag, { .writeDepth = true });
   draw(LATER, "cave", caveDraw, spv::sky_vert, spv::cave_frag, { .writeDepth = true });
   detailed("bodydraw", bodyDraw[0], spv::body_vert, spv::body_frag, { .writeDepth = true });
   draw(LATER, "dive", diveDraw, spv::sky_vert, spv::dive_frag, {});
+  const std::pair<const char*, vk::Code> CRAFT[6] = { { "board", spv::board_comp }, { "icon_metal", spv::icon_metal_comp },
+                                                      { "icon_life", spv::icon_life_comp }, { "icon_build", spv::icon_build_comp },
+                                                      { "icon_beast", spv::icon_beast_comp }, { "icon_home", spv::icon_home_comp } };
+  VkPipeline* const to[6] = { &boardC, &iconC[2], &iconC[0], &iconC[1], &iconC[3], &iconC[4] };
+  for (int i = 0; i < 6; i++)
+    builder->add(LATER, CRAFT[i].first, *to[i], [&c, code = CRAFT[i].second] { return c.compute(code); });
   // and for an eye under water
   ground.two = false;
   ground.under = true;
@@ -592,10 +624,15 @@ inline void Beach::makePackPipelines(vk::Context& c) {
   draw("pack treecover", packDraw.treeCover, spv::tree_vert, spv::treecover_frag, { .writeDepth = true, .twice = 1 });
   draw("pack tree", packDraw.tree, spv::tree_vert, spv::pack_tree_frag, { .twice = 2 });
   draw("pack prop", packDraw.prop, spv::prop_vert, spv::pack_prop_frag, { .writeDepth = true });
-  draw("pack gear", packDraw.gear, spv::gear_vert, spv::pack_gear_frag, { .writeDepth = true });
+  draw("pack gear", packDraw.gear[0], spv::gear_vert, spv::pack_gear_frag, { .writeDepth = true });
+  draw("pack gear_build", packDraw.gear[1], spv::gear_build_vert, spv::pack_gear_build_frag, { .writeDepth = true });
+  draw("pack gear_home", packDraw.gear[4], spv::gear_home_vert, spv::pack_gear_home_frag, { .writeDepth = true });
+  draw("pack gear_metal", packDraw.gear[2], spv::gear_metal_vert, spv::pack_gear_metal_frag, { .writeDepth = true });
+  draw("pack gear_beast", packDraw.gear[3], spv::gear_beast_vert, spv::pack_gear_beast_frag, { .writeDepth = true });
   draw("pack vox", packDraw.vox, spv::sky_vert, spv::pack_vox_frag, { .writeDepth = true });
   draw("pack voxfar", packDraw.voxFar, spv::sky_vert, spv::pack_voxfar_frag, { .writeDepth = true });
   packBuilder->start(c);
 }
 
 #include "beach_frame.h"
+#include "beach_craft.h"

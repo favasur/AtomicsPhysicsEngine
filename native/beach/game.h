@@ -31,6 +31,9 @@ struct Quat {
   }
 };
 
+struct Herds;  // survival_beasts.inc
+struct BeastAnimal;
+
 struct Game {
   Beach beach;
   float eyeWide = 0;
@@ -653,6 +656,9 @@ struct Game {
   struct Solid {
     Vec3 c;
     float sn, cs, hx, hz, low, high;
+    float rise = 0;  // stairs: the top climbs by this towards -z
+
+    float top(float v) const { return rise ? high + rise * std::clamp((hz - v) / (2 * hz), 0.f, 1.f) : high; }
   };
 
   struct Near {  // a thing the formulas put near you
@@ -663,6 +669,17 @@ struct Game {
     bool gone;
   };
 
+  // --beach-shot terrain survival gallery: things put up to be looked at
+  struct Shown {
+    Vec3 p;
+    Quat q;
+    int kind;
+    float seed, pose, glow;
+    float size = 1;
+  };
+
+  std::vector<Shown> gallery;
+
   std::vector<Solid> solids;
   std::vector<Vec3> trunks;
   std::vector<Near> near_;
@@ -672,8 +689,11 @@ struct Game {
   std::string prompt;
   Survival::Piece ghost;
   Survival::House ghostHouse;
+  Survival::Thing ghostThing;  // the ghost of what stands free
+  std::string ghostWhy;
   float standingOn = -1e9f;  // the floor you were on
   bool ghostOn = false, ghostNew = false, ghostFits = false;
+
 
   // survival.inc
   void mode(bool survival);
@@ -687,6 +707,78 @@ struct Game {
   void bump();
   void pieceAt(const Survival::House& h, const Survival::Piece& p, Vec3& at, float& turn) const;
   Survival::Piece snapped(int shape, Survival::House& house, bool& fresh, bool& fits, const char*& why);
+
+  // survival_build.inc
+  float turnAt(planet::D3 n, float turn) const;
+  void thingAt(const Survival::Thing& t, Vec3& at, float& turn) const;
+  Survival::Thing placed(int shape, bool& fits, const char*& why);
+  Vec3 aimPoint();
+  void buildPick(int shape);
+  void buildKeys(const Input& mine);
+  void buildMode(float dt, const Input& mine, bool press, bool pressR);
+  bool hammerWork(const Input& mine, bool press);
+  bool buildUse(bool doIt, std::string& words);
+  bool lookedAt(int& piece, int& thing, float reach);
+  void takeDown(int piece, int thing);
+  void buildTick(float dt);
+  void settleFalls();
+  void buildSolids();
+  std::vector<Shown> buildShown();
+  float shelterHere();                    // 0..1: a roof above you, walls round you
+  bool nearThing(int shape, float r) const;  // is a workbench, a furnace ... within r metres?
+  void buildHud(int w, int h);
+  void spill(const Survival::Thing& t);  // what a station held comes back to you
+  bool eWaits = false;                   // E was pressed and has not acted yet
+
+  // survival_home.inc: the furnishings
+  static constexpr float DRY_TIME = 150, STEW_TIME = 25, REST_TIME = 14;  // seconds
+
+  struct Lamp {
+    int shape;
+    float up, ahead, much;
+  };
+
+  int seat = -1;          // in things: what you sit on
+  bool homeWarm = false;  // a hearth burns near you
+  bool mapOpen = false;   // the journal's page shows the map on the table
+  std::string storeName;  // of the store that is open
+  double mapFor = 0;
+  std::vector<uint8_t> mapWet;
+  Survival::Thing homePlaced(const Survival::Home_& h, bool& fits, const char*& why);
+  float homePose(const Survival::Thing& t) const;
+  float homeGlow(const Survival::Thing& t) const;
+  static const Lamp* lampOf(int shape);
+  const Survival::Thing* hearthOf(const Survival::Thing& pot) const;
+  void homeShown(std::vector<Shown>& out) const;
+  static const char* nameOfPiece(int shape);
+  bool homeUse(bool doIt, std::string& words);
+  bool carveHome(float dt, bool down);
+  void getUp();
+  void sitKeys();
+  void sitDown(float dt);
+  void homeTick(float dt);
+  int homeKinds() const;
+  int openWindows() const;
+  void mapPage();
+
+  // survival_beasts.inc: the animals of the land
+  std::shared_ptr<Herds> herds;
+  void beastsOn(float dt);
+  void beastsAbout();
+  void beastMoves(BeastAnimal& a, float dt);
+  BeastAnimal& beastPut(int kind, Vec3 p, float yaw);
+  bool beastGround(int kind, float x, float z, bool squeeze = false) const;
+  bool beastTree(float x, float z, float r, float* out) const;
+  float beastSteer(const BeastAnimal& a, float wish, bool& open) const;
+  void beastAlarm(BeastAnimal& a, Vec3 from);
+  void beastHurt(BeastAnimal& a, float damage);
+  void beastDie(BeastAnimal& a);
+  void beastDrop(const BeastAnimal& a);
+  void beastCall(int what, Vec3 at, float how);
+  bool beastShot(Survival::Shot& o, Vec3 from, Vec3 tip);
+  bool beastReach(bool doIt, std::string& words);
+  template <class F>
+  void beastStage(F put_);
 
   // survival_play.inc
   void gain(int item, int n);
@@ -704,9 +796,90 @@ struct Game {
   void drinkUp();
   void craft(int i);
   void survive(float dt, const Input& mine);
+  void creative(float dt);
   void stage(Globals& g);
+  // survival_hands.inc: what the hands hold, put into the list stage is making
+  using PutThing = std::function<void(Vec3 p, Quat q, int kind, float size, float seed, float pose, float glow)>;
+  using PutLamp = std::function<void(Vec3 p, float much)>;
+  int handShown = -1, handSwings = 0;  // what was drawn last, and how many blows there were
+  float handUp = 0, handRun = 0, handWas = 0;
+  double handAt = 0;
+  void stageHands(const Globals& g, const PutThing& put, const PutLamp& light);
   void survivalWords(int w, int h);
-  void craftPage();
+
+  // survival_craft.inc: the crafting screen
+  struct CraftScreen {
+    int chosen = -1, laid[4] = { -1, -1, -1, -1 };  // in BOOK; or what you have laid down to see what comes of it
+    int shelf = 0, from = 0, bagFrom[2] = {};  // the shelf of the book, and the first rows that are seen
+    bool only = false, enter = false, shift = false, creative = false;  // shift: for tests
+    int more = 0, last = -1;  // how many of the last recipe are still to be made
+    int drag = -1, downX = 0, downY = 0, downAt = -1;
+    bool dragging = false;
+    int station = 0, page = 0;  // page: the menu's other page, for Esc
+    double at = 0, doneAt = -9;
+    float board[8] = {};  // what the board was made for
+
+    struct Hot {  // for tests: where things can be pressed
+      int what, which;
+      float x, y, w, h;
+    };
+
+    std::vector<Hot> hot;
+  } craft_;
+
+  int pictureOf(int kind, float seed = 7, float pose = 0, float glow = 0);
+  int pictureOfItem(int item);
+  int pictureOfPiece(int shape);
+  int pictureOfRecipe(int i);
+  void craftPictures();
+  void drawPicture(int which, float x, float y, float size, float bright = 1, float alpha = 1, bool grey = false);
+  bool craftFits(int i) const;
+  int craftMany(int i) const;
+  void craftGo(int i, int n);
+  void craftTick(float dt);
+  void craftDone();
+  void craftScreen(int W, int H);
+  void chestScreen(int W, int H);
+
+  // survival_forge.inc: the stations, what is done at them, the journal and the goals
+  static constexpr int JOURNALPAGE = 100, GOALS = 14;  // a page of the menu that is no page of settings
+  static constexpr float CHAR_TIME = 40, RACK_TIME = 180;  // seconds: a log to charcoal, a hide to leather
+
+  struct Station {
+    int shape = 0;
+    uint64_t key = 0;
+    Vec3 at;
+    float turn = 0;
+  };
+
+  struct Thing {  // to be drawn; kind 0: a light only
+    Vec3 p;
+    Quat q;
+    int kind;
+    float size, seed, pose, glow;
+  };
+
+  std::vector<std::pair<uint64_t, Vec3>> pageSpots;  // the journal pages that lie near you
+  std::vector<Station> stations() const;
+  bool stationNear(int shape, float far_) const;
+  bool stationSeen(Station& out, int shape) const;
+  float stationGlow(const Vec3& at) const;
+  float sunUp(float a) const;
+  void sleepAt();
+  void sparks(Vec3 at, int n, bool steam);
+  void startForge(int shape);
+  bool forgeBlow();
+  void jobDone(int job);
+  void openPage(int page);
+  bool forgeReach(bool doIt, std::string& words);
+  void forgeTick(float dt);
+  std::vector<Thing> forgeThings();
+  bool goalDone(int i) const;
+  const char* goalWords() const;
+  void journalPage();
+
+  // the land animals: a blow or a shot from here that way. true: it hit one
+  bool hitBeast(Vec3 from, Vec3 dir, float reach, float damage);
 
   // charts.inc
   void closeWindow();
