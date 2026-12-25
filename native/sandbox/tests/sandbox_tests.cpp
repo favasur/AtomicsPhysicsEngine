@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 #include "adapter.h"
 #include "edit_store.h"
@@ -13,6 +14,8 @@
 #include "prospect.h"
 #include "raycast.h"
 #include "recipes.h"
+#include "sandbox_file.h"
+#include "tunnel.h"
 #include "../../beach/sandbox_sink.h"
 
 namespace {
@@ -1469,6 +1472,529 @@ void testBrushDigRecords() {
         "the merged record keeps the removed volume of all merged steps");
 }
 
+void testTunnelMaterials() {
+  using namespace sandbox;
+  check(isBulk(Material::CopperOre) && isBulk(Material::TinOre) && isBulk(Material::IronOre),
+        "ore shards are bulk materials");
+  check(near(itemVolume(Material::CopperOre), 0.0625, 1e-12) &&
+            near(itemVolume(Material::TinOre), 0.0625, 1e-12) &&
+            near(itemVolume(Material::IronOre), 0.0625, 1e-12),
+        "ore shard items hold 0.0625 m3");
+  check(near(itemVolume(Material::StoneShard), 0.0625, 1e-12),
+        "cobblestone shard volume is unchanged");
+  check(itemCountForVolume(Material::CopperOre, 0.25) == 4, "an ore dig of 0.25 m3 fills four ore shard items");
+  check(materialForOre(OreType::Copper) == Material::CopperOre && materialForOre(OreType::Tin) == Material::TinOre &&
+            materialForOre(OreType::Iron) == Material::IronOre && materialForOre(OreType::None) == Material::None,
+        "ore types map to their ore shard materials");
+  Material parsed = Material::None;
+  check(RecipeBook::parseMaterial("copper_ore", parsed) && parsed == Material::CopperOre,
+        "the recipe parser knows copper ore");
+  check(RecipeBook::parseMaterial("tin_ore", parsed) && parsed == Material::TinOre,
+        "the recipe parser knows tin ore");
+  check(RecipeBook::parseMaterial("iron_ore", parsed) && parsed == Material::IronOre,
+        "the recipe parser knows iron ore");
+  check(quantizeTunnelRadius(0.4) == 1.0 && quantizeTunnelRadius(1.0) == 1.0,
+        "a drift radius starts at the 1.0 m walkable minimum");
+  check(quantizeTunnelRadius(1.3) == 1.25 && quantizeTunnelRadius(2.0) == 2.0 &&
+            quantizeTunnelRadius(2.4) == 2.5 && quantizeTunnelRadius(9.0) == 2.5,
+        "a drift radius is clamped to 1.0..2.5 m in 0.25 m steps");
+  check(quantizeTunnelRadius(1.25) == 1.25 && quantizeTunnelRadius(2.5) == 2.5,
+        "the 1.25 m and 2.5 m radius steps are kept exactly");
+  check(near(TunnelDigVolume, 4.0 * TunnelShardVolume, 1e-12) && TunnelShards == 4,
+        "one dig removes 0.25 m3 as four 0.0625 m3 shards");
+  check(near(2.0 * MinTunnelRadius, 2.0, 1e-12) && MinTunnelRadius >= 1.0,
+        "the 1.0 m drift radius is at least 2.0 m tall");
+  Inventory inv;
+  check(inv.add(Material::IronOre, 3) == 0 && inv.count(Material::IronOre) == 3,
+        "ore shards fit in the inventory");
+}
+
+void testTunnelDriftStep() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the drift tunnel check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  // A drift 120 m underground: one dig removes 0.25 m3 and advances 0.25 / (pi * 1^2) m.
+  EditStore store;
+  PlanetAnchor face{ n.x, n.y, n.z, surface - 120.0 };
+  const TunnelDigResult first = mineTunnel(world, store, face, cx);
+  check(first.ok && !first.widened && !first.caveIn, "a level dig starts a drift tunnel");
+  check(first.radius == 1.0, "a new drift starts at the 1.0 m walkable radius");
+  const double step = TunnelDigVolume / (Pi * 1.0 * 1.0);
+  check(near(first.step, step, 1e-9) && first.step > 0.0794 && first.step < 0.0798,
+        "a 0.25 m3 dig advances the 1.0 m drift by 0.25 / (pi r^2) m");
+  check(near(first.amount, 0.25, 1e-12), "one drift dig removes 0.25 m3");
+  check(store.tunnelNodes(world).size() == 1 && store.excavationCount() == 1,
+        "the drift node is stored as one excavation record");
+  const ExcavationRecord* node = store.findTunnelNodeById(first.nodeId);
+  check(node != nullptr && node->kind == static_cast<uint8_t>(ExcavationKind::Tunnel),
+        "the drift node is a tunnel node");
+  check(node != nullptr && node->radius == 1.0, "the drift node keeps its 1.0 m radius");
+  check(node != nullptr && near(node->height, face.height, 1e-9), "a level drift keeps the same height over sea");
+  if (node == nullptr) return;
+  const D3 nd = d3FromAnchor(PlanetAnchor{ node->nx, node->ny, node->nz, 0 });
+  check(near(node->depth, world.groundHeight(PlanetAnchor{ nd.x, nd.y, nd.z, 0 }) - node->height, 1e-9),
+        "the drift node records its depth below the local surface");
+  ExcavationRecord probe;
+  probe.nx = node->nx;
+  probe.ny = node->ny;
+  probe.nz = node->nz;
+  probe.depth = node->depth;
+  check(store.findExcavationNear(world, probe) == nullptr, "the shaft lookup ignores tunnel nodes");
+
+  // Deep stone gives four loose 0.0625 m3 shards (cobblestone, or ore inside an ore disc).
+  check(first.rubble == 4 && first.rubbleEdits.size() == 4 && first.drops.empty(),
+        "a deep drift dig gives four loose shards and no direct drop");
+  double shardVolume = 0;
+  bool shardOk = first.rubbleEdits.size() == 4;
+  for (const BulkEdit& e : first.rubbleEdits) {
+    shardVolume += e.amount;
+    if (!near(e.amount, 0.0625, 1e-12) || !e.loose || e.kind != EditKind::Deposited || e.anchor.height > node->height ||
+        !(e.material == Material::StoneShard || e.material == Material::CopperOre || e.material == Material::TinOre ||
+          e.material == Material::IronOre)) {
+      shardOk = false;
+    }
+  }
+  check(near(shardVolume, 0.25, 1e-9), "the four drift shards hold the 0.25 m3 dug volume");
+  check(shardOk, "the drift shards are loose 0.0625 m3 cobblestone or ore records on the tunnel floor");
+  check(store.bulkCount() == 4, "the four drift shards are stored bulk records");
+
+  // The next dig continues from the face and adds a connected node one step further along.
+  const TunnelDigResult second = mineTunnel(world, store, first.face, cx);
+  check(second.ok && !second.widened && !second.caveIn, "the next dig continues the drift from its face");
+  check(store.tunnelNodes(world).size() == 2, "the second dig adds a connected tunnel node");
+  const ExcavationRecord* node2 = store.findTunnelNodeById(second.nodeId);
+  check(node2 != nullptr && near(node2->height, node->height, 1e-9),
+        "connected drift nodes share one level height over sea");
+  const double gap = world.distanceMeters(PlanetAnchor{ node->nx, node->ny, node->nz, 0 },
+                                          PlanetAnchor{ node2 ? node2->nx : 0, node2 ? node2->ny : 0,
+                                                        node2 ? node2->nz : 0, 0 });
+  check(gap > 0.079 && gap < 0.081, "connected drift nodes sit one dig step apart");
+  check(node2 != nullptr && node2->radius == node->radius, "the continued drift keeps the node radius");
+
+  // A vertical aim is a vertical dig, not a drift step.
+  const double up[3] = { -n.x, -n.y, -n.z };
+  const TunnelDigResult rejected = mineTunnel(world, store, second.face, up);
+  check(!rejected.ok && store.tunnelNodes(world).size() == 2, "a vertical aim does not change the drift");
+
+  // The same drift step at the moon radius: the step comes from WorldAdapter::radius().
+  AnalyticAdapter moon(1);
+  EditStore moonStore;
+  double mcx[3] = {}, mcz[3] = {};
+  moon.axesAt(face, mcx, mcz);
+  const TunnelDigResult moonDig = mineTunnel(moon, moonStore, face, mcx);
+  check(moonDig.ok && moonDig.radius == 1.0, "a drift can be dug on the moon");
+  const ExcavationRecord* moonNode = moonStore.findTunnelNodeById(moonDig.nodeId);
+  check(moonNode != nullptr && moonNode->body == 1 && moon.radius() < world.radius(),
+        "the moon drift node belongs to the moon body");
+  check(moonNode != nullptr &&
+            near(moon.distanceMeters(PlanetAnchor{ face.nx, face.ny, face.nz, 0 },
+                                     PlanetAnchor{ moonNode->nx, moonNode->ny, moonNode->nz, 0 }),
+                 step, 1e-6),
+        "the moon drift advances one dig step at the moon radius");
+}
+
+void testTunnelWideningAndSupport() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the wide hall check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  // A drift that starts at the surface: its bore reaches the ground.
+  EditStore store;
+  const PlanetAnchor face{ n.x, n.y, n.z, surface };
+  const TunnelDigResult start = mineTunnel(world, store, face, cx);
+  check(start.ok && start.radius == 1.0 && !start.caveIn, "a surface drift starts at 1.0 m");
+  const ExcavationRecord* node = store.findTunnelNodeById(start.nodeId);
+  check(node != nullptr, "the surface drift node exists");
+  if (node == nullptr) return;
+  const uint64_t hallId = node->id;
+  const double hallHeight = node->height;
+  check(isNodeSupported(world, store, hallId), "a 1.0 m drift is self-supporting in rock");
+
+  // Widen one 0.25 m step at a time: 1.0 -> 1.25 stays safe, 1.5 m near the surface caves in.
+  const TunnelDigResult w1 = widenTunnelNode(world, store, hallId);
+  check(w1.ok && w1.widened && w1.radius == 1.25 && !w1.caveIn, "widening to 1.25 m stays self-supporting");
+  check(store.findTunnelNodeById(hallId)->radius == 1.25, "the node keeps the wider 1.25 m radius");
+  const TunnelDigResult w2 = widenTunnelNode(world, store, hallId);
+  check(w2.ok && w2.widened && w2.radius == 1.5, "the next widening makes a 1.5 m hall");
+  check(w2.caveIn, "an unsupported 1.5 m hall near the surface caves in");
+  check(w2.rubble == 4 && w2.rubbleEdits.size() == 4 && w2.drops.empty(),
+        "the cave-in spawns four loose shards on the tunnel floor");
+  double caveVolume = 0;
+  bool caveShardsOk = w2.rubbleEdits.size() == 4;
+  for (const BulkEdit& e : w2.rubbleEdits) {
+    caveVolume += e.amount;
+    if (e.material != Material::StoneShard || !near(e.amount, 0.0625, 1e-12) || !e.loose ||
+        e.kind != EditKind::Deposited || e.anchor.height > hallHeight) {
+      caveShardsOk = false;
+    }
+  }
+  check(near(caveVolume, 0.25, 1e-9), "the cave-in rubble conserves the 0.25 m3 dug volume");
+  check(caveShardsOk, "the cave-in rubble is loose 0.0625 m3 cobblestone on the tunnel floor");
+  const ExcavationRecord* after = store.findTunnelNodeById(hallId);
+  check(after != nullptr && near(after->collapse, CaveInCeilingRaise, 1e-9),
+        "the cave-in raises the local ceiling slightly");
+  check(after != nullptr && after->radius == 1.5, "the caved-in hall keeps its 1.5 m radius");
+  check(!isNodeSupported(world, store, hallId), "the wide hall stays unsupported without timber");
+
+  // A timber post from floor to ceiling at the hall stabilizes it.
+  const ExcavationRecord* hall = store.findTunnelNodeById(hallId);
+  if (hall == nullptr) return;
+  SupportBeam post;
+  post.radius = 0.08;
+  post.a = PlanetAnchor{ hall->nx, hall->ny, hall->nz, hall->height - hall->radius };
+  post.b = PlanetAnchor{ hall->nx, hall->ny, hall->nz, hall->height + hall->radius + hall->collapse };
+  check(store.addSupportBeam(world, post) && post.id != 0 && post.body == 0, "a timber support beam is stored");
+  check(store.supportBeamCount() == 1, "one support beam is stored");
+  check(isNodeSupported(world, store, hallId), "a support beam within 2.0 m stabilizes the wide hall");
+  const TunnelDigResult w3 = widenTunnelNode(world, store, hallId);
+  check(w3.ok && w3.widened && w3.radius == 1.75 && !w3.caveIn,
+        "a supported hall widens to 1.75 m without a cave-in");
+  check(w3.rubble == 4 || w3.drops.size() == 1, "a supported widening gives the normal dig product");
+
+  // A beam farther than 2.0 m from the node does not count.
+  EditStore farStore;
+  const TunnelDigResult farStart = mineTunnel(world, farStore, face, cx);
+  check(farStart.ok, "a second surface drift starts for the far beam check");
+  widenTunnelNode(world, farStore, farStart.nodeId);                     // 1.25
+  const TunnelDigResult farWide = widenTunnelNode(world, farStore, farStart.nodeId);  // 1.5, caves in
+  check(farWide.caveIn && !isNodeSupported(world, farStore, farStart.nodeId),
+        "the far beam check hall starts unsupported");
+  const ExcavationRecord* farNode = farStore.findTunnelNodeById(farStart.nodeId);
+  if (farNode == nullptr) return;
+  const LocalPoint fl = world.toLocal(PlanetAnchor{ farNode->nx, farNode->ny, farNode->nz, farNode->height });
+  const ChartFrame fc = world.chartOf(PlanetAnchor{ farNode->nx, farNode->ny, farNode->nz, 0 });
+  SupportBeam farPost;
+  farPost.radius = 0.08;
+  farPost.a = world.anchorAt(fc, fl.x + 3.0, fl.z, farNode->height - farNode->radius);
+  farPost.b = world.anchorAt(fc, fl.x + 3.0, fl.z, farNode->height + farNode->radius + farNode->collapse);
+  check(farStore.addSupportBeam(world, farPost), "the far beam is stored");
+  check(!isNodeSupported(world, farStore, farStart.nodeId), "a beam beyond 2.0 m does not support the hall");
+
+  // Deep in solid rock the intact cover holds a 2.0 m hall without timber.
+  EditStore deep;
+  const PlanetAnchor deepFace{ n.x, n.y, n.z, surface - 12.0 };
+  const TunnelDigResult deepStart = mineTunnel(world, deep, deepFace, cx);
+  check(deepStart.ok && isNodeSupported(world, deep, deepStart.nodeId), "a 1.0 m drift deep in rock is supported");
+  widenTunnelNode(world, deep, deepStart.nodeId);  // 1.25
+  const TunnelDigResult deepWide = widenTunnelNode(world, deep, deepStart.nodeId);  // 1.5
+  check(deepWide.ok && deepWide.radius == 1.5 && !deepWide.caveIn && isNodeSupported(world, deep, deepStart.nodeId),
+        "a 1.5 m hall deep in rock is held by intact cover");
+  widenTunnelNode(world, deep, deepStart.nodeId);  // 1.75
+  const TunnelDigResult hall2 = widenTunnelNode(world, deep, deepStart.nodeId);  // 2.0
+  check(hall2.ok && hall2.radius == 2.0 && !hall2.caveIn,
+        "a 2.0 m hall deep in solid rock is stable without timber");
+  check(isNodeSupported(world, deep, deepStart.nodeId), "a 2.0 m node deep in rock has intact rock separation");
+  const ExcavationRecord* deepNode = deep.findTunnelNodeById(deepStart.nodeId);
+  check(deepNode != nullptr && near(deepNode->height, deepFace.height, 1e-9),
+        "widening keeps the tunnel node height over sea");
+  widenTunnelNode(world, deep, deepStart.nodeId);  // 2.25
+  widenTunnelNode(world, deep, deepStart.nodeId);  // 2.5
+  const TunnelDigResult cap = widenTunnelNode(world, deep, deepStart.nodeId);
+  const ExcavationRecord* capped = deep.findTunnelNodeById(deepStart.nodeId);
+  check(!cap.ok && capped != nullptr && capped->radius == 2.5, "widening stops at the 2.5 m maximum");
+}
+
+void testTunnelPortalMask() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the portal mask check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  EditStore store;
+  const PlanetAnchor face{ n.x, n.y, n.z, surface };
+  const TunnelDigResult mouth = mineTunnel(world, store, face, cx);
+  check(mouth.ok, "a drift that starts at the surface is dug");
+  if (!mouth.ok) return;
+  const ExcavationRecord* node = store.findTunnelNodeById(mouth.nodeId);
+  check(node != nullptr, "the portal mouth node exists");
+  if (node == nullptr) return;
+  const uint64_t nodeId = node->id;
+  PortalMask mask;
+  const std::size_t oneCells = buildPortalMask(world, store, mask);
+  check(oneCells > 0 && mask.count() == oneCells, "a 1.0 m drift that meets the surface marks portal cells");
+  const LocalPoint local = world.toLocal(PlanetAnchor{ node->nx, node->ny, node->nz, node->height });
+  const int64_t cellX = static_cast<int64_t>(std::floor(local.x / PortalCellSize));
+  const int64_t cellZ = static_cast<int64_t>(std::floor(local.z / PortalCellSize));
+  check(mask.test(local.chartId, cellX, cellZ), "the doorway cell at the mouth is marked");
+  check(!mask.test(local.chartId, cellX + 200, cellZ), "a cell far from the mouth is not marked");
+  bool within = true;
+  for (const PortalCell& c : mask.cells()) {
+    const double mx = (static_cast<double>(c.x) + 0.5) * PortalCellSize;
+    const double mz = (static_cast<double>(c.z) + 0.5) * PortalCellSize;
+    if (c.chart != local.chartId || std::hypot(mx - local.x, mz - local.z) > node->radius + 1e-9) within = false;
+  }
+  check(within, "the 1.0 m portal cells stay inside the node radius");
+
+  // Widen the mouth to a 2.0 m hall: the portal opening grows with the node's own radius.
+  for (int i = 0; i < 4; i++) widenTunnelNode(world, store, nodeId);  // 1.25, 1.5, 1.75, 2.0
+  const ExcavationRecord* wide = store.findTunnelNodeById(nodeId);
+  check(wide != nullptr && wide->radius == 2.0, "the portal mouth node widens to a 2.0 m hall");
+  PortalMask wideMask;
+  const std::size_t wideCells = buildPortalMask(world, store, wideMask);
+  check(wideCells > oneCells, "a wider hall marks a wider portal opening");
+  bool wideWithin = true;
+  for (const PortalCell& c : wideMask.cells()) {
+    const double mx = (static_cast<double>(c.x) + 0.5) * PortalCellSize;
+    const double mz = (static_cast<double>(c.z) + 0.5) * PortalCellSize;
+    if (c.chart != local.chartId || std::hypot(mx - local.x, mz - local.z) > 2.0 + 1e-9) wideWithin = false;
+  }
+  check(wideWithin, "the 2.0 m portal cells stay inside the 2.0 m radius");
+
+  // A player standing in the doorway is handed to the tunnel collision and falls to the hall floor.
+  PortalMask fresh;
+  buildPortalMask(world, store, fresh);
+  TunnelPlayerState atMouth;
+  atMouth.feet = PlanetAnchor{ node->nx, node->ny, node->nz,
+                               world.groundHeight(PlanetAnchor{ node->nx, node->ny, node->nz, 0 }) };
+  TunnelPlayerStep door;
+  for (int i = 0; i < 10; i++) {
+    door = stepTunnel(world, store, fresh, atMouth, 0.0, 0.0, -1.0);
+    atMouth.feet = door.feet;
+    if (!door.insideTunnel || door.onFloor) break;
+  }
+  check(door.insideTunnel, "the player at the portal is inside the tunnel space, not on the heightfield");
+  const ExcavationRecord* hall = store.findTunnelNodeById(nodeId);
+  check(hall != nullptr && near(door.feet.height, hall->height - hall->radius, 1e-9) && door.onFloor,
+        "the player at the portal stands on the hall floor, not on the surface");
+
+  // Removing the node clears the portal mask again.
+  check(store.removeExcavation(nodeId), "the portal node can be removed");
+  PortalMask cleared;
+  check(buildPortalMask(world, store, cleared) == 0 && cleared.empty(), "removing the node clears the portal mask");
+
+  // A drift under a dug pit opens a portal through the lowered pit floor and nowhere else.
+  const PlanetAnchor pitBase = offsetGround(world, p.hit.anchor, 30.0, 0.0);
+  PlanetAnchor pitFlat = pitBase;
+  pitFlat.height = 0.0;
+  const double pitSurface = world.groundHeight(pitFlat);
+  EditStore pitStore;
+  ExcavationRecord pitNode;
+  pitNode.nx = pitFlat.nx;
+  pitNode.ny = pitFlat.ny;
+  pitNode.nz = pitFlat.nz;
+  pitNode.height = pitSurface - 1.4;
+  pitNode.radius = 1.0;
+  pitNode.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  check(pitStore.addTunnelNode(world, pitNode), "a drift 1.4 m under the ground is stored for the pit portal check");
+  const PlanetAnchor pitAnchor{ pitNode.nx, pitNode.ny, pitNode.nz, pitNode.height };
+  const LocalPoint pitLocal = world.toLocal(pitAnchor);
+  const int64_t pitX = static_cast<int64_t>(std::floor(pitLocal.x / PortalCellSize));
+  const int64_t pitZ = static_cast<int64_t>(std::floor(pitLocal.z / PortalCellSize));
+  PortalMask pitMask;
+  buildPortalMask(world, pitStore, pitMask);
+  check(!pitMask.test(pitLocal.chartId, pitX, pitZ),
+        "a roofed drift 1.4 m underground makes no portal cell at its centre");
+  BulkEdit pitFloor;
+  pitFloor.anchor = PlanetAnchor{ pitFlat.nx, pitFlat.ny, pitFlat.nz, pitSurface - 0.5 };
+  pitFloor.material = Material::Sand;
+  pitFloor.amount = 0.25;
+  pitFloor.kind = EditKind::Removed;
+  check(pitStore.addBulk(world, pitFloor), "the dug pit floor record is stored");
+  buildPortalMask(world, pitStore, pitMask);
+  check(pitMask.test(pitLocal.chartId, pitX, pitZ),
+        "the drift that meets the dug pit floor marks the pit doorway cell");
+  check(pitMask.count() > 0 && pitMask.count() < 200, "only the pit doorway cells are marked");
+}
+
+void testTunnelCollision() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the tunnel collision check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  EditStore store;
+  const PlanetAnchor face{ n.x, n.y, n.z, surface - 10.0 };
+  const TunnelDigResult dig = mineTunnel(world, store, face, cx);
+  check(dig.ok, "a drift 10 m underground is dug for collision");
+  if (!dig.ok) return;
+  const ExcavationRecord* node = store.findTunnelNodeById(dig.nodeId);
+  if (node == nullptr) {
+    check(false, "the collision drift node exists");
+    return;
+  }
+  const double floorH = node->height - node->radius;
+  const double ceilH = node->height + node->radius + node->collapse;
+
+  PortalMask portals;
+  check(buildPortalMask(world, store, portals) == 0 && portals.empty(), "a drift 10 m underground makes no portal");
+
+  TunnelPlayerState player;
+  player.feet = PlanetAnchor{ node->nx, node->ny, node->nz, floorH };
+  player.eyeHeight = 1.6;
+  player.radius = 0.35;
+  const TunnelPlayerStep step = stepTunnel(world, store, portals, player, 0.0, 0.0, -0.5);
+  check(step.insideTunnel, "a player in the drift is inside the tunnel volume");
+  check(step.onFloor && near(step.feet.height, floorH, 1e-9),
+        "the player stands on the tunnel floor and does not return to the surface");
+  check(step.feet.height < surface - 5.0, "the tunnel floor is far below the surface heightfield");
+  check(step.headroom >= 1.6, "the 1.0 m drift has room for a 1.6 m eye height");
+  check(near(step.eye.height - step.feet.height, 1.6, 1e-9), "the eye sits 1.6 m above the feet");
+
+  // Side wall: a 5 m sideways move is clamped to the tube wall.
+  const TunnelPlayerStep wall = stepTunnel(world, store, portals, player, 5.0, 0.0, 0.0);
+  check(wall.insideTunnel && wall.hitWall, "moving sideways inside the drift hits the tunnel wall");
+  const double lateral = world.distanceMeters(PlanetAnchor{ wall.feet.nx, wall.feet.ny, wall.feet.nz, 0 },
+                                              PlanetAnchor{ node->nx, node->ny, node->nz, 0 });
+  check(lateral <= node->radius - player.radius + 0.02, "the wall push keeps the player inside the drift bore");
+  check(near(wall.feet.height, floorH, 1e-9), "the wall push keeps the player on the tunnel floor");
+
+  // Roof: a player lifted into the ceiling is pushed down under the roof.
+  TunnelPlayerState high = player;
+  high.feet.height = floorH + 1.0;
+  const TunnelPlayerStep roof = stepTunnel(world, store, portals, high, 0.0, 0.0, 0.0);
+  check(roof.insideTunnel && roof.hitRoof, "the tunnel roof pushes the player down");
+  check(roof.feet.height + player.eyeHeight <= ceilH + 1e-9, "the eye stays under the tunnel ceiling");
+  check(roof.headroom >= 1.6 - 1e-9, "the 1.6 m eye still fits under the roof");
+
+  // A player standing at the roof clamp stays inside on the next step (no fall back to the heightfield).
+  TunnelPlayerState underRoof;
+  underRoof.feet = roof.feet;
+  underRoof.eyeHeight = 1.6;
+  underRoof.radius = 0.35;
+  const TunnelPlayerStep again = stepTunnel(world, store, portals, underRoof, 0.02, 0.0, 0.0);
+  check(again.insideTunnel && near(again.feet.height, roof.feet.height, 1e-9),
+        "the player under the roof stays in the tunnel space on the next step");
+
+  // Outside every tunnel and portal cell the heightfield takes over again.
+  const PlanetAnchor outside = offsetGround(world, p.hit.anchor, 12.0, 0.0);
+  TunnelPlayerState free;
+  free.feet = outside;
+  const TunnelPlayerStep out = stepTunnel(world, store, portals, free, 0.1, 0.0, 0.0);
+  check(!out.insideTunnel, "outside the tunnel and its portals the heightfield stays in charge");
+  check(near(out.feet.height, outside.height, 1e-9), "outside the tunnel the feet height is unchanged by the tunnel");
+
+  // A wider 2.0 m hall pushes the wall farther out than the 1.0 m drift.
+  EditStore hallStore;
+  const PlanetAnchor hallFace{ n.x, n.y, n.z, surface - 12.0 };
+  const TunnelDigResult hallDig = mineTunnel(world, hallStore, hallFace, cx);
+  check(hallDig.ok, "a drift deep in rock starts for the wide-hall collision check");
+  widenTunnelNode(world, hallStore, hallDig.nodeId);  // 1.25
+  widenTunnelNode(world, hallStore, hallDig.nodeId);  // 1.5
+  widenTunnelNode(world, hallStore, hallDig.nodeId);  // 1.75
+  const TunnelDigResult hallWide = widenTunnelNode(world, hallStore, hallDig.nodeId);  // 2.0
+  check(hallWide.ok && hallWide.radius == 2.0 && !hallWide.caveIn, "the 2.0 m collision hall is built");
+  const ExcavationRecord* hn = hallStore.findTunnelNodeById(hallDig.nodeId);
+  if (hn != nullptr) {
+    PortalMask none;
+    TunnelPlayerState hp;
+    hp.feet = PlanetAnchor{ hn->nx, hn->ny, hn->nz, hn->height - hn->radius };
+    const TunnelPlayerStep wideWall = stepTunnel(world, hallStore, none, hp, 5.0, 0.0, 0.0);
+    const double wideLateral = world.distanceMeters(PlanetAnchor{ wideWall.feet.nx, wideWall.feet.ny, wideWall.feet.nz, 0 },
+                                                    PlanetAnchor{ hn->nx, hn->ny, hn->nz, 0 });
+    check(wideWall.insideTunnel && wideWall.hitWall && wideLateral > 1.2 && wideLateral <= 2.0 - 0.35 + 0.02,
+          "the 2.0 m hall lets the player stand farther from the axis than the 1.0 m drift");
+    check(wideWall.headroom >= 3.9, "the 2.0 m hall has about 4.0 m of headroom");
+  }
+}
+
+void testTunnelSaveFile() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the tunnel save check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+  double cx[3] = {}, cz[3] = {};
+  world.axesAt(p.hit.anchor, cx, cz);
+
+  EditStore store;
+  const PlanetAnchor face{ n.x, n.y, n.z, surface - 12.0 };
+  const TunnelDigResult dig = mineTunnel(world, store, face, cx);
+  check(dig.ok, "the saved drift is dug");
+  if (!dig.ok) return;
+  for (int i = 0; i < 4; i++) widenTunnelNode(world, store, dig.nodeId);  // 1.25 .. 2.0
+  const ExcavationRecord* n0 = store.findTunnelNodeById(dig.nodeId);
+  check(n0 != nullptr && n0->radius == 2.0 && n0->collapse == 0.0, "the saved hall is 2.0 m wide with no cave-in");
+  if (n0 == nullptr) return;
+  const TunnelDigResult dig2 = mineTunnel(world, store, PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height }, cx);
+  check(dig2.ok && dig2.radius == 2.0 && store.tunnelNodes(world).size() == 2,
+        "the wider hall advances with its own 2.0 m radius");
+  SupportBeam post;
+  post.radius = 0.08;
+  post.a = PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height - n0->radius };
+  post.b = PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height + n0->radius + n0->collapse };
+  check(store.addSupportBeam(world, post), "the saved support beam is stored");
+  const double endA = post.a.height, endB = post.b.height, beamRadius = post.radius;
+
+  const std::string path = "sandbox_tunnels_test.bin";
+  std::string err;
+  check(saveSandboxFile(path, world, store, &err), "the sandbox file saves the tunnel nodes and support beams");
+  EditStore loaded;
+  SandboxSaveStats stats;
+  err.clear();
+  check(loadSandboxFile(path, world, loaded, &stats, &err), "the sandbox file loads");
+  check(stats.tunnels == 2 && stats.supports == 1, "the TUNN and SUPP sections keep every record");
+  check(loaded.tunnelNodes(world).size() == 2 && loaded.supportBeamCount() == 1,
+        "the loaded store holds both tunnel nodes and the beam");
+  const ExcavationRecord* r0 =
+      loaded.findTunnelNodeNear(world, PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height }, 0.001);
+  check(r0 != nullptr && r0->radius == 2.0 && r0->height == n0->height && r0->nx == n0->nx && r0->ny == n0->ny &&
+            r0->nz == n0->nz && r0->collapse == n0->collapse && r0->ore == n0->ore &&
+            r0->kind == static_cast<uint8_t>(ExcavationKind::Tunnel),
+        "a loaded tunnel node keeps its double anchor, radius, collapse and kind");
+  const SupportBeam* lb =
+      loaded.findSupportBeamNear(world, PlanetAnchor{ n0->nx, n0->ny, n0->nz, 0.5 * (endA + endB) }, 0.05);
+  check(lb != nullptr && lb->a.height == endA && lb->b.height == endB && lb->radius == beamRadius,
+        "the loaded support beam keeps its double endpoints and radius");
+  check(lb != nullptr && lb->a.nx == n0->nx && lb->b.nx == n0->nx, "the loaded beam keeps its planet anchor");
+
+  // A file without TUNN or SUPP (an older sandbox file with an unknown section) loads with zero tunnels.
+  const std::string oldPath = "sandbox_tunnels_old.bin";
+  bool wrote = false;
+  if (std::FILE* f = std::fopen(oldPath.c_str(), "wb")) {
+    const uint8_t head[12] = { 'A', 'S', 'B', 'X', 1, 0, 0, 0, 1, 0, 0, 0 };
+    const uint8_t sec[12] = { 'I', 'N', 'V', 'T', 4, 0, 0, 0, 0, 0, 0, 0 };
+    wrote = std::fwrite(head, 1, 12, f) == 12 && std::fwrite(sec, 1, 12, f) == 12;
+    std::fclose(f);
+  }
+  check(wrote, "an older sandbox file without tunnel sections is written");
+  EditStore oldLoaded;
+  SandboxSaveStats oldStats;
+  check(loadSandboxFile(oldPath, world, oldLoaded, &oldStats, &err), "a file without TUNN or SUPP loads cleanly");
+  check(oldStats.tunnels == 0 && oldStats.supports == 0 && oldLoaded.tunnelNodes(world).empty() &&
+            oldLoaded.supportBeamCount() == 0,
+        "a file without tunnel sections has no tunnels or beams");
+  check(!loadSandboxFile("sandbox_tunnels_missing.bin", world, oldLoaded, &oldStats, &err),
+        "a missing sandbox file fails to load");
+  std::remove(path.c_str());
+  std::remove(oldPath.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -1495,6 +2021,12 @@ int main() {
   testRubbleBridgeEdits();
   testRubbleVolumeRoundTrip();
   testBrushDigRecords();
+  testTunnelMaterials();
+  testTunnelDriftStep();
+  testTunnelWideningAndSupport();
+  testTunnelPortalMask();
+  testTunnelCollision();
+  testTunnelSaveFile();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

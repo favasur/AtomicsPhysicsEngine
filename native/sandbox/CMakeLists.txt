@@ -7,6 +7,8 @@ add_library(sandbox STATIC
   prospect.cpp
   raycast.cpp
   recipes.cpp
+  sandbox_file.cpp
+  tunnel.cpp
 )
 
 target_include_directories(sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
