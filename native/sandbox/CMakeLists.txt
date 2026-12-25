@@ -1,5 +1,6 @@
 add_library(sandbox STATIC
   adapter.cpp
+  cave_gen.cpp
   edit_store.cpp
   geology.cpp
   interaction.cpp

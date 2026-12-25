@@ -21,6 +21,7 @@ constexpr double MinTunnelRadius = 1.0;       // metres; default drift radius (2
 constexpr double MaxTunnelRadius = 2.5;       // metres; widest hall a single node can grow to
 constexpr double TunnelRadiusStep = 0.25;     // metres; widening step per dig
 constexpr double SelfSupportRadius = 1.25;    // metres; nodes up to this radius are self-supporting in solid rock
+constexpr uint64_t CaveVirtualIdBit = 1ull << 63;  // marks cache-only natural cave node ids (EditStore ids stay below)
 constexpr double SupportReach = 2.0;          // metres; a wide node needs a support beam segment within this distance
 constexpr double TunnelDigVolume = 0.25;      // cubic metres removed by one dig
 constexpr double TunnelShardVolume = 0.0625;  // cubic metres per loose shard (4 shards per dig)
@@ -104,6 +105,17 @@ std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store
 // Clears mask and recomputes it from all tunnel nodes of the store's body. Returns the number of marked cells.
 std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store, PortalMask& mask);
 
+// Builds the mask from the store's tunnel nodes plus optional cache-only natural cave nodes. Each extra node must
+// carry a non-zero id (natural nodes use CaveVirtualIdBit) and a Tunnel kind. Existing cells owned by other ids keep
+// their marks unless the same id is replaced. Outside doorway cells nothing is marked.
+std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store,
+                            const std::vector<ExcavationRecord>& extraTunnelNodes, PortalMask& mask);
+
+// Recomputes the portal cells for one explicit record (for example an active natural cave node) without looking it
+// up in the store. Passing a record whose kind is not Tunnel releases any cells owned by its id.
+PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore& store,
+                                      const ExcavationRecord& node, PortalMask& mask);
+
 // Recomputes the portal cells affected by one tunnel node id: removes the cells it owned before and adds the cells it
 // owns now. If the node was removed (or is not a tunnel node of the world's body), only its old cells are released.
 // Cells of all other tunnel nodes stay unchanged. This does not scan or recompute the other tunnel nodes.
@@ -114,6 +126,29 @@ PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore
 // Wider nodes need a support beam endpoint or segment within SupportReach, or intact rock separation (rock cover
 // above the roof at least one node radius thick). Returns false for an unknown or non-tunnel id.
 bool isNodeSupported(const WorldAdapter& world, const EditStore& store, uint64_t nodeId);
+
+// Same support rule for a natural cave node that is still cache-only (not in EditStore). Radius <= SelfSupportRadius
+// is self-supporting; wider nodes need a beam within SupportReach or intact rock cover >= radius.
+bool isNaturalNodeSupported(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node);
+
+// Result of applying the existing support/cave-in and save rules to a natural cave node. When applied is false the
+// node was supported (or invalid) and the store was not changed. When applied is true the node was adopted into the
+// store (TUNN), its ceiling raised and loose StoneShard rubble was added (BULK).
+struct NaturalCaveInResult {
+  bool applied = false;     // True when the wide unsupported natural node gave way
+  bool newlyStored = false; // True when the node was added to EditStore by this call
+  bool supported = false;   // Support state before the cave-in (or current state when no cave-in happened)
+  bool widened = false;     // True when the node is wider than SelfSupportRadius
+  uint64_t nodeId = 0;      // Store id of the adopted node, or the input id when nothing was stored
+  double ceilingRaise = 0;  // Metres the local ceiling rose
+  std::size_t rubble = 0;   // Loose 0.0625 m3 shard records placed on the tunnel floor
+  std::vector<BulkEdit> rubbleEdits;
+  ExcavationRecord node;    // The stored record after the call (or unchanged natural record on failure)
+};
+
+// Applies the existing cave-in rules to an explicit natural cave node. Unsupported wide nodes are adopted into the
+// store and collapse like player halls; supported nodes are left entirely untouched (no store or save writes).
+NaturalCaveInResult caveInNaturalNode(const WorldAdapter& world, EditStore& store, const ExcavationRecord& naturalNode);
 
 // Result of one horizontal dig (advance or widen). amount is always TunnelDigVolume (0.25 m3). The dig gives 4 loose
 // shards of 0.0625 m3 in stone or ore, or one 0.25 m3 drop in loose sedimentary ground. A cave-in replaces the normal

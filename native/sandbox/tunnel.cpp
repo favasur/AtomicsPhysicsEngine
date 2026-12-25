@@ -86,6 +86,21 @@ void triggerCaveIn(const WorldAdapter& world, EditStore& store, ExcavationRecord
   r.rubble = addTunnelRubble(world, store, node, r.amount, Material::StoneShard, r.rubbleEdits);
 }
 
+// Shared support rule used by player tunnel nodes and cache-only natural cave nodes.
+bool nodeSupportedByRules(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node) {
+  if (!std::isfinite(node.radius) || !std::isfinite(node.height) || !std::isfinite(node.collapse)) return false;
+  if (node.radius <= SelfSupportRadius) return true;
+  const PlanetAnchor at{ node.nx, node.ny, node.nz, node.height };
+  if (!finiteAnchor(at)) return false;
+  if (store.findSupportBeamNear(world, at, SupportReach) != nullptr) return true;
+  PlanetAnchor flat = at;
+  flat.height = 0.0;
+  const double surface = world.groundHeight(flat);
+  if (!std::isfinite(surface)) return false;
+  const double cover = surface - (node.height + node.radius + node.collapse);
+  return cover >= node.radius;
+}
+
 struct NearestNode {
   bool found = false;
   ExcavationRecord node;
@@ -292,6 +307,29 @@ std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store, P
   return mask.count();
 }
 
+std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store,
+                            const std::vector<ExcavationRecord>& extraTunnelNodes, PortalMask& mask) {
+  mask.clear();
+  for (const ExcavationRecord& node : store.tunnelNodes(world)) portalCellsForNode(world, store, node, mask);
+  for (const ExcavationRecord& node : extraTunnelNodes) {
+    if (node.id == 0 || node.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) continue;
+    if (node.body != static_cast<uint8_t>(world.body())) continue;
+    portalCellsForNode(world, store, node, mask);
+  }
+  return mask.count();
+}
+
+PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node,
+                                      PortalMask& mask) {
+  bool present = node.id != 0 && node.kind == static_cast<uint8_t>(ExcavationKind::Tunnel) &&
+                 node.body == static_cast<uint8_t>(world.body());
+  std::vector<PortalCell> cells;
+  if (present) cells = portalCellsForNodeList(world, store, node);
+  PortalChange out = mask.replaceNodeCells(node.id, cells);
+  out.present = present;
+  return out;
+}
+
 PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore& store, uint64_t nodeId,
                                       PortalMask& mask) {
   std::vector<PortalCell> cells;
@@ -310,15 +348,61 @@ PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore
 bool isNodeSupported(const WorldAdapter& world, const EditStore& store, uint64_t nodeId) {
   const ExcavationRecord* node = store.findTunnelNodeById(nodeId);
   if (node == nullptr) return false;
-  if (!std::isfinite(node->radius) || node->radius <= SelfSupportRadius) return true;
-  const PlanetAnchor at{ node->nx, node->ny, node->nz, node->height };
-  if (store.findSupportBeamNear(world, at, SupportReach) != nullptr) return true;
-  PlanetAnchor flat = at;
-  flat.height = 0.0;
-  const double surface = world.groundHeight(flat);
-  if (!std::isfinite(surface)) return false;
-  const double cover = surface - (node->height + node->radius + node->collapse);
-  return cover >= node->radius;
+  return nodeSupportedByRules(world, store, *node);
+}
+
+bool isNaturalNodeSupported(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node) {
+  if (node.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) return false;
+  if (node.body != static_cast<uint8_t>(world.body())) return false;
+  if (!finiteAnchor(PlanetAnchor{ node.nx, node.ny, node.nz, node.height })) return false;
+  return nodeSupportedByRules(world, store, node);
+}
+
+NaturalCaveInResult caveInNaturalNode(const WorldAdapter& world, EditStore& store,
+                                      const ExcavationRecord& naturalNode) {
+  NaturalCaveInResult out;
+  out.node = naturalNode;
+  if (naturalNode.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) return out;
+  if (naturalNode.body != static_cast<uint8_t>(world.body())) return out;
+  if (!finiteAnchor(PlanetAnchor{ naturalNode.nx, naturalNode.ny, naturalNode.nz, naturalNode.height })) return out;
+  if (!std::isfinite(naturalNode.radius) || !(naturalNode.radius > 0.0) || !std::isfinite(naturalNode.collapse) ||
+      naturalNode.collapse < 0.0) {
+    return out;
+  }
+  // Use the same support rule before touching the store: a supported cave stays cache-only and costs no save bytes.
+  out.widened = naturalNode.radius > SelfSupportRadius;
+  out.supported = nodeSupportedByRules(world, store, naturalNode);
+  if (out.supported || !out.widened) return out;
+  const PlanetAnchor anchor{ naturalNode.nx, naturalNode.ny, naturalNode.nz, naturalNode.height };
+  // Reuse a store record at the same anchor so a second event updates the adopted node instead of duplicating it.
+  const ExcavationRecord* existing = store.findTunnelNodeNear(world, anchor, TunnelDuplicateTolerance);
+  ExcavationRecord node;
+  if (existing != nullptr) {
+    node = *existing;
+    out.nodeId = node.id;
+  } else {
+    node = naturalNode;
+    node.id = 0;
+    node.revision = 0;
+    node.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+    node.body = static_cast<uint8_t>(world.body());
+    if (!std::isfinite(node.collapse) || node.collapse < 0.0) node.collapse = 0.0;
+    if (!store.addTunnelNode(world, node)) return out;
+    out.newlyStored = true;
+    out.nodeId = node.id;
+  }
+  const double room = MaxCaveInCeiling - node.collapse;
+  const double raise = room > CaveInCeilingRaise ? CaveInCeilingRaise : (room > 0.0 ? room : 0.0);
+  if (raise > 0.0) {
+    if (!store.updateTunnelNode(node.id, node.radius, node.collapse + raise)) return out;
+    node.collapse += raise;
+  }
+  out.applied = true;
+  out.ceilingRaise = raise;
+  out.rubble = addTunnelRubble(world, store, node, TunnelDigVolume, Material::StoneShard, out.rubbleEdits);
+  const ExcavationRecord* saved = store.findTunnelNodeById(node.id);
+  out.node = saved != nullptr ? *saved : node;
+  return out;
 }
 
 TunnelDigResult mineTunnel(const WorldAdapter& world, EditStore& store, const PlanetAnchor& face,
