@@ -65,10 +65,12 @@ class Reader {
     std::memcpy(&out, &bits, sizeof out);
     return true;
   }
-  bool skip(std::size_t n) {
-    if (n > size_ - pos_) return false;
+  // Returns a pointer to the next n bytes and moves past them, or nullptr if fewer than n bytes remain.
+  const char* take(std::size_t n) {
+    if (n > size_ - pos_) return nullptr;
+    const char* p = data_ + pos_;
     pos_ += n;
-    return true;
+    return p;
   }
   std::size_t left() const { return size_ - pos_; }
 
@@ -165,9 +167,10 @@ bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditSto
   for (uint32_t i = 0; i < sections; i++) {
     uint32_t tag = 0, bytes = 0;
     if (!r.u32(tag) || !r.u32(bytes)) return fail(error, "short section header");
-    if (bytes > r.left()) return fail(error, "section runs past the end of the file");
+    const char* payload = r.take(bytes);
+    if (payload == nullptr) return fail(error, "section runs past the end of the file");
     if (tag == kSectionTunn) {
-      Reader s(file.data() + (file.size() - r.left()), bytes);
+      Reader s(payload, bytes);
       uint32_t count = 0;
       if (!s.u32(count)) return fail(error, "short TUNN section");
       if (count > s.left() / 52u) return fail(error, "bad TUNN record count");
@@ -192,7 +195,7 @@ bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditSto
       }
       if (s.left() != 0) return fail(error, "bad TUNN section size");
     } else if (tag == kSectionSupp) {
-      Reader s(file.data() + (file.size() - r.left()), bytes);
+      Reader s(payload, bytes);
       uint32_t count = 0;
       if (!s.u32(count)) return fail(error, "short SUPP section");
       if (count > s.left() / 76u) return fail(error, "bad SUPP record count");
@@ -214,8 +217,6 @@ bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditSto
         beams.push_back(b);
       }
       if (s.left() != 0) return fail(error, "bad SUPP section size");
-    } else if (!r.skip(bytes)) {
-      return fail(error, "section runs past the end of the file");
     }
   }
 
