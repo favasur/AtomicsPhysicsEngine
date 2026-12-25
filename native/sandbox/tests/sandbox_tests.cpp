@@ -1050,6 +1050,61 @@ void testDensityAndNodeSearch() {
   check(!nodeSearch(world, cu.center, cu.depth, std::nan(""), bad), "node search rejects a non-finite radius");
 }
 
+void testSandboxHud() {
+  using namespace sandbox;
+  RadiusWorld world(600000.0, 0);
+  OreDisc cu;
+  check(findDisc(world, OreType::Copper, cu), "a copper disc is found for the HUD prospect check");
+  DensityResult density;
+  NodeReadings readings;
+  check(prospectAt(world, cu.center, cu.depth, 10.0, density, readings), "a live prospect accepts the 10 m default radius");
+  check(density.copper > 0.0 && readings.get(OreType::Copper) != ReadingTier::None,
+        "a live prospect fills regional density and node readings");
+  const std::string region = densityText(density);
+  check(region.find("Cu ") == 0 && region.find('%') != std::string::npos && region.find("Sn ") != std::string::npos &&
+            region.find("Fe ") != std::string::npos,
+        "the regional HUD text shows copper, tin and iron probabilities");
+  check(nodeText(readings) == "Cu large Sn none Fe none", "the node HUD text names each ore reading");
+  check(densityText(DensityResult{}) == "Cu 0% Sn 0% Fe 0%", "empty density formats as zero percentages");
+  check(nodeText(NodeReadings{}) == "Cu none Sn none Fe none", "empty node readings format as none");
+  DensityResult lastDensity;
+  lastDensity.tin = 0.25;
+  NodeReadings lastReadings;
+  lastReadings.tin = ReadingTier::Small;
+  check(!prospectAt(world, cu.center, cu.depth, 5.0, lastDensity, lastReadings) && lastDensity.tin == 0.25 &&
+            lastReadings.tin == ReadingTier::Small,
+        "a live prospect rejects a radius below 6 m and leaves the last readings");
+  check(!prospectAt(world, cu.center, cu.depth, 13.0, lastDensity, lastReadings),
+        "a live prospect rejects a radius above 12 m");
+  check(!prospectAt(world, cu.center, cu.depth, std::nan(""), lastDensity, lastReadings),
+        "a live prospect rejects a non-finite radius");
+
+  ItemStack stack;
+  check(stack.volume() == 0.0, "an empty stack has zero volume");
+  stack.material = Material::Sand;
+  stack.count = 5;
+  check(near(stack.volume(), 1.25), "a sand stack reports its volume in cubic metres");
+  stack.material = Material::CopperOre;
+  stack.count = 4;
+  check(near(stack.volume(), 0.25), "an ore shard stack reports 0.0625 m3 per item");
+
+  RecipeBook book;
+  std::string err;
+  check(book.loadFromText("a: 1 sand -> 2 gravel\nb: 1 stone_shard -> 2 gravel\nc: 2 gravel -> 3 sand\n", &err),
+        "the HUD recipe book loads for firstCraftable");
+  Inventory inv;
+  check(book.firstCraftable(inv) == nullptr, "no active recipe shows when nothing can be crafted");
+  inv.add(Material::StoneShard, 2);
+  const Recipe* active = book.firstCraftable(inv);
+  check(active != nullptr && active->id == "b", "the active recipe is the first one the inventory can craft");
+  inv.add(Material::Sand, 1);
+  active = book.firstCraftable(inv);
+  check(active != nullptr && active->id == "a", "the active recipe follows file order when more than one can be crafted");
+  check(book.craft("a", inv).ok, "crafting the active recipe works");
+  active = book.firstCraftable(inv);
+  check(active != nullptr && active->id == "b", "the active recipe updates after a craft");
+}
+
 void testExcavationStore() {
   using namespace sandbox;
   RadiusWorld world(600000.0, 0);
@@ -2587,6 +2642,7 @@ int main() {
   testOreHostRules();
   testRadiusInvariance();
   testDensityAndNodeSearch();
+  testSandboxHud();
   testExcavationStore();
   testGeologyTerrainBridge();
   testDeepStrataRubble();

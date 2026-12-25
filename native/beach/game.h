@@ -636,6 +636,12 @@ struct Game {
   sandbox::Inventory sandboxInv;
   sandbox::EditStore sandboxStore;
   sandbox::RecipeBook sandboxRecipes;
+  // Latest F5 prospecting result for the sandbox HUD strip (regional density and node readings at the aim point).
+  bool sandboxProspectValid = false;
+  sandbox::DensityResult sandboxProspectDensity;
+  sandbox::NodeReadings sandboxProspectNode;
+  double sandboxProspectDepth = 0;
+  double sandboxProspectRadius = 10.0;  // metres; clamped to 6..12 when F5 runs
   std::vector<sandbox::EngineEdit> sandboxQueue;  // edits for the engine, one brush edit per frame
   bool sandboxAimFix = false;  // put this frame's brush at sandboxAimAt instead of the look point
   float sandboxAimAt[3] = {};
@@ -922,6 +928,7 @@ struct Game {
   void sandboxInit();
   void sandboxControl(float dt);
   void sandboxFrame(Globals& g, float dt);
+  void sandboxHudWords(int W, int H);
   void sandboxChartChanged();
   void sandboxLocal(const sandbox::PlanetAnchor& a, float out[3]) const;
   bool sandboxTarget(const sandbox::AnalyticAdapter& world, sandbox::RayHit& out) const;

@@ -100,7 +100,7 @@ void Game::sandboxControl(float dt) {
     prevL = prevR = in.left = in.right = false;
     sandboxPrevL = false;
     sandboxPrevR = false;
-    tell(sandboxOn ? "Sandbox on. LMB harvests, RMB places, F3 picks a slot, F4 crafts." : "Sandbox off.", 4);
+    tell(sandboxOn ? "Sandbox on. LMB harvests, RMB places, F3 picks a slot, F4 crafts, F5 prospects." : "Sandbox off.", 4);
   }
   if (!sandboxOn) {
     sandboxPrevL = in.left;
@@ -116,19 +116,54 @@ void Game::sandboxControl(float dt) {
     tell(msg, 2.5f);
   }
   if (in.hit[VK_F4]) {
-    bool made = false;
-    for (const sandbox::Recipe& r : sandboxRecipes.all()) {
-      if (!sandboxRecipes.canCraft(r.id, sandboxInv)) continue;
-      const sandbox::CraftResult c = sandboxRecipes.craft(r.id, sandboxInv);
+    const sandbox::Recipe* active = sandboxRecipes.firstCraftable(sandboxInv);
+    if (active != nullptr) {
+      const sandbox::CraftResult c = sandboxRecipes.craft(active->id, sandboxInv);
       if (c.ok) {
         char msg[96];
-        snprintf(msg, sizeof msg, "Crafted %s.", r.id.c_str());
+        snprintf(msg, sizeof msg, "Crafted %s.", active->id.c_str());
         tell(msg, 2.5f);
       }
-      made = true;
-      break;
+    } else {
+      tell("No recipe has its materials in the inventory.", 2.5f);
     }
-    if (!made) tell("No recipe has its materials in the inventory.", 2.5f);
+  }
+  // F5 prospecting. Key check: VK_F5 is not used by any other beach input path (the only function keys in native/beach
+  // are F2, F3 and F4 here, and F9 for film recording). F5 keeps the existing sandbox keys unchanged.
+  if (in.hit[VK_F5]) {
+    sandbox::AnalyticAdapter world(planet::body);
+    const planet::D3 up = W.chart.dir(eye.x, eye.z);
+    double dir[3] = { up.x, up.y, up.z };
+    double depth = 0.0;
+    sandbox::RayHit hit;
+    if (sandboxTarget(world, hit)) {
+      dir[0] = hit.anchor.nx;
+      dir[1] = hit.anchor.ny;
+      dir[2] = hit.anchor.nz;
+      const sandbox::PlanetAnchor flat{ dir[0], dir[1], dir[2], 0.0 };
+      const double surface = world.groundHeight(flat);
+      if (std::isfinite(surface) && std::isfinite(hit.anchor.height)) {
+        depth = surface - hit.anchor.height;
+        if (depth < 0.0) depth = 0.0;
+      }
+    }
+    const sandbox::D3 nDir = sandbox::normalized(sandbox::D3{ dir[0], dir[1], dir[2] });
+    const double radius = std::clamp(sandboxProspectRadius, sandbox::MinNodeSearchRadius, sandbox::MaxNodeSearchRadius);
+    sandbox::DensityResult density;
+    sandbox::NodeReadings node;
+    if (sandbox::prospectAt(world, nDir, depth, radius, density, node)) {
+      sandboxProspectDensity = density;
+      sandboxProspectNode = node;
+      sandboxProspectDepth = depth;
+      sandboxProspectRadius = radius;
+      sandboxProspectValid = true;
+      char msg[180];
+      snprintf(msg, sizeof msg, "Prospect %.1f m deep, %.0f m radius: %s; %s", depth, radius,
+               sandbox::densityText(density).c_str(), sandbox::nodeText(node).c_str());
+      tell(msg, 3.0f);
+    } else {
+      tell("Sandbox: prospecting radius must be 6 to 12 m.", 2.5f);
+    }
   }
   const bool pressL = in.left && !sandboxPrevL;
   const bool pressR = in.right && !sandboxPrevR;
@@ -299,6 +334,64 @@ void Game::sandboxBrushDig(float radius, float rate, float step) {
   sandboxTunnelDirty = true;
   sandboxPortalTouch = hit.anchor;
   sandboxPortalTouchValid = true;
+}
+
+// Lightweight sandbox HUD strip over the picture: the nine-slot hotbar with item name, count and volume in cubic
+// metres, the active recipe (first craftable recipe, the one F4 makes), and the latest F5 prospecting result (regional
+// ore probabilities and node readings). Drawn with the existing UI quads; no extra shader or buffer.
+void Game::sandboxHudWords(int W, int H) {
+  if (!sandboxReady || !sandboxOn || surv || editing) return;
+  const float margin = 8.0f, gap = 4.0f;
+  const float slotW = (W - 2.0f * margin - gap * (float)(sandbox::HotbarSlots - 1)) / (float)sandbox::HotbarSlots;
+  if (slotW < 24.0f) return;  // window too narrow for the strip
+  const float rowH = ui.lineH + 3.0f, slotH = rowH * 2.0f + 8.0f;
+  float lift = 8.0f;
+  if (hint > 0 && !hasStick()) lift += ui.lineH + 12.0f;  // stay above the bottom key hint
+  if (crouching()) lift = std::max(lift, 2.0f * ui.lineH + 28.0f);
+  const float hotY = H - lift - slotH;
+
+  char l0[128], l1[160], l2[192];
+  const sandbox::Recipe* active = sandboxRecipes.firstCraftable(sandboxInv);
+  snprintf(l0, sizeof l0, "Recipe: %s%s", active != nullptr ? active->id.c_str() : "none",
+           active != nullptr ? " (F4 craft)" : "");
+  if (sandboxProspectValid) {
+    const std::string region = sandbox::densityText(sandboxProspectDensity);
+    const std::string node = sandbox::nodeText(sandboxProspectNode);
+    snprintf(l1, sizeof l1, "Regional: %s", region.c_str());
+    snprintf(l2, sizeof l2, "Node %.1f m deep, %.0f m radius: %s", sandboxProspectDepth, sandboxProspectRadius,
+             node.c_str());
+  } else {
+    snprintf(l1, sizeof l1, "Regional: F5 to prospect");
+    snprintf(l2, sizeof l2, "Node: F5 to prospect");
+  }
+  const float sumH = 3.0f * ui.lineH + 12.0f;
+  const float sumY = hotY - gap - sumH;
+  if (sumY > 2.0f) {
+    ui.chip(margin, sumY, W - 2.0f * margin, sumH, 0.5f);
+    const float tx = margin + 8.0f;
+    ui.text(tx, sumY + 5.0f, l0, UI::WHITE);
+    ui.text(tx, sumY + 5.0f + (ui.lineH + 2.0f), l1, UI::SOFT);
+    ui.text(tx, sumY + 5.0f + 2.0f * (ui.lineH + 2.0f), l2, UI::SOFT);
+  }
+
+  for (int i = 0; i < sandbox::HotbarSlots; i++) {
+    const float x = margin + (float)i * (slotW + gap);
+    const bool sel = i == sandboxInv.selected();
+    ui.chip(x, hotY, slotW, slotH, sel ? 0.82f : 0.5f);
+    if (sel) ui.rect(x, hotY + slotH - 2.0f, slotW, 2.0f, UI::ACCENT);
+    const sandbox::ItemStack& s = sandboxInv.stack(i);
+    char head[48], foot[48];
+    if (s.empty()) snprintf(head, sizeof head, "%d -", i + 1);
+    else snprintf(head, sizeof head, "%d %s", i + 1, sandbox::materialName(s.material));
+    foot[0] = 0;
+    if (!s.empty()) snprintf(foot, sizeof foot, "x%u %.2f m3", (unsigned)s.count, s.volume());
+    const float hw = (float)ui.textW(head);
+    ui.text(x + std::max(3.0f, (slotW - hw) * 0.5f), hotY + 4.0f, head, sel ? UI::ACCENT : UI::WHITE);
+    if (foot[0]) {
+      const float fw = (float)ui.textW(foot);
+      ui.text(x + std::max(3.0f, (slotW - fw) * 0.5f), hotY + 4.0f + rowH, foot, UI::SOFT);
+    }
+  }
 }
 
 void Game::sandboxFrame(Globals& g, float dt) {

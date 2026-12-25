@@ -17,6 +17,8 @@ struct ItemStack {
   Material material = Material::None;
   uint32_t count = 0;
   bool empty() const { return count == 0 || material == Material::None; }
+  // Cubic metres held by this stack (count times the item volume). Empty stacks hold zero.
+  double volume() const { return empty() ? 0.0 : static_cast<double>(count) * itemVolume(material); }
 };
 
 class Inventory {

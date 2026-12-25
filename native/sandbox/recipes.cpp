@@ -150,6 +150,13 @@ const Recipe* RecipeBook::find(const std::string& id) const {
   return nullptr;
 }
 
+const Recipe* RecipeBook::firstCraftable(const Inventory& inventory) const {
+  for (const Recipe& recipe : recipes_) {
+    if (canCraft(recipe.id, inventory)) return &recipe;
+  }
+  return nullptr;
+}
+
 bool RecipeBook::canCraft(const std::string& id, const Inventory& inventory) const {
   const Recipe* r = find(id);
   if (!r) return false;

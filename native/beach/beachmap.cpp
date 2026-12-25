@@ -55,6 +55,7 @@
 #include "../sandbox/geology.h"
 #include "../sandbox/interaction.h"
 #include "../sandbox/inventory.h"
+#include "../sandbox/prospect.h"
 #include "../sandbox/raycast.h"
 #include "../sandbox/recipes.h"
 #include "../sandbox/sandbox_file.h"
