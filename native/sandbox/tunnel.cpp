@@ -155,6 +155,12 @@ double quantizeTunnelRadius(double radius) {
   return r;
 }
 
+void PortalMask::clear() {
+  cells_.clear();
+  owners_.clear();
+  refs_.clear();
+}
+
 void PortalMask::set(uint64_t chart, int64_t x, int64_t z) {
   const PortalCell c{ chart, x, z };
   auto it = std::lower_bound(cells_.begin(), cells_.end(), c);
@@ -171,19 +177,76 @@ bool PortalMask::erase(uint64_t chart, int64_t x, int64_t z) {
   auto it = std::lower_bound(cells_.begin(), cells_.end(), c);
   if (it == cells_.end() || !(*it == c)) return false;
   cells_.erase(it);
+  refs_.erase(c);
+  for (auto oit = owners_.begin(); oit != owners_.end();) {
+    std::vector<PortalCell>& owned = oit->second;
+    owned.erase(std::remove(owned.begin(), owned.end(), c), owned.end());
+    if (owned.empty()) oit = owners_.erase(oit);
+    else ++oit;
+  }
   return true;
 }
 
-std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node,
-                               PortalMask& mask) {
-  if (node.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) return 0;
+const std::vector<PortalCell>* PortalMask::cellsOwnedBy(uint64_t nodeId) const {
+  auto it = owners_.find(nodeId);
+  return it == owners_.end() ? nullptr : &it->second;
+}
+
+PortalChange PortalMask::replaceNodeCells(uint64_t nodeId, const std::vector<PortalCell>& cells) {
+  PortalChange out;
+  std::vector<PortalCell> next = cells;
+  std::sort(next.begin(), next.end());
+  next.erase(std::unique(next.begin(), next.end(), [](const PortalCell& a, const PortalCell& b) {
+    return a.chart == b.chart && a.x == b.x && a.z == b.z;
+  }), next.end());
+  out.cells = next.size();
+  static const std::vector<PortalCell> noCells;
+  auto ownerIt = owners_.find(nodeId);
+  const std::vector<PortalCell>& prev = ownerIt == owners_.end() ? noCells : ownerIt->second;
+  // Release the old cells of this node that are no longer in its list.
+  for (const PortalCell& c : prev) {
+    if (std::binary_search(next.begin(), next.end(), c)) continue;
+    auto r = refs_.find(c);
+    if (r == refs_.end()) continue;
+    if (--r->second == 0) {
+      refs_.erase(r);
+      auto it = std::lower_bound(cells_.begin(), cells_.end(), c);
+      if (it != cells_.end() && *it == c) cells_.erase(it);
+      out.removed++;
+    }
+  }
+  // Add the new cells of this node; cells still marked by another node keep their mark.
+  for (const PortalCell& c : next) {
+    if (std::binary_search(prev.begin(), prev.end(), c)) {
+      out.kept++;
+      continue;
+    }
+    uint32_t& ref = refs_[c];
+    if (ref++ == 0) {
+      auto it = std::lower_bound(cells_.begin(), cells_.end(), c);
+      if (it == cells_.end() || !(*it == c)) cells_.insert(it, c);
+      out.added++;
+    }
+  }
+  if (next.empty()) {
+    if (ownerIt != owners_.end()) owners_.erase(ownerIt);
+  } else {
+    owners_[nodeId] = std::move(next);
+  }
+  return out;
+}
+
+std::vector<PortalCell> portalCellsForNodeList(const WorldAdapter& world, const EditStore& store,
+                                               const ExcavationRecord& node) {
+  std::vector<PortalCell> out;
+  if (node.kind != static_cast<uint8_t>(ExcavationKind::Tunnel)) return out;
   if (!(node.radius > 0.0) || !std::isfinite(node.radius) || !std::isfinite(node.height) ||
       !std::isfinite(node.collapse)) {
-    return 0;
+    return out;
   }
-  if (node.body != static_cast<uint8_t>(world.body())) return 0;
+  if (node.body != static_cast<uint8_t>(world.body())) return out;
   const PlanetAnchor centre{ node.nx, node.ny, node.nz, node.height };
-  if (!finiteAnchor(centre)) return 0;
+  if (!finiteAnchor(centre)) return out;
   const ChartFrame chart = world.chartOf(centre);
   const LocalPoint local = world.toLocal(centre);
   const double R = node.radius;
@@ -191,13 +254,12 @@ std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store
   flat.height = 0.0;
   const double centreGround = world.groundHeight(flat);
   const double topMost = node.height + R + node.collapse;
-  if (std::isfinite(centreGround) && topMost < centreGround - R) return 0;  // roof is deeper than one radius below ground
+  if (std::isfinite(centreGround) && topMost < centreGround - R) return out;  // roof is deeper than one radius below ground
   const double dx = PortalCellSize;
   const int64_t x0 = static_cast<int64_t>(std::floor((local.x - R) / dx - 0.5));
   const int64_t x1 = static_cast<int64_t>(std::floor((local.x + R) / dx - 0.5));
   const int64_t z0 = static_cast<int64_t>(std::floor((local.z - R) / dx - 0.5));
   const int64_t z1 = static_cast<int64_t>(std::floor((local.z + R) / dx - 0.5));
-  std::size_t added = 0;
   for (int64_t cz = z0; cz <= z1; cz++) {
     for (int64_t cx = x0; cx <= x1; cx++) {
       const double mx = (static_cast<double>(cx) + 0.5) * dx;
@@ -213,21 +275,36 @@ std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store
       const PlanetAnchor probe{ cellDir.nx, cellDir.ny, cellDir.nz, ground };
       const BulkEdit* removed = store.findRemovedUnder(world, probe, DigRadius);
       if (removed != nullptr && removed->anchor.height < effective) effective = removed->anchor.height;
-      if (top >= effective - 1e-9) {
-        if (!mask.test(chart.id, cx, cz)) {
-          mask.set(chart.id, cx, cz);
-          added++;
-        }
-      }
+      if (top >= effective - 1e-9) out.push_back(PortalCell{ chart.id, cx, cz });
     }
   }
-  return added;
+  return out;
+}
+
+std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store, const ExcavationRecord& node,
+                               PortalMask& mask) {
+  return mask.replaceNodeCells(node.id, portalCellsForNodeList(world, store, node)).added;
 }
 
 std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store, PortalMask& mask) {
   mask.clear();
   for (const ExcavationRecord& node : store.tunnelNodes(world)) portalCellsForNode(world, store, node, mask);
   return mask.count();
+}
+
+PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore& store, uint64_t nodeId,
+                                      PortalMask& mask) {
+  std::vector<PortalCell> cells;
+  bool present = false;
+  const ExcavationRecord* node = store.findTunnelNodeById(nodeId);
+  if (node != nullptr && node->kind == static_cast<uint8_t>(ExcavationKind::Tunnel) &&
+      node->body == static_cast<uint8_t>(world.body())) {
+    cells = portalCellsForNodeList(world, store, *node);
+    present = true;
+  }
+  PortalChange out = mask.replaceNodeCells(nodeId, cells);
+  out.present = present;
+  return out;
 }
 
 bool isNodeSupported(const WorldAdapter& world, const EditStore& store, uint64_t nodeId) {

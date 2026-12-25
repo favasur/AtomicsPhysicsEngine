@@ -1750,6 +1750,7 @@ void testTunnelPortalMask() {
     if (c.chart != local.chartId || std::hypot(mx - local.x, mz - local.z) > node->radius + 1e-9) within = false;
   }
   check(within, "the 1.0 m portal cells stay inside the node radius");
+  check(mask.trackedNodes() == 1, "the full portal build tracks the owning mouth node");
 
   // Widen the mouth to a 2.0 m hall: the portal opening grows with the node's own radius.
   for (int i = 0; i < 4; i++) widenTunnelNode(world, store, nodeId);  // 1.25, 1.5, 1.75, 2.0
@@ -1758,6 +1759,18 @@ void testTunnelPortalMask() {
   PortalMask wideMask;
   const std::size_t wideCells = buildPortalMask(world, store, wideMask);
   check(wideCells > oneCells, "a wider hall marks a wider portal opening");
+  const PortalChange wideChange = updatePortalCellsForNode(world, store, nodeId, mask);
+  check(wideChange.present && wideChange.added == wideCells - oneCells && wideChange.kept == oneCells &&
+            wideChange.removed == 0,
+        "refreshing a widened node adds only its new portal cells and keeps its old ones");
+  bool sameCells = mask.count() == wideCells;
+  for (const PortalCell& c : wideMask.cells()) {
+    if (!mask.test(c.chart, c.x, c.z)) sameCells = false;
+  }
+  check(sameCells && mask.trackedNodes() == 1, "the incrementally updated mouth matches the full portal mask");
+  const PortalChange same = updatePortalCellsForNode(world, store, nodeId, mask);
+  check(same.present && same.added == 0 && same.removed == 0 && same.kept == wideCells && mask.count() == wideCells,
+        "refresh of an unchanged tunnel node keeps its portal cells");
   bool wideWithin = true;
   for (const PortalCell& c : wideMask.cells()) {
     const double mx = (static_cast<double>(c.x) + 0.5) * PortalCellSize;
@@ -1785,6 +1798,10 @@ void testTunnelPortalMask() {
 
   // Removing the node clears the portal mask again.
   check(store.removeExcavation(nodeId), "the portal node can be removed");
+  const PortalChange gone = updatePortalCellsForNode(world, store, nodeId, mask);
+  check(!gone.present && gone.removed == wideCells && gone.added == 0 && gone.kept == 0 && mask.empty() &&
+            mask.trackedNodes() == 0,
+        "removing a tunnel node clears only the portal cells it owned");
   PortalMask cleared;
   check(buildPortalMask(world, store, cleared) == 0 && cleared.empty(), "removing the node clears the portal mask");
 
@@ -1816,10 +1833,51 @@ void testTunnelPortalMask() {
   pitFloor.amount = 0.25;
   pitFloor.kind = EditKind::Removed;
   check(pitStore.addBulk(world, pitFloor), "the dug pit floor record is stored");
-  buildPortalMask(world, pitStore, pitMask);
+  const PortalChange pitChange = updatePortalCellsForNode(world, pitStore, pitNode.id, pitMask);
+  check(pitChange.present && pitChange.added > 0, "refreshing one node after a ground edit adds its new portal cells");
   check(pitMask.test(pitLocal.chartId, pitX, pitZ),
         "the drift that meets the dug pit floor marks the pit doorway cell");
   check(pitMask.count() > 0 && pitMask.count() < 200, "only the pit doorway cells are marked");
+
+  // Refreshing one portal mouth leaves the portal cells owned by another mouth unchanged.
+  EditStore twoStore;
+  ExcavationRecord mouthA;
+  mouthA.nx = n.x;
+  mouthA.ny = n.y;
+  mouthA.nz = n.z;
+  mouthA.height = surface;
+  mouthA.radius = 1.0;
+  mouthA.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  check(twoStore.addTunnelNode(world, mouthA), "the first portal mouth node is stored");
+  const PlanetAnchor bBase = offsetGround(world, p.hit.anchor, 6.0, 0.0);
+  PlanetAnchor bFlat = bBase;
+  bFlat.height = 0.0;
+  const double surfaceB = world.groundHeight(bFlat);
+  ExcavationRecord mouthB;
+  mouthB.nx = bFlat.nx;
+  mouthB.ny = bFlat.ny;
+  mouthB.nz = bFlat.nz;
+  mouthB.height = surfaceB;
+  mouthB.radius = 1.0;
+  mouthB.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  check(twoStore.addTunnelNode(world, mouthB), "the second portal mouth node is stored");
+  PortalMask twoMask;
+  const PortalChange aSet = updatePortalCellsForNode(world, twoStore, mouthA.id, twoMask);
+  check(aSet.present && aSet.added > 0 && twoMask.trackedNodes() == 1, "the first mouth adds its portal cells alone");
+  const PortalChange bSet = updatePortalCellsForNode(world, twoStore, mouthB.id, twoMask);
+  check(bSet.present && bSet.added > 0 && twoMask.trackedNodes() == 2 &&
+            twoMask.count() == aSet.added + bSet.added,
+        "the second mouth adds its own portal cells without touching the first");
+  check(twoStore.removeExcavation(mouthB.id), "the second portal mouth node can be removed");
+  const PortalChange bGone = updatePortalCellsForNode(world, twoStore, mouthB.id, twoMask);
+  check(!bGone.present && bGone.removed == bSet.added && bGone.added == 0 && twoMask.count() == aSet.added &&
+            twoMask.trackedNodes() == 1,
+        "removing the second mouth clears only its cells and keeps the first mouth's cells");
+  const LocalPoint aLocal = world.toLocal(PlanetAnchor{ mouthA.nx, mouthA.ny, mouthA.nz, mouthA.height });
+  const int64_t aCellX = static_cast<int64_t>(std::floor(aLocal.x / PortalCellSize));
+  const int64_t aCellZ = static_cast<int64_t>(std::floor(aLocal.z / PortalCellSize));
+  check(twoMask.test(aLocal.chartId, aCellX, aCellZ),
+        "the first mouth doorway cell is still marked after the second is removed");
 }
 
 void testTunnelCollision() {

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "adapter.h"
@@ -46,21 +47,54 @@ struct PortalCell {
   }
 };
 
+struct PortalCellHash {
+  std::size_t operator()(const PortalCell& c) const noexcept {
+    uint64_t h = c.chart * 1099511628211ull;
+    h ^= static_cast<uint64_t>(c.x) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    h ^= static_cast<uint64_t>(c.z) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return static_cast<std::size_t>(h);
+  }
+};
+
+// Counts of one incremental portal-cell update for a single tunnel node.
+struct PortalChange {
+  bool present = false;  // the node still exists as a tunnel node of the world's body
+  std::size_t cells = 0;    // portal cells the node owns after the update
+  std::size_t added = 0;    // cells newly marked in the mask
+  std::size_t kept = 0;     // cells owned by this node before and after (unchanged)
+  std::size_t removed = 0;  // cells cleared because only this node owned them
+};
+
 // Sparse sorted list of marked portal cells. Only doorway cells of a tunnel mouth are marked; every other cell is
-// untouched, so the surface heightfield, water and craters outside tunnel mouths are unchanged.
+// untouched, so the surface heightfield, water and craters outside tunnel mouths are unchanged. Cells are tracked per
+// owning tunnel node, so a changed or removed node recomputes only its own cells; a cell stays marked while any node
+// still owns it.
 class PortalMask {
  public:
-  void clear() { cells_.clear(); }
+  void clear();
   void set(uint64_t chart, int64_t x, int64_t z);
   bool test(uint64_t chart, int64_t x, int64_t z) const;
   bool erase(uint64_t chart, int64_t x, int64_t z);
   std::size_t count() const { return cells_.size(); }
   bool empty() const { return cells_.empty(); }
   const std::vector<PortalCell>& cells() const { return cells_; }
+  // Cells owned by one tunnel node, or nullptr when it owns none.
+  const std::vector<PortalCell>* cellsOwnedBy(uint64_t nodeId) const;
+  // Replaces the cells owned by nodeId (an empty list removes its marks). Cells owned by other nodes stay. Returns
+  // the change counts against the whole mask.
+  PortalChange replaceNodeCells(uint64_t nodeId, const std::vector<PortalCell>& cells);
+  // Number of tunnel nodes that currently own at least one portal cell.
+  std::size_t trackedNodes() const { return owners_.size(); }
 
  private:
   std::vector<PortalCell> cells_;
+  std::unordered_map<uint64_t, std::vector<PortalCell>> owners_;  // node id -> sorted portal cells
+  std::unordered_map<PortalCell, uint32_t, PortalCellHash> refs_;  // cell -> number of owning nodes
 };
+
+// All portal cells one tunnel node marks now, without changing a mask. Empty when the node is not a portal node.
+std::vector<PortalCell> portalCellsForNodeList(const WorldAdapter& world, const EditStore& store,
+                                               const ExcavationRecord& node);
 
 // Marks the heightfield cells where the bore of one tunnel node reaches the effective ground (the untouched surface
 // or the lowered floor of a dug pit) and the node's own radius. Returns the number of newly marked cells.
@@ -69,6 +103,12 @@ std::size_t portalCellsForNode(const WorldAdapter& world, const EditStore& store
 
 // Clears mask and recomputes it from all tunnel nodes of the store's body. Returns the number of marked cells.
 std::size_t buildPortalMask(const WorldAdapter& world, const EditStore& store, PortalMask& mask);
+
+// Recomputes the portal cells affected by one tunnel node id: removes the cells it owned before and adds the cells it
+// owns now. If the node was removed (or is not a tunnel node of the world's body), only its old cells are released.
+// Cells of all other tunnel nodes stay unchanged. This does not scan or recompute the other tunnel nodes.
+PortalChange updatePortalCellsForNode(const WorldAdapter& world, const EditStore& store, uint64_t nodeId,
+                                      PortalMask& mask);
 
 // True if the tunnel node is supported. Nodes with radius <= SelfSupportRadius are self-supporting in solid rock.
 // Wider nodes need a support beam endpoint or segment within SupportReach, or intact rock separation (rock cover

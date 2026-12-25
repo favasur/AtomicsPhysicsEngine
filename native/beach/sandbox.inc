@@ -177,6 +177,8 @@ bool Game::sandboxHarvest() {
     return false;
   }
   sandboxTunnelDirty = true;  // a pit near a tunnel mouth can change its portal cells
+  sandboxPortalTouch = hit.anchor;
+  sandboxPortalTouchValid = true;
   if (!r.drops.empty()) {
     uint32_t got = 0, left = 0;
     for (const sandbox::Drop& d : r.drops) {
@@ -266,6 +268,8 @@ bool Game::sandboxPlace() {
   }
   if (!sandboxInv.remove(material, 1)) {
     sandboxStore.removeBulk(r.edit.id);
+    sandboxPortalTouch = r.edit.anchor;
+    sandboxPortalTouchValid = true;
     tell("Sandbox: the selected stack is empty.", 2.5f);
     return false;
   }
@@ -274,6 +278,8 @@ bool Game::sandboxPlace() {
   const sandbox::EngineEdit edit = sandbox::toEngineEdit(r.edit, local);
   if (edit.useBrush) sandboxQueue.push_back(edit);
   sandboxTunnelDirty = true;
+  sandboxPortalTouch = r.edit.anchor;
+  sandboxPortalTouchValid = true;
   char msg[96];
   snprintf(msg, sizeof msg, "Placed %s.", sandbox::materialName(material));
   tell(msg, 2.5f);
@@ -291,6 +297,8 @@ void Game::sandboxBrushDig(float radius, float rate, float step) {
   const sandbox::Material material = sandbox::materialForRock(sandbox::groundRockAt(world, sandboxStore, hit.anchor));
   sandbox::brushDig(world, sandboxStore, hit, radius, lowering, material);
   sandboxTunnelDirty = true;
+  sandboxPortalTouch = hit.anchor;
+  sandboxPortalTouchValid = true;
 }
 
 void Game::sandboxFrame(Globals& g, float dt) {

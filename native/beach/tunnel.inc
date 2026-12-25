@@ -67,6 +67,7 @@ void Game::sandboxTunnelSave() const {
 
 void Game::sandboxTunnelChanged() {
   sandboxTunnelDirty = true;
+  sandboxPortalTouchValid = false;
   sandboxTunnelSave();
 }
 
@@ -148,14 +149,70 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
     const uint64_t oldSig = sandboxTunnelMesh.signature;
     sandboxTunnelStoreRev = storeRev;
     sandbox::updateTunnelMesh(world, sandboxStore, W.chart.id, sandboxTunnelMesh);
-    sandbox::buildPortalMask(world, sandboxStore, sandboxPortals);
     sandboxTunnelDirty = false;
     sandboxHasTunnels = sandboxTunnelMesh.nodes > 0;
     // Only changed groups are rebuilt above; upload the combined list only when it changed.
     if (chartChanged || sandboxTunnelMesh.signature != oldSig || sandboxTunnelMesh.rebuiltGroups > 0) sandboxTunnelUploadMesh();
-    sandboxTunnelUploadPortal();
-    sandboxPortalWin[0] = winKey;
-    sandboxPortalWin[1] = W.chart.id;
+    // Portal cells: recompute only the tunnel nodes added, changed or removed since the last refresh. Cells of all
+    // other tunnel nodes stay in the mask; there is no full portal mask rebuild over all nodes.
+    bool portalChanged = false;
+    std::vector<uint64_t> refreshed;
+    auto refreshPortalNode = [&](uint64_t id) {
+      for (uint64_t done : refreshed) {
+        if (done == id) return;
+      }
+      refreshed.push_back(id);
+      sandbox::updatePortalCellsForNode(world, sandboxStore, id, sandboxPortals);
+      portalChanged = true;
+    };
+    const std::vector<sandbox::ExcavationRecord> nodes = sandboxStore.tunnelNodes(world);
+    std::vector<uint64_t> nowIds;
+    std::vector<uint32_t> nowRevs;
+    nowIds.reserve(nodes.size());
+    nowRevs.reserve(nodes.size());
+    for (const sandbox::ExcavationRecord& n : nodes) {
+      nowIds.push_back(n.id);
+      nowRevs.push_back(n.revision);
+    }
+    for (std::size_t i = 0; i < sandboxPortalNodeIds.size(); i++) {
+      bool still = false;
+      for (uint64_t id : nowIds) {
+        if (id == sandboxPortalNodeIds[i]) {
+          still = true;
+          break;
+        }
+      }
+      if (!still) refreshPortalNode(sandboxPortalNodeIds[i]);  // removed node: release only its portal cells
+    }
+    for (std::size_t i = 0; i < nowIds.size(); i++) {
+      uint32_t oldRev = 0;
+      bool seen = false;
+      for (std::size_t j = 0; j < sandboxPortalNodeIds.size(); j++) {
+        if (sandboxPortalNodeIds[j] == nowIds[i]) {
+          oldRev = sandboxPortalNodeRevs[j];
+          seen = true;
+          break;
+        }
+      }
+      if (!seen || oldRev != nowRevs[i]) refreshPortalNode(nowIds[i]);
+    }
+    sandboxPortalNodeIds.swap(nowIds);
+    sandboxPortalNodeRevs.swap(nowRevs);
+    // A ground edit near a tunnel mouth can change that mouth's portal cells: refresh only nodes near the edit.
+    if (sandboxPortalTouchValid) {
+      sandbox::PlanetAnchor touchFlat = sandboxPortalTouch;
+      touchFlat.height = 0.0;
+      for (const sandbox::ExcavationRecord& n : nodes) {
+        const double across = world.distanceMeters(touchFlat, sandbox::PlanetAnchor{ n.nx, n.ny, n.nz, 0.0 });
+        if (across <= n.radius + 1.0) refreshPortalNode(n.id);
+      }
+      sandboxPortalTouchValid = false;
+    }
+    if (portalChanged || sandboxPortalWin[0] != winKey || sandboxPortalWin[1] != W.chart.id) {
+      sandboxTunnelUploadPortal();
+      sandboxPortalWin[0] = winKey;
+      sandboxPortalWin[1] = W.chart.id;
+    }
   } else if (winKey != sandboxPortalWin[0] || W.chart.id != sandboxPortalWin[1]) {
     // the window moved: cells that came into the window need their portal bits
     sandboxTunnelUploadPortal();
@@ -164,10 +221,10 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
   }
   // Skip the tunnel draw when no tunnel node is within about 80 m of the camera (TunnelDrawRange). This check runs
   // every frame on node centres only, so walking far from the tunnels costs one small loop and no rebuild.
-  const bool near = sandboxTunnelMesh.nodes > 0 &&
-                    sandbox::tunnelMeshNear(sandboxTunnelMesh, (double)eye.x, (double)(eye.y + W.datum), (double)eye.z,
-                                            sandbox::TunnelDrawRange);
-  beach.tunnelDrawCount = (near && beach.tunnelVerts > 0) ? beach.tunnelVerts : 0;
+  const bool drawNear = sandboxTunnelMesh.nodes > 0 &&
+                        sandbox::tunnelMeshNear(sandboxTunnelMesh, (double)eye.x, (double)(eye.y + W.datum), (double)eye.z,
+                                                sandbox::TunnelDrawRange);
+  beach.tunnelDrawCount = (drawNear && beach.tunnelVerts > 0) ? beach.tunnelVerts : 0;
   // One local player light at the eye: full strength inside a tunnel, faint near a mouth.
   g.tunnelLamp[0] = eye.x;
   g.tunnelLamp[1] = eye.y;

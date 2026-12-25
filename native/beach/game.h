@@ -646,6 +646,10 @@ struct Game {
   sandbox::PortalMask sandboxPortals;       // portal cells at tunnel mouths (sparse chart cell list)
   sandbox::TunnelMesh sandboxTunnelMesh;    // triangle-list mesh of the current chart
   uint32_t sandboxTunnelStoreRev = ~0u;     // store revision the mesh and portal cells were built for
+  std::vector<uint64_t> sandboxPortalNodeIds;   // tunnel node ids whose portal cells were last refreshed
+  std::vector<uint32_t> sandboxPortalNodeRevs;  // their node revision at that refresh
+  bool sandboxPortalTouchValid = false;     // a ground edit can change portal cells near sandboxPortalTouch
+  sandbox::PlanetAnchor sandboxPortalTouch; // the last ground edit anchor for that local portal refresh
   uint64_t sandboxPortalWin[2] = {};        // window key and chart the GPU portal mask was uploaded for
   uint32_t sandboxPortalWords = 0;          // uints in the portal bit mask
   bool sandboxTunnelDirty = true;           // rebuild mesh and portal cells before the next frame
