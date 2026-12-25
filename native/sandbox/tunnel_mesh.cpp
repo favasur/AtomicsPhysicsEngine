@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 namespace sandbox {
 namespace {
@@ -16,7 +15,6 @@ struct NodeLocal {
   double x = 0, z = 0;  // local chart metres
   double h = 0;         // centreline height over the sea
   std::vector<int> link;
-  TunnelMeshVertex ring[TunnelMeshSides];
 };
 
 double linkReach(const ExcavationRecord& a, const ExcavationRecord& b) {
@@ -50,7 +48,186 @@ std::vector<ExcavationRecord> chartNodes(const WorldAdapter& world, const EditSt
   return out;
 }
 
+// One connected group of node indices (a drift, hall or chamber) with its stable key (smallest node id).
+struct GroupPlan {
+  uint64_t key = 0;
+  uint64_t signature = 0;
+  std::vector<int> nodes;  // indices into the chart node list, sorted by node id
+};
+
+uint64_t groupSignature(uint64_t chartId, const std::vector<NodeLocal>& nodes, const std::vector<int>& members) {
+  uint64_t h = 1469598103934665603ull;
+  mix64(h, chartId);
+  mix64(h, members.size());
+  for (int i : members) {
+    const ExcavationRecord& n = nodes[static_cast<std::size_t>(i)].rec;
+    mix64(h, n.id);
+    mix64(h, n.revision);
+    mix64(h, static_cast<uint64_t>(n.kind));
+    mix64(h, static_cast<uint64_t>(n.ore));
+    mixDouble(h, n.nx);
+    mixDouble(h, n.ny);
+    mixDouble(h, n.nz);
+    mixDouble(h, n.height);
+    mixDouble(h, n.radius);
+    mixDouble(h, n.collapse);
+  }
+  return h;
+}
+
+// Builds the ring mesh of one group only. Every ring uses its node's own radius and height; normals start outward and
+// are flipped towards the node centreline; colours come from sampleAt at each vertex's direction and depth.
+void buildGroupGeometry(const WorldAdapter& world, uint64_t chartId, const std::vector<NodeLocal>& nodes,
+                        const GroupPlan& plan, TunnelMeshGroup& out) {
+  out.vertices.clear();
+  out.signature = plan.signature;
+  out.nodes = static_cast<uint32_t>(plan.nodes.size());
+  out.segments = 0;
+  out.truncated = false;
+
+  // Local index in the group for each chart node, -1 when the node is in another group.
+  std::vector<int> localIndex(nodes.size(), -1);
+  for (std::size_t k = 0; k < plan.nodes.size(); k++) localIndex[static_cast<std::size_t>(plan.nodes[k])] = static_cast<int>(k);
+
+  std::vector<std::vector<TunnelMeshVertex>> rings(plan.nodes.size(), std::vector<TunnelMeshVertex>(TunnelMeshSides));
+  for (std::size_t k = 0; k < plan.nodes.size(); k++) {
+    const NodeLocal& nl = nodes[static_cast<std::size_t>(plan.nodes[k])];
+    // Neighbours inside this group only.
+    std::vector<int> link;
+    for (int j : nl.link) {
+      if (localIndex[static_cast<std::size_t>(j)] >= 0) link.push_back(j);
+    }
+    if (link.empty()) continue;
+
+    double tx = 0, ty = 0, tz = 0;
+    if (link.size() == 1) {
+      const NodeLocal& o = nodes[static_cast<std::size_t>(link[0])];
+      tx = o.x - nl.x;
+      ty = o.h - nl.h;
+      tz = o.z - nl.z;
+    } else {
+      const NodeLocal& a = nodes[static_cast<std::size_t>(link[0])];
+      const NodeLocal& b = nodes[static_cast<std::size_t>(link[1])];
+      tx = b.x - a.x;
+      ty = b.h - a.h;
+      tz = b.z - a.z;
+    }
+    double tl = std::sqrt(tx * tx + ty * ty + tz * tz);
+    if (!(tl > 1e-12)) {
+      const PlanetAnchor a{ nl.rec.nx, nl.rec.ny, nl.rec.nz, nl.rec.height };
+      double cx[3] = {}, cz[3] = {};
+      world.axesAt(a, cx, cz);
+      // level tangent at this place, as a chart-local direction
+      const LocalPoint l0 = world.toLocal(a);
+      const PlanetAnchor p1 = world.anchorAt(nl.chart, l0.x + 1.0, l0.z, nl.rec.height);
+      const LocalPoint l1 = world.toLocal(p1);
+      tx = l1.x - l0.x;
+      ty = 0;
+      tz = l1.z - l0.z;
+      tl = std::sqrt(tx * tx + tz * tz);
+      if (!(tl > 1e-12)) {
+        tx = cx[0];
+        ty = 0;
+        tz = cz[0];
+        tl = std::sqrt(tx * tx + tz * tz);
+      }
+    }
+    tx /= tl;
+    ty /= tl;
+    tz /= tl;
+    // side = up x tangent (horizontal), up2 = tangent x side; both unit and perpendicular to tangent
+    double sx = -tz, sy = 0.0, sz = tx;
+    double sl = std::sqrt(sx * sx + sz * sz);
+    if (!(sl > 1e-9)) {
+      sx = 1, sy = 0, sz = 0;
+      sl = 1;
+    }
+    sx /= sl;
+    sy /= sl;
+    sz /= sl;
+    double ux = ty * sz - tz * sy, uy = tz * sx - tx * sz, uz = tx * sy - ty * sx;
+    double ul = std::sqrt(ux * ux + uy * uy + uz * uz);
+    if (!(ul > 1e-9)) {
+      ux = 0, uy = 1, uz = 0;
+      ul = 1;
+    }
+    ux /= ul;
+    uy /= ul;
+    uz /= ul;
+    const double R = nl.rec.radius;
+    for (int s = 0; s < TunnelMeshSides; s++) {
+      const double a = 2.0 * Pi * static_cast<double>(s) / static_cast<double>(TunnelMeshSides);
+      const double ca = std::cos(a), sa = std::sin(a);
+      const double ox = sx * ca + ux * sa, oy = sy * ca + uy * sa, oz = sz * ca + uz * sa;
+      TunnelMeshVertex& v = rings[k][static_cast<std::size_t>(s)];
+      v.x = nl.x + ox * R;
+      v.y = nl.h + oy * R;
+      v.z = nl.z + oz * R;
+      // Start with the radial (outward) normal, then flip it towards the node centreline.
+      v.nx = static_cast<float>(ox);
+      v.ny = static_cast<float>(oy);
+      v.nz = static_cast<float>(oz);
+      flipNormalTowardCenterline(v, nl.x, nl.h, nl.z);
+      const PlanetAnchor vertexAnchor = world.anchorAt(nl.chart, v.x, v.z, v.y);
+      PlanetAnchor flat = vertexAnchor;
+      flat.height = 0.0;
+      const double ground = world.groundHeight(flat);
+      const double depth = std::isfinite(ground) ? std::max(0.0, ground - v.y) : 0.0;
+      const double ln = std::sqrt(vertexAnchor.nx * vertexAnchor.nx + vertexAnchor.ny * vertexAnchor.ny +
+                                  vertexAnchor.nz * vertexAnchor.nz);
+      const D3 dir = ln > 1e-12 ? D3{ vertexAnchor.nx / ln, vertexAnchor.ny / ln, vertexAnchor.nz / ln } : D3{ 0, 1, 0 };
+      const GeologySample sample = sampleAt(world, dir, depth);
+      float rgb[3] = {};
+      tunnelColour(sample, rgb);
+      v.r = rgb[0];
+      v.g = rgb[1];
+      v.b = rgb[2];
+    }
+  }
+
+  // Quads between linked nodes of this group, each pair once. The vertex budget caps the group geometry.
+  (void)chartId;
+  for (std::size_t k = 0; k < plan.nodes.size(); k++) {
+    const NodeLocal& a = nodes[static_cast<std::size_t>(plan.nodes[k])];
+    for (int j : a.link) {
+      if (localIndex[static_cast<std::size_t>(j)] < 0) continue;  // other group
+      const int kj = localIndex[static_cast<std::size_t>(j)];
+      if (kj <= static_cast<int>(k)) continue;  // pair once (group nodes are processed in a fixed order)
+      if (out.vertices.size() + TunnelMeshVerticesPerSegment > MaxTunnelMeshVertices) {
+        out.truncated = true;
+        return;
+      }
+      const std::vector<TunnelMeshVertex>& ra = rings[k];
+      const std::vector<TunnelMeshVertex>& rb = rings[static_cast<std::size_t>(kj)];
+      for (int s = 0; s < TunnelMeshSides; s++) {
+        const int s2 = (s + 1) % TunnelMeshSides;
+        const TunnelMeshVertex& a0 = ra[static_cast<std::size_t>(s)];
+        const TunnelMeshVertex& a1 = ra[static_cast<std::size_t>(s2)];
+        const TunnelMeshVertex& b0 = rb[static_cast<std::size_t>(s)];
+        const TunnelMeshVertex& b1 = rb[static_cast<std::size_t>(s2)];
+        out.vertices.push_back(a0);
+        out.vertices.push_back(b0);
+        out.vertices.push_back(b1);
+        out.vertices.push_back(a0);
+        out.vertices.push_back(b1);
+        out.vertices.push_back(a1);
+      }
+      out.segments++;
+    }
+  }
+}
+
 }  // namespace
+
+bool flipNormalTowardCenterline(TunnelMeshVertex& v, double cx, double cy, double cz) {
+  const double dx = v.x - cx, dy = v.y - cy, dz = v.z - cz;
+  const double dot = v.nx * dx + v.ny * dy + v.nz * dz;
+  if (dot < 0.0) return false;  // already points to the centreline
+  v.nx = -v.nx;
+  v.ny = -v.ny;
+  v.nz = -v.nz;
+  return true;
+}
 
 void tunnelColour(const GeologySample& sample, float rgb[3]) {
   float r = 0.62f, g = 0.53f, b = 0.40f;  // sedimentary: sandstone
@@ -94,13 +271,20 @@ uint64_t tunnelMeshSignature(const WorldAdapter& world, const EditStore& store, 
   return h;
 }
 
-void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
-  out.vertices.clear();
-  out.signature = tunnelMeshSignature(world, store, chartId);
+void updateTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
+  if (out.chart != chartId) {
+    out.groups.clear();
+    out.vertices.clear();
+    out.signature = 0;
+    out.chart = chartId;
+  }
   out.chart = chartId;
-  out.nodes = 0;
+  out.vertices.clear();
   out.segments = 0;
+  out.rebuiltGroups = 0;
+  out.keptGroups = 0;
   out.truncated = false;
+  out.signature = tunnelMeshSignature(world, store, chartId);
 
   const std::vector<ExcavationRecord> recs = chartNodes(world, store, chartId);
   std::vector<NodeLocal> nodes;
@@ -116,7 +300,10 @@ void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t
     nodes.push_back(nl);
   }
   out.nodes = static_cast<uint32_t>(nodes.size());
-  if (nodes.size() < 2) return;
+  if (nodes.empty()) {
+    out.groups.clear();
+    return;
+  }
 
   // Link consecutive drift nodes of the same chart.
   for (std::size_t i = 0; i < nodes.size(); i++) {
@@ -130,122 +317,75 @@ void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t
     }
   }
 
-  // Ring of each linked node: tangent from its neighbours (or the level chart axis for a single node), ten sides at
-  // the node's own radius and height.
+  // Connected groups (components of the link graph); each gets its smallest node id as key.
+  std::vector<int> seen(nodes.size(), 0);
+  std::vector<GroupPlan> plans;
+  std::vector<int> stack;
   for (std::size_t i = 0; i < nodes.size(); i++) {
-    NodeLocal& nl = nodes[i];
-    if (nl.link.empty()) continue;
-    double tx = 0, ty = 0, tz = 0;
-    if (nl.link.size() == 1) {
-      const NodeLocal& o = nodes[static_cast<std::size_t>(nl.link[0])];
-      tx = o.x - nl.x;
-      ty = o.h - nl.h;
-      tz = o.z - nl.z;
-    } else {
-      const NodeLocal& a = nodes[static_cast<std::size_t>(nl.link[0])];
-      const NodeLocal& b = nodes[static_cast<std::size_t>(nl.link[1])];
-      tx = b.x - a.x;
-      ty = b.h - a.h;
-      tz = b.z - a.z;
-    }
-    double tl = std::sqrt(tx * tx + ty * ty + tz * tz);
-    if (!(tl > 1e-12)) {
-      const PlanetAnchor a{ nl.rec.nx, nl.rec.ny, nl.rec.nz, nl.rec.height };
-      double cx[3] = {}, cz[3] = {};
-      world.axesAt(a, cx, cz);
-      // level tangent at this place, as a chart-local direction
-      const LocalPoint l0 = world.toLocal(a);
-      const PlanetAnchor p1 = world.anchorAt(nl.chart, l0.x + 1.0, l0.z, nl.rec.height);
-      const LocalPoint l1 = world.toLocal(p1);
-      tx = l1.x - l0.x;
-      ty = 0;
-      tz = l1.z - l0.z;
-      tl = std::sqrt(tx * tx + tz * tz);
-      if (!(tl > 1e-12)) {
-        tx = cx[0];
-        ty = 0;
-        tz = cz[0];
-        tl = std::sqrt(tx * tx + tz * tz);
+    if (seen[i]) continue;
+    GroupPlan plan;
+    stack.clear();
+    stack.push_back(static_cast<int>(i));
+    seen[i] = 1;
+    plan.key = nodes[i].rec.id;
+    while (!stack.empty()) {
+      const int at = stack.back();
+      stack.pop_back();
+      plan.nodes.push_back(at);
+      const uint64_t id = nodes[static_cast<std::size_t>(at)].rec.id;
+      if (id < plan.key) plan.key = id;
+      for (int nb : nodes[static_cast<std::size_t>(at)].link) {
+        if (!seen[static_cast<std::size_t>(nb)]) {
+          seen[static_cast<std::size_t>(nb)] = 1;
+          stack.push_back(nb);
+        }
       }
     }
-    tx /= tl;
-    ty /= tl;
-    tz /= tl;
-    // side = up x tangent (horizontal), up2 = tangent x side; both unit and perpendicular to tangent
-    double sx = -tz, sy = 0.0, sz = tx;  // (0,1,0) x (tx,ty,tz)
-    double sl = std::sqrt(sx * sx + sz * sz);
-    if (!(sl > 1e-9)) {
-      sx = 1, sy = 0, sz = 0;
-      sl = 1;
+    std::sort(plan.nodes.begin(), plan.nodes.end(),
+              [&](int a, int b) { return nodes[static_cast<std::size_t>(a)].rec.id < nodes[static_cast<std::size_t>(b)].rec.id; });
+    plan.signature = groupSignature(chartId, nodes, plan.nodes);
+    plans.push_back(std::move(plan));
+  }
+  std::sort(plans.begin(), plans.end(), [](const GroupPlan& a, const GroupPlan& b) { return a.key < b.key; });
+
+  // Reuse the cached geometry of every group whose key and signature did not change; rebuild only changed groups.
+  const std::vector<TunnelMeshGroup> old = std::move(out.groups);
+  out.groups.clear();
+  out.groups.reserve(plans.size());
+  for (const GroupPlan& plan : plans) {
+    auto cached = std::find_if(old.begin(), old.end(), [&](const TunnelMeshGroup& g) { return g.key == plan.key; });
+    if (cached != old.end() && cached->signature == plan.signature && cached->nodes == plan.nodes.size()) {
+      out.groups.push_back(*cached);
+      out.keptGroups++;
+      continue;
     }
-    sx /= sl;
-    sy /= sl;
-    sz /= sl;
-    double ux = ty * sz - tz * sy, uy = tz * sx - tx * sz, uz = tx * sy - ty * sx;
-    double ul = std::sqrt(ux * ux + uy * uy + uz * uz);
-    if (!(ul > 1e-9)) {
-      ux = 0, uy = 1, uz = 0;
-      ul = 1;
-    }
-    ux /= ul;
-    uy /= ul;
-    uz /= ul;
-    const double R = nl.rec.radius;
-    for (int k = 0; k < TunnelMeshSides; k++) {
-      const double a = 2.0 * Pi * static_cast<double>(k) / static_cast<double>(TunnelMeshSides);
-      const double ca = std::cos(a), sa = std::sin(a);
-      const double ox = sx * ca + ux * sa, oy = sy * ca + uy * sa, oz = sz * ca + uz * sa;
-      TunnelMeshVertex& v = nl.ring[k];
-      v.x = nl.x + ox * R;
-      v.y = nl.h + oy * R;
-      v.z = nl.z + oz * R;
-      // Inward normal: towards the node centreline, so dot(normal, vertex - centre) = -R < 0.
-      v.nx = static_cast<float>(-ox);
-      v.ny = static_cast<float>(-oy);
-      v.nz = static_cast<float>(-oz);
-      const PlanetAnchor vertexAnchor = world.anchorAt(nl.chart, v.x, v.z, v.y);
-      PlanetAnchor flat = vertexAnchor;
-      flat.height = 0.0;
-      const double ground = world.groundHeight(flat);
-      const double depth = std::isfinite(ground) ? std::max(0.0, ground - v.y) : 0.0;
-      const double ln = std::sqrt(vertexAnchor.nx * vertexAnchor.nx + vertexAnchor.ny * vertexAnchor.ny +
-                                  vertexAnchor.nz * vertexAnchor.nz);
-      const D3 dir = ln > 1e-12 ? D3{ vertexAnchor.nx / ln, vertexAnchor.ny / ln, vertexAnchor.nz / ln } : D3{ 0, 1, 0 };
-      const GeologySample sample = sampleAt(world, dir, depth);
-      float rgb[3] = {};
-      tunnelColour(sample, rgb);
-      v.r = rgb[0];
-      v.g = rgb[1];
-      v.b = rgb[2];
-    }
+    TunnelMeshGroup group;
+    group.key = plan.key;
+    buildGroupGeometry(world, chartId, nodes, plan, group);
+    out.groups.push_back(std::move(group));
+    out.rebuiltGroups++;
   }
 
-  // Quads between linked nodes, each pair once. The vertex budget caps the mesh; the rest is left out.
-  for (std::size_t i = 0; i < nodes.size(); i++) {
-    for (int j : nodes[i].link) {
-      if (static_cast<std::size_t>(j) <= i) continue;
-      if (out.vertices.size() + TunnelMeshVerticesPerSegment > MaxTunnelMeshVertices) {
-        out.truncated = true;
-        return;
-      }
-      const NodeLocal& a = nodes[i];
-      const NodeLocal& b = nodes[static_cast<std::size_t>(j)];
-      for (int k = 0; k < TunnelMeshSides; k++) {
-        const int k2 = (k + 1) % TunnelMeshSides;
-        const TunnelMeshVertex& a0 = a.ring[k];
-        const TunnelMeshVertex& a1 = a.ring[k2];
-        const TunnelMeshVertex& b0 = b.ring[k];
-        const TunnelMeshVertex& b1 = b.ring[k2];
-        out.vertices.push_back(a0);
-        out.vertices.push_back(b0);
-        out.vertices.push_back(b1);
-        out.vertices.push_back(a0);
-        out.vertices.push_back(b1);
-        out.vertices.push_back(a1);
-      }
-      out.segments++;
+  // Combine the cached group geometry into one triangle list inside the vertex budget.
+  for (const TunnelMeshGroup& group : out.groups) {
+    if (group.truncated) out.truncated = true;
+    std::size_t take = group.vertices.size();
+    const std::size_t room = out.vertices.size() < MaxTunnelMeshVertices ? MaxTunnelMeshVertices - out.vertices.size() : 0;
+    if (take > room) {
+      take = room - room % 3;  // whole triangles only
+      out.truncated = true;
     }
+    out.vertices.insert(out.vertices.end(), group.vertices.begin(), group.vertices.begin() + static_cast<std::ptrdiff_t>(take));
+    out.segments += static_cast<uint32_t>(take / TunnelMeshVerticesPerSegment);
   }
+}
+
+void buildTunnelMesh(const WorldAdapter& world, const EditStore& store, uint64_t chartId, TunnelMesh& out) {
+  out.groups.clear();
+  out.vertices.clear();
+  out.signature = 0;
+  out.chart = ~0ull;  // force the cache to start empty
+  updateTunnelMesh(world, store, chartId, out);
 }
 
 }  // namespace sandbox

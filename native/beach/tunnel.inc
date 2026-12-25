@@ -141,12 +141,15 @@ void Game::sandboxTunnelFrame(Globals& g, float dt) {
   const uint64_t sig = sandbox::tunnelMeshSignature(world, sandboxStore, W.chart.id);
   const uint64_t winKey = (uint64_t)(uint32_t)beach.pg.win[0] | ((uint64_t)(uint32_t)beach.pg.win[1] << 32);
   if (sandboxTunnelDirty || sig != sandboxTunnelSig || sandboxTunnelMesh.chart != W.chart.id) {
+    const uint64_t oldSig = sandboxTunnelMesh.signature;
+    const bool chartChanged = sandboxTunnelMesh.chart != W.chart.id;
     sandboxTunnelSig = sig;
-    sandbox::buildTunnelMesh(world, sandboxStore, W.chart.id, sandboxTunnelMesh);
+    sandbox::updateTunnelMesh(world, sandboxStore, W.chart.id, sandboxTunnelMesh);
     sandbox::buildPortalMask(world, sandboxStore, sandboxPortals);
     sandboxTunnelDirty = false;
     sandboxHasTunnels = sandboxTunnelMesh.nodes > 0;
-    sandboxTunnelUploadMesh();
+    // Only changed groups are rebuilt above; upload the combined list only when it changed.
+    if (chartChanged || sandboxTunnelMesh.signature != oldSig || sandboxTunnelMesh.rebuiltGroups > 0) sandboxTunnelUploadMesh();
     sandboxTunnelUploadPortal();
     sandboxPortalWin[0] = winKey;
     sandboxPortalWin[1] = W.chart.id;

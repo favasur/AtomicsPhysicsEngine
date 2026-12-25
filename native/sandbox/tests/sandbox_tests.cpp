@@ -2028,6 +2028,8 @@ void testTunnelMesh() {
   buildTunnelMesh(world, store, chart, mesh);
   check(mesh.signature == sig0 && mesh.nodes == 2 && mesh.segments == 1 && !mesh.truncated,
         "two connected drift nodes build one ring segment");
+  check(mesh.groups.size() == 1 && mesh.rebuiltGroups == 1 && mesh.keptGroups == 0,
+        "the first build creates the one tunnel group");
   check(mesh.vertices.size() == TunnelMeshVerticesPerSegment && mesh.vertices.size() <= MaxTunnelMeshVertices,
         "the tunnel mesh stays inside its vertex budget");
   check(mesh.vertices[0].y > surface - 12.0 && mesh.vertices[0].y < surface - 8.0,
@@ -2061,18 +2063,35 @@ void testTunnelMesh() {
   colourOk = near(v0.r, rgb[0], 1e-5) && near(v0.g, rgb[1], 1e-5) && near(v0.b, rgb[2], 1e-5);
   check(colourOk, "tunnel mesh vertex colours come from sampleAt strata and ore");
 
+  // A normal that points away from the centreline is flipped; one that already points inward is kept.
+  TunnelMeshVertex flipTest;
+  flipTest.x = 2.0;
+  flipTest.nx = 1.0f;
+  flipTest.ny = flipTest.nz = 0.0f;
+  const bool flipped = flipNormalTowardCenterline(flipTest, 0.0, 0.0, 0.0);
+  check(flipped && flipTest.nx == -1.0f, "a normal that points away from the centreline is flipped towards it");
+  check(!flipNormalTowardCenterline(flipTest, 0.0, 0.0, 0.0) && flipTest.nx == -1.0f,
+        "a normal that already points to the centreline is kept");
+
+  // An unchanged group keeps its cached geometry: no rebuild.
+  updateTunnelMesh(world, store, chart, mesh);
+  check(mesh.rebuiltGroups == 0 && mesh.keptGroups == 1 && mesh.groups.size() == 1,
+        "an unchanged tunnel group keeps its cached mesh and is not rebuilt");
+
   // Signature is stable without a change and moves when the node changes; a widening rebuilds with the wider ring.
   check(tunnelMeshSignature(world, store, chart) == sig0, "the tunnel mesh signature is stable without a node change");
   const TunnelDigResult wide = widenTunnelNode(world, store, d0.nodeId);
   check(wide.ok, "a drift node widens for the mesh check");
-  TunnelMesh wideMesh;
-  buildTunnelMesh(world, store, chart, wideMesh);
-  check(wideMesh.signature != sig0 && wideMesh.nodes == 2, "widening a node changes the mesh signature");
+  const uint64_t groupSigBefore = mesh.groups.empty() ? 0 : mesh.groups[0].signature;
+  updateTunnelMesh(world, store, chart, mesh);
+  check(mesh.signature != sig0 && mesh.nodes == 2 && mesh.rebuiltGroups == 1 && mesh.keptGroups == 0 && !mesh.groups.empty() &&
+            mesh.groups[0].signature != groupSigBefore,
+        "widening a node rebuilds just its tunnel group");
   const ExcavationRecord* aw = store.findTunnelNodeById(d0.nodeId);
   const ExcavationRecord* bw = store.findTunnelNodeById(d1.nodeId);
   bool wideRadius = aw != nullptr && bw != nullptr;
   if (aw != nullptr && bw != nullptr) {
-    for (const TunnelMeshVertex& v : wideMesh.vertices) {
+    for (const TunnelMeshVertex& v : mesh.vertices) {
       const double dA = std::sqrt((v.x - la.x) * (v.x - la.x) + (v.y - aw->height) * (v.y - aw->height) +
                                   (v.z - la.z) * (v.z - la.z));
       const double dB = std::sqrt((v.x - lb.x) * (v.x - lb.x) + (v.y - bw->height) * (v.y - bw->height) +
@@ -2082,6 +2101,62 @@ void testTunnelMesh() {
     }
   }
   check(wideRadius, "the rebuilt mesh uses each node's own new radius");
+  // Two drifts far apart in the same chart form two groups; changing one rebuilds only that group.
+  EditStore twoStore;
+  const TunnelDigResult a0 = mineTunnel(world, twoStore, face, cx);
+  const TunnelDigResult a1 = a0.ok ? mineTunnel(world, twoStore, a0.face, cx) : TunnelDigResult{};
+  double bx = la.x + 1.5;
+  PlanetAnchor faceB = world.anchorAt(cf, bx, la.z, surface - 10.0);
+  if (world.chartOf(faceB).id != chart) {
+    bx = la.x - 1.5;
+    faceB = world.anchorAt(cf, bx, la.z, surface - 10.0);
+  }
+  const TunnelDigResult b0 = mineTunnel(world, twoStore, faceB, cx);
+  const TunnelDigResult b1 = b0.ok ? mineTunnel(world, twoStore, b0.face, cx) : TunnelDigResult{};
+  check(world.chartOf(faceB).id == chart && a0.ok && a1.ok && b0.ok && b1.ok,
+        "two separate drifts are dug in one chart for the dirty-group check");
+  if (world.chartOf(faceB).id == chart && a0.ok && a1.ok && b0.ok && b1.ok) {
+    TunnelMesh two;
+    updateTunnelMesh(world, twoStore, chart, two);
+    check(two.groups.size() == 2 && two.rebuiltGroups == 2 && two.keptGroups == 0 && two.segments == 2 &&
+              two.vertices.size() == 2 * TunnelMeshVerticesPerSegment,
+          "two separate drifts form two tunnel groups");
+    const uint64_t keyA = a0.nodeId < a1.nodeId ? a0.nodeId : a1.nodeId;
+    const uint64_t keyB = b0.nodeId < b1.nodeId ? b0.nodeId : b1.nodeId;
+    uint64_t sigA = 0, sigB = 0;
+    std::vector<TunnelMeshVertex> beforeB;
+    for (const TunnelMeshGroup& g : two.groups) {
+      if (g.key == keyA) sigA = g.signature;
+      if (g.key == keyB) {
+        sigB = g.signature;
+        beforeB = g.vertices;
+      }
+    }
+    check(keyA != keyB && sigA != 0 && sigB != 0 && beforeB.size() == TunnelMeshVerticesPerSegment,
+          "each tunnel group has its own key and cached geometry");
+    const TunnelDigResult growA = widenTunnelNode(world, twoStore, a0.nodeId);
+    updateTunnelMesh(world, twoStore, chart, two);
+    uint64_t sigAAfter = 0, sigBAfter = 0;
+    bool sameB = false, sameVertsB = false;
+    for (const TunnelMeshGroup& g : two.groups) {
+      if (g.key == keyA) sigAAfter = g.signature;
+      if (g.key == keyB) {
+        sigBAfter = g.signature;
+        sameB = g.vertices.size() == beforeB.size();
+        sameVertsB = sameB && std::equal(g.vertices.begin(), g.vertices.end(), beforeB.begin(),
+                                         [](const TunnelMeshVertex& x, const TunnelMeshVertex& y) {
+                                           return x.x == y.x && x.y == y.y && x.z == y.z && x.nx == y.nx && x.ny == y.ny &&
+                                                  x.nz == y.nz && x.r == y.r && x.g == y.g && x.b == y.b;
+                                         });
+      }
+    }
+    check(growA.ok && two.groups.size() == 2 && two.rebuiltGroups == 1 && two.keptGroups == 1,
+          "changing one drift rebuilds only its own tunnel group");
+    check(sigAAfter != sigA && sigBAfter == sigB && sameVertsB,
+          "the unchanged tunnel group keeps its signature and cached vertices");
+    updateTunnelMesh(world, twoStore, chart, two);
+    check(two.rebuiltGroups == 0 && two.keptGroups == 2, "a second update with no change rebuilds no tunnel group");
+  }
   TunnelMesh none;
   buildTunnelMesh(world, store, chart + 12345, none);
   check(none.vertices.empty() && none.nodes == 0, "another chart has no tunnel mesh");
