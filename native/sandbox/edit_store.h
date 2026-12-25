@@ -119,6 +119,8 @@ class EditStore {
   // surface. Only Removed bulk records of the same body count. Returns 0 when there are none.
   double removedDepthNear(const WorldAdapter& world, const PlanetAnchor& anchor, double radius) const;
   bool removeBulk(uint64_t id);
+  // All bulk records of the world's body, sorted by id (for saving).
+  std::vector<BulkEdit> bulkRecords(const WorldAdapter& world) const;
   std::size_t bulkCount() const { return bulkCount_; }
   // Revision of the whole store: increases on every add, change or remove of any record. The tunnel bridge uses it
   // to skip per-frame scans, and a tunnel group is rebuilt only when a node revision in that group changed.
@@ -132,6 +134,8 @@ class EditStore {
   const LogRecord* findLogNear(const WorldAdapter& world, const PlanetAnchor& anchor,
                                double tolerance = DuplicateTolerance) const;
   bool removeLog(uint64_t id);
+  // All log records of the world's body, sorted by id (for saving).
+  std::vector<LogRecord> logRecords(const WorldAdapter& world) const;
   std::size_t logCount() const { return logCount_; }
 
   // Adds an excavation node. Returns false (and changes nothing) if the direction is zero, depth or radius is not
@@ -141,6 +145,8 @@ class EditStore {
   const ExcavationRecord* findExcavationNear(const WorldAdapter& world, const ExcavationRecord& probe,
                                              double tolerance = DuplicateTolerance) const;
   bool removeExcavation(uint64_t id);
+  // All excavation records (shafts and tunnel nodes) of the world's body, sorted by id (for saving).
+  std::vector<ExcavationRecord> excavationRecords(const WorldAdapter& world) const;
   std::size_t excavationCount() const { return excavationCount_; }
 
   // Tunnel nodes: ExcavationRecords with kind == Tunnel. height is metres over sea (double) and depth is derived below

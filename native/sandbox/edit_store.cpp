@@ -250,6 +250,19 @@ bool EditStore::removeBulk(uint64_t id) {
   return true;
 }
 
+std::vector<BulkEdit> EditStore::bulkRecords(const WorldAdapter& world) const {
+  std::vector<BulkEdit> out;
+  const uint8_t body = static_cast<uint8_t>(world.body());
+  for (const auto& [key, bucket] : bulk_) {
+    (void)key;
+    for (const BulkEdit& r : bucket) {
+      if (r.body == body) out.push_back(r);
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const BulkEdit& a, const BulkEdit& b) { return a.id < b.id; });
+  return out;
+}
+
 bool EditStore::addLog(const WorldAdapter& world, LogRecord& log) {
   if (!finiteAnchor(log.a) || !finiteAnchor(log.b)) return false;
   if (!std::isfinite(log.length) || log.length <= 0 || !std::isfinite(log.radius) || log.radius <= 0) return false;
@@ -264,6 +277,19 @@ bool EditStore::addLog(const WorldAdapter& world, LogRecord& log) {
   logKeyOf_[log.id] = k;
   logCount_++;
   return true;
+}
+
+std::vector<LogRecord> EditStore::logRecords(const WorldAdapter& world) const {
+  std::vector<LogRecord> out;
+  const uint8_t body = static_cast<uint8_t>(world.body());
+  for (const auto& [key, bucket] : logs_) {
+    (void)key;
+    for (const LogRecord& r : bucket) {
+      if (r.body == body) out.push_back(r);
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const LogRecord& a, const LogRecord& b) { return a.id < b.id; });
+  return out;
 }
 
 double EditStore::distanceToLog(const WorldAdapter& world, const LogRecord& log, const PlanetAnchor& anchor) const {
@@ -368,6 +394,20 @@ bool EditStore::removeExcavation(uint64_t id) {
   excavationCount_--;
   ++revision_;
   return true;
+}
+
+std::vector<ExcavationRecord> EditStore::excavationRecords(const WorldAdapter& world) const {
+  std::vector<ExcavationRecord> out;
+  const uint8_t body = static_cast<uint8_t>(world.body());
+  for (const auto& [key, bucket] : excavations_) {
+    (void)key;
+    for (const ExcavationRecord& r : bucket) {
+      if (r.body == body) out.push_back(r);
+    }
+  }
+  std::sort(out.begin(), out.end(),
+            [](const ExcavationRecord& a, const ExcavationRecord& b) { return a.id < b.id; });
+  return out;
 }
 
 bool EditStore::addTunnelNode(const WorldAdapter& world, ExcavationRecord& node) {

@@ -1,7 +1,8 @@
 // The live engine bridge for sandbox tunnels (native/sandbox/tunnel.h, tunnel_mesh.h, sandbox_file.h). Part of struct
-// Game (game.h). It keeps the tunnel store loaded next to the planet save, rebuilds the chart mesh and portal mask
-// only when a tunnel node changes (never per frame), uploads them to the GPU through staging buffers, drives the local
-// player light, routes level-aim digs to mineTunnel, and hands the player over to tunnel collision inside moving.inc.
+// Game (game.h). It keeps the sandbox store and inventory loaded from saves/sandbox_1.bin at startup and saved on exit,
+// rebuilds the chart mesh and portal mask only when a tunnel node changes (never per frame), uploads them to the GPU
+// through staging buffers, drives the local player light, routes level-aim digs to mineTunnel, and hands the player
+// over to tunnel collision inside moving.inc.
 
 namespace {
 
@@ -44,7 +45,7 @@ std::string Game::sandboxTunnelPath() const {
   return narrowUtf8(docs + L"\\..\\saves\\sandbox_1.bin");
 }
 
-void Game::sandboxTunnelInit() {
+void Game::sandboxLoad() {
   if (sandboxTunnelLoaded) return;
   sandboxTunnelLoaded = true;
   sandboxTunnelDirty = true;
@@ -52,23 +53,25 @@ void Game::sandboxTunnelInit() {
   const std::string path = sandboxTunnelPath();
   if (path.empty()) return;
   FILE* f = fopen(path.c_str(), "rb");
-  if (f == nullptr) return;
+  if (f == nullptr) return;  // no sandbox save yet: start with an empty inventory and store
   fclose(f);
   sandbox::AnalyticAdapter world(planet::body);
-  sandbox::loadSandboxFile(path, world, sandboxStore, nullptr, nullptr);
+  // Load all sandbox records (inventory, bulk and shard piles, static logs, shafts, tunnels, beams). A missing,
+  // truncated, corrupt or newer-version file is ignored safely and leaves the empty state in place.
+  sandbox::loadSandboxFile(path, world, sandboxStore, sandboxInv, nullptr, nullptr);
 }
 
-void Game::sandboxTunnelSave() const {
+void Game::sandboxSave() const {
   const std::string path = sandboxTunnelPath();
   if (path.empty()) return;
   sandbox::AnalyticAdapter world(planet::body);
-  sandbox::saveSandboxFile(path, world, sandboxStore, nullptr);
+  sandbox::saveSandboxFile(path, world, sandboxStore, sandboxInv, nullptr);
 }
 
 void Game::sandboxTunnelChanged() {
   sandboxTunnelDirty = true;
   sandboxPortalTouchValid = false;
-  sandboxTunnelSave();
+  sandboxSave();
 }
 
 void Game::sandboxTunnelUploadMesh() {

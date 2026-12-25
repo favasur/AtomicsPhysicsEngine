@@ -401,7 +401,7 @@ void leave() {
   game->beach.flush();
   game->W.save();
   game->saveSurvival();
-  game->sandboxTunnelSave();
+  game->sandboxSave();
   game->sound.stop();
   vkDeviceWaitIdle(ctx.dev);
   ShowWindow(hwnd, SW_HIDE);

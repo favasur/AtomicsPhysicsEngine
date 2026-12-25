@@ -27,6 +27,11 @@ class Inventory {
   // Returns an empty stack for an index outside 0..InventorySlots-1.
   const ItemStack& stack(int slot) const;
   uint32_t count(Material material) const;
+  // Raw slot array for saving. Use restore() to load a saved layout.
+  const std::array<ItemStack, InventorySlots>& slots() const { return slots_; }
+  // Replaces all slots and the selected hotbar slot. Returns false and changes nothing if selected is outside the
+  // hotbar, a count is above MaxStack, or a non-empty stack has Material::None. Empty stacks become None with 0.
+  bool restore(const std::array<ItemStack, InventorySlots>& slots, int selected);
 
   // Adds up to count items. Merges into existing stacks first, then fills empty slots, up to MaxStack per slot.
   // Returns the number of items that did not fit (0 means all were added). None adds nothing and returns count.

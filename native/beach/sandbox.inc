@@ -7,7 +7,7 @@
 void Game::sandboxInit() {
   sandboxReady = true;
   sandboxChart = W.chart.id;
-  sandboxTunnelInit();
+  sandboxLoad();
   static const char* paths[] = { "native/sandbox/recipes.txt", "sandbox/recipes.txt", "../sandbox/recipes.txt",
                                  "../../sandbox/recipes.txt" };
   std::string err;

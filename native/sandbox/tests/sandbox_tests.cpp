@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "adapter.h"
 #include "edit_store.h"
@@ -2037,7 +2040,7 @@ void testTunnelSaveFile() {
   bool wrote = false;
   if (std::FILE* f = std::fopen(oldPath.c_str(), "wb")) {
     const uint8_t head[12] = { 'A', 'S', 'B', 'X', 1, 0, 0, 0, 1, 0, 0, 0 };
-    const uint8_t sec[12] = { 'I', 'N', 'V', 'T', 4, 0, 0, 0, 0, 0, 0, 0 };
+    const uint8_t sec[12] = { 'O', 'L', 'D', 'X', 4, 0, 0, 0, 0, 0, 0, 0 };
     wrote = std::fwrite(head, 1, 12, f) == 12 && std::fwrite(sec, 1, 12, f) == 12;
     std::fclose(f);
   }
@@ -2045,13 +2048,340 @@ void testTunnelSaveFile() {
   EditStore oldLoaded;
   SandboxSaveStats oldStats;
   check(loadSandboxFile(oldPath, world, oldLoaded, &oldStats, &err), "a file without TUNN or SUPP loads cleanly");
-  check(oldStats.tunnels == 0 && oldStats.supports == 0 && oldLoaded.tunnelNodes(world).empty() &&
+  check(oldStats.tunnels == 0 && oldStats.supports == 0 && oldStats.bulk == 0 && oldStats.logs == 0 &&
+            oldStats.shafts == 0 && !oldStats.inventoryLoaded && oldLoaded.tunnelNodes(world).empty() &&
             oldLoaded.supportBeamCount() == 0,
         "a file without tunnel sections has no tunnels or beams");
   check(!loadSandboxFile("sandbox_tunnels_missing.bin", world, oldLoaded, &oldStats, &err),
         "a missing sandbox file fails to load");
   std::remove(path.c_str());
   std::remove(oldPath.c_str());
+}
+
+void testSandboxSaveFile() {
+  using namespace sandbox;
+  AnalyticAdapter world(0);
+  const Probe p = findGoodHit(world);
+  check(p.hit.hit, "ray hit for the full sandbox save check");
+  if (!p.hit.hit) return;
+  const D3 n = normalized(d3FromAnchor(p.hit.anchor));
+  PlanetAnchor flat = p.hit.anchor;
+  flat.height = 0;
+  const double surface = world.groundHeight(flat);
+
+  EditStore store;
+  const PlanetAnchor removedBase = offsetGround(world, p.hit.anchor, 0.0, 0.0);
+  BulkEdit removed;
+  removed.anchor = removedBase;
+  removed.anchor.height = surface - 0.5;
+  removed.material = Material::Dirt;
+  removed.amount = 0.25;
+  removed.kind = EditKind::Removed;
+  check(store.addBulk(world, removed), "the removed-ground record is stored for the save check");
+  const PlanetAnchor shardBase = offsetGround(world, p.hit.anchor, 2.0, 0.0);
+  BulkEdit shards;
+  shards.anchor = shardBase;
+  shards.anchor.height = shardBase.height + 0.05;
+  shards.material = Material::StoneShard;
+  shards.amount = 0.0625;
+  shards.kind = EditKind::Deposited;
+  shards.loose = true;
+  check(store.addBulk(world, shards), "the loose shard pile is stored for the save check");
+  const PlanetAnchor depositBase = offsetGround(world, p.hit.anchor, 4.0, 1.0);
+  BulkEdit deposit;
+  deposit.anchor = depositBase;
+  deposit.anchor.height = depositBase.height + 0.1;
+  deposit.material = Material::Sand;
+  deposit.amount = 0.5;
+  deposit.kind = EditKind::Deposited;
+  check(store.addBulk(world, deposit), "the deposited bulk record is stored for the save check");
+
+  LogRecord log;
+  log.a = offsetGround(world, p.hit.anchor, -2.0, 2.0);
+  log.a.height += 0.3;
+  log.b = offsetGround(world, p.hit.anchor, -1.0, 2.0);
+  log.b.height += 0.3;
+  log.length = world.distanceMeters(log.a, log.b);
+  log.radius = 0.12;
+  log.state = LogState::Static;
+  check(store.addLog(world, log), "the static log is stored for the save check");
+
+  const PlanetAnchor shaftBase = offsetGround(world, p.hit.anchor, 6.0, 0.0);
+  ExcavationRecord shaft;
+  shaft.nx = shaftBase.nx;
+  shaft.ny = shaftBase.ny;
+  shaft.nz = shaftBase.nz;
+  shaft.depth = 4.0;
+  shaft.radius = 0.8;
+  shaft.kind = static_cast<uint8_t>(ExcavationKind::Shaft);
+  check(store.addExcavation(world, shaft), "the shaft node is stored for the save check");
+
+  ExcavationRecord tunnel;
+  tunnel.nx = n.x;
+  tunnel.ny = n.y;
+  tunnel.nz = n.z;
+  tunnel.height = surface - 6.0;
+  tunnel.radius = 1.25;
+  tunnel.kind = static_cast<uint8_t>(ExcavationKind::Tunnel);
+  check(store.addTunnelNode(world, tunnel), "the tunnel node is stored for the save check");
+  SupportBeam beam;
+  beam.a = PlanetAnchor{ n.x, n.y, n.z, tunnel.height - 1.25 };
+  beam.b = PlanetAnchor{ n.x, n.y, n.z, tunnel.height + 1.25 };
+  beam.radius = 0.08;
+  check(store.addSupportBeam(world, beam), "the support beam is stored for the save check");
+
+  Inventory inv;
+  check(inv.add(Material::Sand, 5) == 0, "the sand stack fits in the save inventory");
+  check(inv.add(Material::Wood, 2) == 0, "the wood stack fits in the save inventory");
+  check(inv.add(Material::CopperOre, 3) == 0, "the copper ore stack fits in the save inventory");
+  check(inv.add(Material::Water, MaxStack + 12) == 0, "the water stacks fit in the save inventory");
+  check(inv.select(2), "the save inventory selects hotbar slot 3");
+
+  const std::string path = "sandbox_all_test.bin";
+  std::string err;
+  check(saveSandboxFile(path, world, store, inv, &err),
+        "the full sandbox file saves inventory, bulk, logs and excavations");
+  EditStore loaded;
+  Inventory loadedInv;
+  loadedInv.add(Material::Gravel, 1);
+  SandboxSaveStats stats;
+  check(loadSandboxFile(path, world, loaded, loadedInv, &stats, &err), "the full sandbox file loads");
+  check(stats.inventoryLoaded && stats.inventoryStacks == 5, "the INVT section keeps all five inventory stacks");
+  bool sameInv = loadedInv.selected() == inv.selected();
+  for (int i = 0; i < InventorySlots; i++) {
+    const ItemStack& a = inv.stack(i);
+    const ItemStack& b = loadedInv.stack(i);
+    if (a.material != b.material || a.count != b.count) sameInv = false;
+  }
+  check(sameInv && loadedInv.count(Material::Sand) == 5 && loadedInv.count(Material::Wood) == 2 &&
+            loadedInv.count(Material::CopperOre) == 3 && loadedInv.count(Material::Water) == MaxStack + 12,
+        "the loaded inventory keeps slot layout, counts, materials and hotbar slot");
+  check(stats.bulk == 3 && stats.loose == 1 && stats.logs == 1 && stats.shafts == 1 && stats.tunnels == 1 &&
+            stats.supports == 1,
+        "the loaded file reports every saved record");
+  const BulkEdit* lr = loaded.findBulkNear(world, removed.anchor, 0.01);
+  check(lr != nullptr && lr->kind == EditKind::Removed && lr->material == Material::Dirt && lr->amount == 0.25 &&
+            !lr->loose && lr->anchor.height == removed.anchor.height,
+        "the removed-ground record keeps its double anchor, material and kind");
+  const BulkEdit* ls = loaded.findBulkNear(world, shards.anchor, 0.01);
+  check(ls != nullptr && ls->loose && ls->material == Material::StoneShard && ls->amount == 0.0625,
+        "the loose shard pile keeps its loose flag and shard volume");
+  const BulkEdit* ld = loaded.findBulkNear(world, deposit.anchor, 0.01);
+  check(ld != nullptr && ld->kind == EditKind::Deposited && !ld->loose && ld->amount == 0.5 &&
+            ld->material == Material::Sand,
+        "the placed bulk record keeps its deposit kind and amount");
+  const std::vector<LogRecord> llogs = loaded.logRecords(world);
+  check(llogs.size() == 1 && llogs[0].state == LogState::Static && llogs[0].radius == 0.12 &&
+            llogs[0].length == log.length && llogs[0].a.nx == log.a.nx && llogs[0].a.ny == log.a.ny &&
+            llogs[0].a.nz == log.a.nz && llogs[0].a.height == log.a.height && llogs[0].b.height == log.b.height,
+        "the static log keeps its double endpoints, length, radius and state");
+  const ExcavationRecord probeShaft = shaft;
+  const ExcavationRecord* lsh = loaded.findExcavationNear(world, probeShaft, 1e-6);
+  check(lsh != nullptr && lsh->depth == 4.0 && lsh->radius == 0.8 &&
+            lsh->kind == static_cast<uint8_t>(ExcavationKind::Shaft),
+        "the shaft keeps its depth, radius and kind");
+  const ExcavationRecord* lt =
+      loaded.findTunnelNodeNear(world, PlanetAnchor{ tunnel.nx, tunnel.ny, tunnel.nz, tunnel.height }, 0.001);
+  check(lt != nullptr && lt->radius == 1.25 && lt->height == tunnel.height &&
+            lt->kind == static_cast<uint8_t>(ExcavationKind::Tunnel),
+        "the tunnel node keeps its height over sea and radius");
+  check(loaded.supportBeamCount() == 1, "the support beam is loaded with the other records");
+
+  // A file saved without inventory has no INVT section and leaves an existing inventory unchanged.
+  const std::string storeOnlyPath = "sandbox_store_only_test.bin";
+  check(saveSandboxFile(storeOnlyPath, world, store, &err), "the store-only overload saves without an inventory");
+  EditStore storeOnlyLoaded;
+  Inventory untouched;
+  untouched.add(Material::Sand, 7);
+  SandboxSaveStats storeOnlyStats;
+  check(loadSandboxFile(storeOnlyPath, world, storeOnlyLoaded, untouched, &storeOnlyStats, &err),
+        "a file without INVT loads into an existing inventory");
+  check(!storeOnlyStats.inventoryLoaded && untouched.count(Material::Sand) == 7 &&
+            storeOnlyLoaded.bulkCount() == 3 && storeOnlyLoaded.logCount() == 1,
+        "a file without INVT leaves the inventory unchanged and still loads other records");
+
+  std::array<ItemStack, InventorySlots> bad{};
+  bad[0] = ItemStack{ Material::Sand, MaxStack + 1 };
+  check(!untouched.restore(bad, 0) && untouched.count(Material::Sand) == 7, "restore rejects a stack above MaxStack");
+  bad[0] = ItemStack{ Material::None, 1 };
+  check(!untouched.restore(bad, 0), "restore rejects Material::None with a count");
+  bad = {};
+  check(!untouched.restore(bad, HotbarSlots), "restore rejects a selected slot outside the hotbar");
+
+  auto readFile = [](const std::string& file, std::vector<uint8_t>& out) {
+    out.clear();
+    FILE* f = std::fopen(file.c_str(), "rb");
+    if (f == nullptr) return false;
+    uint8_t buf[4096];
+    std::size_t got = 0;
+    while ((got = std::fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + got);
+    std::fclose(f);
+    return true;
+  };
+  auto writeFile = [](const std::string& file, const std::vector<uint8_t>& bytes) {
+    FILE* f = std::fopen(file.c_str(), "wb");
+    if (f == nullptr) return false;
+    const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    std::fclose(f);
+    return ok;
+  };
+  auto put32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    for (int i = 0; i < 4; i++) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
+  };
+  auto put64 = [](std::vector<uint8_t>& b, double v) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &v, 8);
+    for (int i = 0; i < 8; i++) b.push_back(static_cast<uint8_t>((bits >> (8 * i)) & 0xff));
+  };
+  using SectionList = std::vector<std::pair<std::string, std::vector<uint8_t>>>;
+  auto makeFile = [&](uint32_t version, const SectionList& secs) {
+    std::vector<uint8_t> b;
+    put32(b, 0x58425341u);
+    put32(b, version);
+    put32(b, static_cast<uint32_t>(secs.size()));
+    for (const auto& s : secs) {
+      for (char ch : s.first) b.push_back(static_cast<uint8_t>(ch));
+      put32(b, static_cast<uint32_t>(s.second.size()));
+      b.insert(b.end(), s.second.begin(), s.second.end());
+    }
+    return b;
+  };
+  auto loadFails = [&](const std::vector<uint8_t>& bytes, const std::string& file, const char* what) {
+    check(writeFile(file, bytes), "a corrupt sandbox file is written for the test");
+    EditStore cs;
+    Inventory ci;
+    ci.add(Material::Sand, 2);
+    SandboxSaveStats st;
+    std::string e;
+    const bool ok = loadSandboxFile(file, world, cs, ci, &st, &e);
+    check(!ok && !e.empty() && cs.bulkCount() == 0 && cs.logCount() == 0 && cs.excavationCount() == 0 &&
+              cs.supportBeamCount() == 0 && ci.count(Material::Sand) == 2,
+          what);
+    std::remove(file.c_str());
+  };
+
+  std::vector<uint8_t> saved;
+  check(readFile(path, saved) && saved.size() > 24, "the saved sandbox file can be read for version tests");
+  std::vector<uint8_t> badVersion = saved;
+  badVersion[4] = static_cast<uint8_t>(SandboxFileVersion + 1);
+  badVersion[5] = badVersion[6] = badVersion[7] = 0;
+  writeFile("sandbox_bad_version.bin", badVersion);
+  EditStore vStore;
+  Inventory vInv;
+  SandboxSaveStats vStats;
+  std::string vErr;
+  check(!loadSandboxFile("sandbox_bad_version.bin", world, vStore, vInv, &vStats, &vErr) &&
+            vErr.find("version") != std::string::npos && vStore.bulkCount() == 0,
+        "a newer sandbox file version is rejected safely");
+  std::remove("sandbox_bad_version.bin");
+  std::vector<uint8_t> zeroVersion = saved;
+  zeroVersion[4] = zeroVersion[5] = zeroVersion[6] = zeroVersion[7] = 0;
+  writeFile("sandbox_zero_version.bin", zeroVersion);
+  check(!loadSandboxFile("sandbox_zero_version.bin", world, vStore, vInv, &vStats, &vErr),
+        "version 0 of the sandbox file is rejected");
+  std::remove("sandbox_zero_version.bin");
+  const SectionList noSections;
+  const std::vector<uint8_t> oldEmpty = makeFile(1, noSections);
+  writeFile("sandbox_v1_empty.bin", oldEmpty);
+  EditStore v1Store;
+  Inventory v1Inv;
+  v1Inv.add(Material::Dirt, 3);
+  SandboxSaveStats v1Stats;
+  check(loadSandboxFile("sandbox_v1_empty.bin", world, v1Store, v1Inv, &v1Stats, &vErr) && !v1Stats.inventoryLoaded &&
+            v1Stats.bulk == 0 && v1Inv.count(Material::Dirt) == 3,
+        "a version 1 file without new sections loads cleanly and keeps the inventory");
+  std::remove("sandbox_v1_empty.bin");
+
+  std::vector<uint8_t> truncated = saved;
+  truncated.resize(truncated.size() - 8);
+  loadFails(truncated, "sandbox_truncated.bin", "a truncated sandbox file fails without changing records or inventory");
+  std::vector<uint8_t> badMagic = saved;
+  badMagic[0] = 'X';
+  loadFails(badMagic, "sandbox_bad_magic.bin", "a wrong magic in the sandbox file fails safely");
+  loadFails(std::vector<uint8_t>(8, 0), "sandbox_short_header.bin", "a short sandbox header fails safely");
+  std::vector<uint8_t> overrun;
+  put32(overrun, 0x58425341u);
+  put32(overrun, SandboxFileVersion);
+  put32(overrun, 1);
+  for (char ch : std::string("BULK")) overrun.push_back(static_cast<uint8_t>(ch));
+  put32(overrun, 100);
+  loadFails(overrun, "sandbox_overrun.bin", "a section longer than the file fails safely");
+
+  std::vector<uint8_t> badInv;
+  put32(badInv, static_cast<uint32_t>(InventorySlots));
+  put32(badInv, 0);
+  for (int i = 0; i < InventorySlots; i++) {
+    put32(badInv, static_cast<uint32_t>(Material::Sand));
+    put32(badInv, i == 0 ? MaxStack + 1 : 0);
+  }
+  loadFails(makeFile(SandboxFileVersion, { { "INVT", badInv } }), "sandbox_bad_inv.bin",
+            "a bad inventory record fails without changing records or inventory");
+
+  std::vector<uint8_t> badBulk;
+  put32(badBulk, 1);
+  badBulk.push_back(0);
+  badBulk.push_back(0);
+  badBulk.push_back(0);
+  badBulk.push_back(0);
+  put32(badBulk, static_cast<uint32_t>(Material::Sand));
+  put64(badBulk, 0.25);
+  put64(badBulk, std::nan(""));
+  put64(badBulk, 1.0);
+  put64(badBulk, 0.0);
+  put64(badBulk, 0.0);
+  loadFails(makeFile(SandboxFileVersion, { { "BULK", badBulk } }), "sandbox_bad_bulk.bin",
+            "a bad bulk record fails safely");
+
+  std::vector<uint8_t> badLogs;
+  put32(badLogs, 1);
+  badLogs.push_back(0);
+  badLogs.push_back(static_cast<uint8_t>(LogState::Loose));
+  badLogs.push_back(0);
+  badLogs.push_back(0);
+  put64(badLogs, 0.1);
+  put64(badLogs, 1.0);
+  put64(badLogs, 1.0);
+  put64(badLogs, 0.0);
+  put64(badLogs, 0.0);
+  put64(badLogs, 0.0);
+  put64(badLogs, 0.0);
+  put64(badLogs, 1.0);
+  put64(badLogs, 0.0);
+  put64(badLogs, 0.0);
+  loadFails(makeFile(SandboxFileVersion, { { "LOGS", badLogs } }), "sandbox_bad_logs.bin",
+            "a non-static log record fails safely");
+
+  std::vector<uint8_t> badExcv;
+  put32(badExcv, 1);
+  badExcv.push_back(0);
+  badExcv.push_back(0);
+  badExcv.push_back(0);
+  badExcv.push_back(0);
+  put64(badExcv, 1.0);
+  put64(badExcv, 0.0);
+  put64(badExcv, 0.0);
+  put64(badExcv, -1.0);
+  put64(badExcv, 0.8);
+  loadFails(makeFile(SandboxFileVersion, { { "EXCV", badExcv } }), "sandbox_bad_excv.bin",
+            "a bad shaft record fails safely");
+
+  std::vector<uint8_t> badTunn;
+  put32(badTunn, 1);
+  badTunn.push_back(0);
+  badTunn.push_back(0);
+  badTunn.push_back(0);
+  badTunn.push_back(0);
+  put64(badTunn, 1.0);
+  put64(badTunn, 0.0);
+  put64(badTunn, 0.0);
+  put64(badTunn, 0.0);
+  put64(badTunn, std::nan(""));
+  put64(badTunn, 0.0);
+  loadFails(makeFile(SandboxFileVersion, { { "TUNN", badTunn } }), "sandbox_bad_tunn.bin",
+            "a bad tunnel record fails safely");
+
+  std::remove(path.c_str());
+  std::remove(storeOnlyPath.c_str());
 }
 
 void testTunnelMesh() {
@@ -2269,6 +2599,7 @@ int main() {
   testTunnelPortalMask();
   testTunnelCollision();
   testTunnelSaveFile();
+  testSandboxSaveFile();
   testTunnelMesh();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

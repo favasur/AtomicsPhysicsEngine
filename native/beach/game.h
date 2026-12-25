@@ -931,8 +931,8 @@ struct Game {
 
   // tunnel.inc
   std::string sandboxTunnelPath() const;
-  void sandboxTunnelInit();
-  void sandboxTunnelSave() const;
+  void sandboxLoad();
+  void sandboxSave() const;
   void sandboxTunnelChanged();
   void sandboxTunnelUploadMesh();
   void sandboxTunnelUploadPortal();
