@@ -12,6 +12,7 @@
 
 #include "adapter.h"
 #include "cave_gen.h"
+#include "crafting.h"
 #include "edit_store.h"
 #include "geology.h"
 #include "interaction.h"
@@ -21,6 +22,7 @@
 #include "raycast.h"
 #include "recipes.h"
 #include "sandbox_file.h"
+#include "trees.h"
 #include "tunnel.h"
 #include "tunnel_mesh.h"
 #include "../../beach/sandbox_sink.h"
@@ -77,6 +79,20 @@ sandbox::PlanetAnchor offsetGround(const sandbox::WorldAdapter& world, const san
   sandbox::PlanetAnchor a = world.anchorAt(chart, local.x + dx, local.z + dz, 0);
   a.height = world.groundHeight(a);
   return a;
+}
+
+// Middle anchor of a log segment (same rule as EditStore duplicate lookup).
+sandbox::PlanetAnchor midAnchorOf(const sandbox::PlanetAnchor& a, const sandbox::PlanetAnchor& b) {
+  sandbox::PlanetAnchor m;
+  const double x = a.nx + b.nx, y = a.ny + b.ny, z = a.nz + b.nz;
+  const double l = std::sqrt(x * x + y * y + z * z);
+  if (l > 1e-12) {
+    m.nx = x / l;
+    m.ny = y / l;
+    m.nz = z / l;
+  }
+  m.height = (a.height + b.height) * 0.5;
+  return m;
 }
 
 uint32_t itemCount(const std::vector<sandbox::RecipeItem>& items, sandbox::Material material) {
@@ -724,6 +740,350 @@ void testRecipes() {
   }
 }
 
+void testCraftingKnappingAndClay() {
+  using namespace sandbox;
+  ItemLedger ledger;
+  check(ledger.count(Material::StoneShard) == 0 && ledger.count(CraftItem::Clay) == 0, "a new item ledger is empty");
+  check(ledger.count(Material::None) == 0 && ledger.count(CraftItem::None) == 0 &&
+            ledger.count(static_cast<CraftItem>(255)) == 0,
+        "invalid item indices read as zero");
+
+  ledger.add(Material::StoneShard, 5);
+  check(ledger.count(Material::StoneShard) == 5, "items accumulate in the ledger");
+  check(!ledger.remove(Material::StoneShard, 6) && ledger.count(Material::StoneShard) == 5,
+        "removing more than held fails and leaves the ledger unchanged");
+  check(ledger.remove(Material::StoneShard, 0) && ledger.remove(Material::StoneShard, 2) &&
+            ledger.count(Material::StoneShard) == 3,
+        "removing zero or part of a stack leaves the rest");
+  ledger.add(Material::None, 4);
+  ledger.add(CraftItem::None, 4);
+  check(ledger.count(Material::None) == 0 && ledger.count(CraftItem::None) == 0, "adding None is ignored");
+
+  bool craftNamesOk = CraftItemCount == 17;
+  std::vector<std::string> craftNames;
+  for (std::size_t i = 1; i < CraftItemCount; i++) {
+    const CraftItem item = static_cast<CraftItem>(i);
+    const char* name = craftItemName(item);
+    if (name == nullptr || name[0] == '\0' || std::strcmp(name, "none") == 0 ||
+        std::find(craftNames.begin(), craftNames.end(), name) != craftNames.end()) {
+      craftNamesOk = false;
+    }
+    craftNames.emplace_back(name != nullptr ? name : "");
+  }
+  check(craftNamesOk, "every craft item has a unique non-empty name");
+  check(std::strcmp(craftItemName(CraftItem::None), "none") == 0 &&
+            std::strcmp(craftItemName(CraftItem::Count), "none") == 0,
+        "None and Count have no craft item name");
+
+  // Stone-shard knapping: axe, knife, shovel and prospecting pick.
+  bool knapRulesOk = KnapToolCount == 4;
+  std::vector<std::string> knapIds;
+  for (std::size_t i = 0; i < KnapToolCount; i++) {
+    const KnapTool tool = static_cast<KnapTool>(i);
+    const KnappingRecipe* rule = knappingRecipe(tool);
+    if (rule == nullptr || rule->tool != tool || rule->output == CraftItem::None || rule->stoneShards == 0 ||
+        rule->strikes == 0 || rule->id == nullptr || rule->id[0] == '\0' || rule->what == nullptr ||
+        rule->what[0] == '\0' || std::strcmp(knapToolName(tool), "none") == 0 ||
+        std::find(knapIds.begin(), knapIds.end(), rule->id) != knapIds.end()) {
+      knapRulesOk = false;
+    }
+    if (rule != nullptr) knapIds.emplace_back(rule->id != nullptr ? rule->id : "");
+  }
+  check(knapRulesOk, "all four knapping tools have valid unique recipes");
+  check(knappingRecipe(static_cast<KnapTool>(KnapToolCount)) == nullptr &&
+            std::strcmp(knapToolName(static_cast<KnapTool>(KnapToolCount)), "none") == 0,
+        "unknown knapping tools are rejected");
+
+  for (std::size_t i = 0; i < KnapToolCount; i++) {
+    const KnapTool tool = static_cast<KnapTool>(i);
+    const KnappingRecipe* rule = knappingRecipe(tool);
+    if (rule == nullptr) continue;
+    ItemLedger l;
+    l.add(Material::StoneShard, rule->stoneShards + 2);
+    const KnapResult res = knapStoneTool(tool, l);
+    check(res.ok && res.error == KnapError::None && res.output == rule->output && res.outputCount == 1 &&
+              res.shardsUsed == rule->stoneShards && res.strikes == rule->strikes,
+          "knapping a tool returns its recipe output, shard cost and strikes");
+    check(l.count(rule->output) == 1 && l.count(Material::StoneShard) == 2,
+          "knapping consumes exactly the recipe shards and adds one tool");
+
+    ItemLedger poor;
+    poor.add(Material::StoneShard, rule->stoneShards - 1);
+    const KnapResult miss = knapStoneTool(tool, poor);
+    check(!miss.ok && miss.error == KnapError::MissingShards && miss.output == CraftItem::None &&
+              poor.count(Material::StoneShard) == rule->stoneShards - 1 && poor.count(rule->output) == 0,
+          "knapping with too few shards fails and changes nothing");
+  }
+
+  {
+    ItemLedger l;
+    l.add(Material::StoneShard, 99);
+    const KnapResult res = knapStoneTool(static_cast<KnapTool>(KnapToolCount), l);
+    check(!res.ok && res.error == KnapError::UnknownTool && l.count(Material::StoneShard) == 99,
+          "knapping an unknown tool fails and changes nothing");
+  }
+
+  // Clay forming: bowl, crucible and tool/ingot molds.
+  bool clayRulesOk = ClayFormCount == 4;
+  std::vector<std::string> formIds;
+  for (std::size_t i = 0; i < ClayFormCount; i++) {
+    const ClayForm form = static_cast<ClayForm>(i);
+    const ClayFormRecipe* rule = clayFormRecipe(form);
+    if (rule == nullptr || rule->form != form || rule->unfired == CraftItem::None || rule->fired == CraftItem::None ||
+        rule->unfired == rule->fired || rule->clay == 0 || rule->strokes == 0 || !(rule->fireSeconds > 0.0) ||
+        rule->id == nullptr || rule->id[0] == '\0' || rule->what == nullptr || rule->what[0] == '\0' ||
+        std::strcmp(clayFormName(form), "none") == 0 ||
+        std::find(formIds.begin(), formIds.end(), rule->id) != formIds.end()) {
+      clayRulesOk = false;
+    }
+    if (rule != nullptr) formIds.emplace_back(rule->id != nullptr ? rule->id : "");
+  }
+  check(clayRulesOk, "all four clay forms have valid unique recipes");
+  check(clayFormRecipe(static_cast<ClayForm>(ClayFormCount)) == nullptr &&
+            std::strcmp(clayFormName(static_cast<ClayForm>(ClayFormCount)), "none") == 0,
+        "unknown clay forms are rejected");
+
+  for (std::size_t i = 0; i < ClayFormCount; i++) {
+    const ClayForm form = static_cast<ClayForm>(i);
+    const ClayFormRecipe* rule = clayFormRecipe(form);
+    if (rule == nullptr) continue;
+    const uint32_t batch = 3;
+    ItemLedger l;
+    l.add(CraftItem::Clay, rule->clay * batch + 1);
+    const ClayFormResult res = formClay(form, batch, l);
+    check(res.ok && res.error == ClayFormError::None && res.unfired == rule->unfired && res.count == batch &&
+              res.clayUsed == rule->clay * batch && res.strokes == rule->strokes * batch,
+          "forming clay returns the unfired item, count, clay cost and strokes");
+    check(l.count(rule->unfired) == batch && l.count(CraftItem::Clay) == 1,
+          "clay forming consumes the recipe clay and adds the unfired batch");
+
+    ItemLedger stocked;
+    stocked.add(CraftItem::Clay, 100);
+    const ClayFormResult zero = formClay(form, 0, stocked);
+    const ClayFormResult tooMany = formClay(form, ClayFormMaxBatch + 1, stocked);
+    check(!zero.ok && zero.error == ClayFormError::BadCount && !tooMany.ok &&
+              tooMany.error == ClayFormError::BadCount && stocked.count(CraftItem::Clay) == 100,
+          "clay forming rejects zero and oversized batches without consuming clay");
+
+    ItemLedger empty;
+    const ClayFormResult miss = formClay(form, 1, empty);
+    check(!miss.ok && miss.error == ClayFormError::MissingClay && miss.unfired == CraftItem::None &&
+              empty.count(rule->unfired) == 0 && empty.count(CraftItem::Clay) == 0,
+          "forming clay without raw clay fails and changes nothing");
+  }
+
+  {
+    ItemLedger l;
+    l.add(CraftItem::Clay, 50);
+    const ClayFormResult res = formClay(static_cast<ClayForm>(ClayFormCount), 1, l);
+    check(!res.ok && res.error == ClayFormError::UnknownForm && l.count(CraftItem::Clay) == 50,
+          "forming an unknown shape fails and changes nothing");
+  }
+}
+
+void testPitKilnAndSmelting() {
+  using namespace sandbox;
+
+  // Pit kilns: load, light with wood, fire for the recipe duration, collect fired clay.
+  {
+    PitKilnState kiln;
+    ItemLedger empty;
+    check(empty.count(Material::Wood) == 0 && !kiln.loaded() && !kiln.firing() && !kiln.done(),
+          "a new pit kiln is empty");
+    check(loadPitKiln(kiln, ClayForm::Bowl, 1, empty) == PitKilnError::MissingItems,
+          "loading missing unfired clay fails");
+    check(lightPitKiln(kiln, empty) == PitKilnError::EmptyKiln, "lighting an empty kiln fails");
+    check(collectPitKiln(kiln, empty) == PitKilnError::EmptyKiln, "collecting an empty kiln fails");
+
+    ItemLedger stocked;
+    stocked.add(CraftItem::ClayBowl, 20);
+    check(loadPitKiln(kiln, static_cast<ClayForm>(ClayFormCount), 1, stocked) == PitKilnError::UnknownForm,
+          "loading an unknown clay form fails");
+    check(loadPitKiln(kiln, ClayForm::Bowl, 0, stocked) == PitKilnError::BadCount &&
+              loadPitKiln(kiln, ClayForm::Bowl, PitKilnCapacity + 1, stocked) == PitKilnError::BadCount,
+          "loading zero or too many items fails");
+    check(kiln.phase == PitKilnPhase::Empty && stocked.count(CraftItem::ClayBowl) == 20,
+          "failed pit-kiln loads leave the kiln and ledger unchanged");
+  }
+
+  for (std::size_t i = 0; i < ClayFormCount; i++) {
+    const ClayForm form = static_cast<ClayForm>(i);
+    const ClayFormRecipe* rule = clayFormRecipe(form);
+    if (rule == nullptr) continue;
+    const uint32_t batch = 2;
+    ItemLedger l;
+    l.add(rule->unfired, batch + 1);
+    PitKilnState kiln;
+    check(loadPitKiln(kiln, form, batch, l) == PitKilnError::None, "pit kiln loads formed clay");
+    check(kiln.phase == PitKilnPhase::Loaded && kiln.loaded() && !kiln.firing() && !kiln.done() &&
+              kiln.form == form && kiln.count == batch && kiln.duration == rule->fireSeconds && kiln.elapsed == 0.0,
+          "a loaded pit kiln keeps the form, count and firing duration");
+    check(l.count(rule->unfired) == 1 && l.count(rule->fired) == 0,
+          "loading the kiln takes the unfired items from the ledger");
+    check(loadPitKiln(kiln, form, 1, l) == PitKilnError::AlreadyLoaded && l.count(rule->unfired) == 1,
+          "a loaded pit kiln rejects a second load");
+    check(collectPitKiln(kiln, l) == PitKilnError::NotReady && l.count(rule->fired) == 0,
+          "an unlit pit kiln has nothing to collect");
+    check(lightPitKiln(kiln, l) == PitKilnError::MissingFuel && kiln.phase == PitKilnPhase::Loaded,
+          "lighting a kiln without wood fails");
+    advancePitKiln(kiln, rule->fireSeconds);
+    check(kiln.phase == PitKilnPhase::Loaded && kiln.elapsed == 0.0, "an unlit pit kiln does not fire");
+
+    const uint32_t needWood = batch * PitKilnWoodPerItem;
+    if (needWood > 1) {
+      l.add(Material::Wood, needWood - 1);
+      check(lightPitKiln(kiln, l) == PitKilnError::MissingFuel && l.count(Material::Wood) == needWood - 1 &&
+                kiln.phase == PitKilnPhase::Loaded,
+            "lighting with too little wood fails and keeps the wood");
+    }
+    l.add(Material::Wood, needWood - l.count(Material::Wood));
+    check(lightPitKiln(kiln, l) == PitKilnError::None, "lighting a loaded kiln with wood succeeds");
+    check(kiln.phase == PitKilnPhase::Firing && kiln.firing() && l.count(Material::Wood) == 0,
+          "a lit kiln fires and consumes its fuel wood");
+    check(lightPitKiln(kiln, l) == PitKilnError::AlreadyLit, "a firing kiln cannot be lit twice");
+
+    advancePitKiln(kiln, 0.0);
+    advancePitKiln(kiln, -1.0);
+    advancePitKiln(kiln, std::nan(""));
+    check(kiln.phase == PitKilnPhase::Firing && kiln.elapsed == 0.0,
+          "zero, negative and NaN steps do not advance the kiln");
+    advancePitKiln(kiln, rule->fireSeconds * 0.5);
+    check(kiln.phase == PitKilnPhase::Firing && near(kiln.elapsed, rule->fireSeconds * 0.5, 1e-12),
+          "the pit kiln advances by partial time");
+    check(collectPitKiln(kiln, l) == PitKilnError::NotReady && l.count(rule->fired) == 0 &&
+              kiln.phase == PitKilnPhase::Firing,
+          "a firing kiln has nothing to collect yet");
+    advancePitKiln(kiln, rule->fireSeconds);
+    check(kiln.phase == PitKilnPhase::Done && kiln.done() && kiln.loaded() && !kiln.firing() &&
+              kiln.elapsed == rule->fireSeconds,
+          "the pit kiln finishes at the recipe duration and clamps elapsed time");
+    advancePitKiln(kiln, 5.0);
+    check(kiln.phase == PitKilnPhase::Done && kiln.elapsed == rule->fireSeconds,
+          "extra time does not overfire a done kiln");
+    check(collectPitKiln(kiln, l) == PitKilnError::None, "a done pit kiln gives up its fired items");
+    check(l.count(rule->fired) == batch && l.count(rule->unfired) == 1,
+          "collecting the kiln adds the fired batch");
+    check(kiln.phase == PitKilnPhase::Empty && !kiln.loaded() && kiln.count == 0 && kiln.elapsed == 0.0 &&
+              kiln.duration == 0.0,
+          "collecting resets the pit kiln");
+    check(collectPitKiln(kiln, l) == PitKilnError::EmptyKiln, "an emptied kiln cannot be collected twice");
+  }
+
+  // Crucible / bloomery smelting and their recipe table.
+  bool smeltRulesOk = SmeltRecipeCount == 3;
+  std::vector<std::string> smeltIds;
+  for (const SmeltRecipe& r : SmeltRules) {
+    const bool oreOk = r.ore == Material::CopperOre || r.ore == Material::TinOre || r.ore == Material::IronOre;
+    const bool outputOk = r.output == CraftItem::CopperBar || r.output == CraftItem::TinBar ||
+                          r.output == CraftItem::IronBar;
+    const bool vesselOk = (r.method == SmeltMethod::Crucible && r.vessel == CraftItem::FiredCrucible) ||
+                          (r.method == SmeltMethod::Bloomery && r.vessel == CraftItem::None);
+    if (!oreOk || !outputOk || !vesselOk || r.oreCount == 0 || r.fuelWood == 0 || r.outputCount == 0 ||
+        !(r.seconds > 0.0) || !(r.temperatureC > 0.0) || r.id == nullptr || r.id[0] == '\0' || r.what == nullptr ||
+        r.what[0] == '\0' || std::strcmp(smeltMethodName(r.method), "none") == 0 ||
+        smeltRecipe(r.method, r.ore) != &r || std::find(smeltIds.begin(), smeltIds.end(), r.id) != smeltIds.end()) {
+      smeltRulesOk = false;
+    }
+    smeltIds.emplace_back(r.id != nullptr ? r.id : "");
+  }
+  check(smeltRulesOk, "crucible and bloomery smelt recipes are complete and unique");
+  check(smeltRecipe(SmeltMethod::Crucible, Material::IronOre) == nullptr &&
+            smeltRecipe(SmeltMethod::Bloomery, Material::CopperOre) == nullptr &&
+            smeltRecipe(SmeltMethod::Crucible, Material::Sand) == nullptr,
+        "unsupported method/ore combinations have no smelt recipe");
+  check(std::strcmp(smeltMethodName(static_cast<SmeltMethod>(SmeltMethodCount)), "none") == 0,
+        "unknown smelt methods have no name");
+
+  for (const SmeltRecipe& rule : SmeltRules) {
+    ItemLedger noOre;
+    noOre.add(rule.ore, rule.oreCount - 1);
+    noOre.add(Material::Wood, rule.fuelWood + 1);
+    if (rule.vessel != CraftItem::None) noOre.add(rule.vessel, 1);
+    SmeltState badState;
+    check(startSmelting(rule.method, rule.ore, noOre, badState) == SmeltError::MissingOre && !badState.active &&
+              noOre.count(rule.ore) == rule.oreCount - 1 && noOre.count(Material::Wood) == rule.fuelWood + 1,
+          "smelting without enough ore fails and changes nothing");
+
+    ItemLedger noFuel;
+    noFuel.add(rule.ore, rule.oreCount);
+    noFuel.add(Material::Wood, rule.fuelWood - 1);
+    if (rule.vessel != CraftItem::None) noFuel.add(rule.vessel, 1);
+    check(startSmelting(rule.method, rule.ore, noFuel, badState) == SmeltError::MissingFuel && !badState.active &&
+              noFuel.count(rule.ore) == rule.oreCount && noFuel.count(Material::Wood) == rule.fuelWood - 1,
+          "smelting without enough fuel fails and changes nothing");
+
+    ItemLedger l;
+    l.add(rule.ore, rule.oreCount + 1);
+    l.add(Material::Wood, rule.fuelWood + 2);
+    SmeltState state;
+    if (rule.vessel != CraftItem::None) {
+      check(startSmelting(rule.method, rule.ore, l, state) == SmeltError::MissingVessel && !state.active &&
+                l.count(rule.ore) == rule.oreCount + 1 && l.count(Material::Wood) == rule.fuelWood + 2,
+            "crucible smelting without a fired crucible fails and consumes nothing");
+      l.add(rule.vessel, 1);
+    }
+    check(startSmelting(rule.method, rule.ore, l, state) == SmeltError::None && state.active && !state.done() &&
+              state.elapsed == 0.0 && state.recipe.output == rule.output && state.recipe.seconds == rule.seconds,
+          "smelting starts with its recipe state");
+    check(l.count(rule.ore) == 1 && l.count(Material::Wood) == 2 &&
+              (rule.vessel == CraftItem::None || l.count(rule.vessel) == 1),
+          "starting a smelt consumes ore and fuel and keeps the vessel");
+    check(startSmelting(rule.method, rule.ore, l, state) == SmeltError::AlreadyActive &&
+              l.count(rule.ore) == 1 && l.count(Material::Wood) == 2,
+          "a second smelt cannot start while one is active");
+    check(finishSmelting(state, l) == SmeltError::NotReady && state.active && l.count(rule.output) == 0,
+          "an unheated smelt cannot finish");
+    advanceSmelting(state, 0.0);
+    advanceSmelting(state, -1.0);
+    advanceSmelting(state, std::nan(""));
+    check(state.active && state.elapsed == 0.0, "invalid smelt steps do not advance the smelt");
+    advanceSmelting(state, rule.seconds * 0.5);
+    check(state.active && near(state.elapsed, rule.seconds * 0.5, 1e-12) && !state.done(),
+          "the smelt advances by partial time");
+    check(finishSmelting(state, l) == SmeltError::NotReady && state.active && l.count(rule.output) == 0,
+          "a half-heated smelt cannot finish");
+    advanceSmelting(state, rule.seconds);
+    check(state.active && state.done() && state.elapsed == rule.seconds,
+          "smelting finishes at the recipe duration and clamps elapsed time");
+    check(finishSmelting(state, l) == SmeltError::None && !state.active && state.elapsed == 0.0 &&
+              l.count(rule.output) == rule.outputCount &&
+              (rule.vessel == CraftItem::None || l.count(rule.vessel) == 1),
+          "finishing a smelt adds its bar and keeps the fired crucible");
+    check(finishSmelting(state, l) == SmeltError::NotActive && l.count(rule.output) == rule.outputCount,
+          "finishing the same smelt twice fails without adding more bars");
+  }
+
+  for (const SmeltRecipe& rule : SmeltRules) {
+    ItemLedger l;
+    l.add(rule.ore, rule.oreCount);
+    l.add(Material::Wood, rule.fuelWood);
+    if (rule.vessel != CraftItem::None) l.add(rule.vessel, 1);
+    check(smeltOre(rule.method, rule.ore, l) == SmeltError::None && l.count(rule.ore) == 0 &&
+              l.count(Material::Wood) == 0 && l.count(rule.output) == rule.outputCount &&
+              (rule.vessel == CraftItem::None || l.count(rule.vessel) == 1),
+          "one-call smelting consumes exact ore and fuel, makes the bar and keeps the vessel");
+  }
+
+  {
+    ItemLedger l;
+    l.add(Material::IronOre, 3);
+    l.add(Material::Wood, 3);
+    l.add(CraftItem::FiredCrucible, 1);
+    check(smeltOre(SmeltMethod::Crucible, Material::IronOre, l) == SmeltError::UnknownRecipe &&
+              l.count(Material::IronOre) == 3 && l.count(Material::Wood) == 3 &&
+              l.count(CraftItem::FiredCrucible) == 1 && l.count(CraftItem::IronBar) == 0,
+          "smelting an unsupported ore fails and changes nothing");
+
+    ItemLedger poor;
+    poor.add(Material::CopperOre, 2);
+    poor.add(Material::Wood, 1);
+    check(smeltOre(SmeltMethod::Crucible, Material::CopperOre, poor) == SmeltError::MissingVessel &&
+              poor.count(Material::CopperOre) == 2 && poor.count(Material::Wood) == 1 &&
+              poor.count(CraftItem::CopperBar) == 0,
+          "one-call crucible smelting without the vessel fails and consumes nothing");
+  }
+}
+
 void testBulkStore() {
   using namespace sandbox;
   AnalyticAdapter world(0);
@@ -892,6 +1252,237 @@ void testLogStore() {
   check(store.findLogNear(world, mid) == nullptr, "removed log is gone");
   check(store.logCount() == 1, "log count drops after remove");
   check(!store.removeLog(log.id), "removing the same log twice returns false");
+}
+
+void testTreeCutSegments() {
+  using namespace sandbox;
+  const double pi = std::acos(-1.0);
+  AnalyticAdapter world(0);
+  PlanetAnchor base = makeAnchor(0.9, 0.35, -0.25, 0.0);
+  base.height = world.groundHeight(base);
+  Tree tree;
+  tree.base = base;
+  tree.height = 7.0;
+  tree.baseRadius = 0.35;
+  tree.topRadius = 0.10;
+
+  check(near(treeTrunkRadius(tree, 0.0), tree.baseRadius, 1e-12) &&
+            near(treeTrunkRadius(tree, tree.height * 0.5), (tree.baseRadius + tree.topRadius) * 0.5, 1e-12) &&
+            near(treeTrunkRadius(tree, tree.height), tree.topRadius, 1e-12),
+        "trunk radius tapers linearly from base to top");
+  check(near(treeTrunkRadius(tree, -1.0), tree.baseRadius, 1e-12) &&
+            near(treeTrunkRadius(tree, tree.height + 1.0), tree.topRadius, 1e-12),
+        "trunk radius clamps outside the trunk");
+  const double expectedTrunk =
+      pi * tree.height * (tree.baseRadius * tree.baseRadius + tree.baseRadius * tree.topRadius +
+                          tree.topRadius * tree.topRadius) / 3.0;
+  check(near(treeTrunkVolume(tree), expectedTrunk, 1e-9), "whole trunk volume is the tapered frustum formula");
+  check(near(treeTrunkVolume(tree, 0.0, 2.0) + treeTrunkVolume(tree, 2.0, tree.height), treeTrunkVolume(tree), 1e-9),
+        "trunk volumes add across a horizontal split");
+  check(treeTrunkVolume(tree, 3.0, 3.0) == 0.0 && treeTrunkVolume(tree, 4.0, 2.0) == 0.0,
+        "empty or inverted trunk intervals have zero volume");
+
+  EditStore store;
+  const double logLen = 2.5;
+  const LocalPoint baseLocal = world.toLocal(base);
+  TreeCutResult cut = cutTreeToLogs(world, store, tree, 1.0, 0.0, logLen, 0.0);
+  check(cut.ok && cut.error == TreeCutError::None, "cutting a tree into logs succeeds");
+  check(cut.segments == 3 && cut.logs.size() == 3 && store.logCount() == 3, "a 7 m trunk cut in 2.5 m logs makes 3 segments");
+  check(near(cut.trunkVolume, expectedTrunk, 1e-9) && near(cut.stumpVolume, 0.0, 1e-12) &&
+            near(cut.cutVolume, expectedTrunk, 1e-9),
+        "a ground-level cut fells the whole trunk volume");
+  check(near(cut.logVolume, cut.cutVolume, 1e-9), "summed log volume equals the felled trunk volume");
+  check(near(cut.stumpTop.height, base.height, 1e-12), "ground-level cut leaves the stump top at the base height");
+
+  double measuredVolume = 0.0;
+  bool geometryOk = true, storedOk = true, looseOk = true, uniqueIds = true, orderOk = true;
+  double along = 0.0;
+  const std::vector<LogRecord> stored = store.logRecords(world);
+  if (stored.size() != cut.logs.size()) storedOk = false;
+  for (std::size_t i = 0; i < cut.logs.size(); i++) {
+    const LogRecord& l = cut.logs[i];
+    const double d = world.distanceMeters(l.a, l.b);
+    const bool finite = std::isfinite(l.a.nx) && std::isfinite(l.a.ny) && std::isfinite(l.a.nz) &&
+                        std::isfinite(l.a.height) && std::isfinite(l.b.nx) && std::isfinite(l.b.ny) &&
+                        std::isfinite(l.b.nz) && std::isfinite(l.b.height);
+    if (!finite || !(l.radius > 0.0) || !(l.length > 0.0) || !near(d, l.length, 1e-6)) geometryOk = false;
+    if (!(l.a.height > base.height) || l.length > logLen + 1e-9) geometryOk = false;
+    if (l.state != LogState::Loose) looseOk = false;
+    if (l.id == 0 || l.revision == 0) uniqueIds = false;
+    if (i > 0 && l.id <= cut.logs[i - 1].id) uniqueIds = false;
+    const double pieceLen = i + 1 < cut.logs.size() ? logLen : tree.height - 2.0 * logLen;
+    if (!near(l.length, pieceLen, 1e-4)) geometryOk = false;
+    const PlanetAnchor m = midAnchorOf(l.a, l.b);
+    const LogRecord* found = store.findLogNear(world, m);
+    if (found == nullptr || found->id != l.id || found->length != l.length || found->radius != l.radius ||
+        found->a.nx != l.a.nx || found->b.nz != l.b.nz || found->state != LogState::Loose) {
+      storedOk = false;
+    }
+    if (i < stored.size()) {
+      const LogRecord& s = stored[i];
+      if (s.id != l.id || s.radius != l.radius || s.length != l.length || s.a.nx != l.a.nx ||
+          s.a.height != l.a.height || s.b.nx != l.b.nx || s.state != LogState::Loose) {
+        storedOk = false;
+      }
+    }
+    const LocalPoint la = world.toLocal(l.a);
+    const LocalPoint lb = world.toLocal(l.b);
+    if (!near(la.x, baseLocal.x + along, 1e-3) || !near(la.z, baseLocal.z, 1e-3) ||
+        !near(lb.x, baseLocal.x + along + pieceLen, 1e-3) || !near(lb.z, baseLocal.z, 1e-3)) {
+      orderOk = false;
+    }
+    along += pieceLen;
+    measuredVolume += logSegmentVolume(l);
+  }
+  check(geometryOk, "every log has finite double endpoints, its measured length, a positive radius and its cut span");
+  check(storedOk, "all cut logs are stored with matching geometry and Loose state");
+  check(looseOk, "tree-cut logs default to Loose so falling logs can use a body slot");
+  check(uniqueIds, "each cut log gets a distinct nonzero id and revision");
+  check(orderOk, "log segments run in order from the stump along the fall direction");
+  check(near(measuredVolume, cut.cutVolume, 1e-9), "pi * radius^2 * length over all segments conserves trunk volume");
+
+  // Cutting above ground keeps the stump and only fells the upper trunk.
+  EditStore partialStore;
+  TreeCutResult partial = cutTreeToLogs(world, partialStore, tree, 0.6, -0.8, 1.0, 1.5);
+  check(partial.ok && partial.error == TreeCutError::None, "cutting above the base succeeds");
+  check(partial.segments == 6 && partialStore.logCount() == 6, "5.5 m of trunk cut in 1 m logs makes 6 segments");
+  check(near(partial.stumpVolume, treeTrunkVolume(tree, 0.0, 1.5), 1e-9) &&
+            near(partial.cutVolume, treeTrunkVolume(tree, 1.5, tree.height), 1e-9) &&
+            near(partial.stumpVolume + partial.cutVolume, partial.trunkVolume, 1e-9),
+        "stump and felled volumes partition the whole trunk");
+  check(near(partial.logVolume, partial.cutVolume, 1e-9) && near(partial.stumpTop.height, base.height + 1.5, 1e-12),
+        "an elevated cut conserves felled volume and records the stump cut plane");
+  bool partialVolumes = true;
+  for (const LogRecord& l : partial.logs) {
+    if (!near(logSegmentVolume(l), pi * l.radius * l.radius * l.length, 1e-12)) partialVolumes = false;
+    if (!near(l.length, partial.logs.back().id == l.id ? 0.5 : 1.0, 1e-4)) partialVolumes = false;
+  }
+  check(partial.logs.size() == 6 && near(partial.logs.back().length, 0.5, 1e-4),
+        "the final short log keeps its exact remainder length");
+  check(partialVolumes && near(logSegmentVolume(partial.logs.front()), pi * partial.logs.front().radius *
+                                                                             partial.logs.front().radius *
+                                                                             partial.logs.front().length,
+                               1e-12),
+        "logSegmentVolume matches pi * r^2 * length for every segment");
+
+  // A caller can place settled logs directly as Static and move a stored log between states.
+  EditStore staticStore;
+  TreeCutResult settled = cutTreeToLogs(world, staticStore, tree, 1.0, 0.0, 2.5, 0.0, LogState::Static);
+  bool allStatic = settled.ok && settled.segments == 3;
+  for (const LogRecord& l : settled.logs) allStatic = allStatic && l.state == LogState::Static;
+  check(allStatic, "requesting Static places settled logs directly in the static state");
+  const uint64_t firstId = cut.logs[0].id;
+  const uint32_t firstRevision = cut.logs[0].revision;
+  check(store.setLogState(firstId, LogState::Static), "a Loose log can settle into a Static record");
+  const LogRecord* moved = store.findLogNear(world, midAnchorOf(cut.logs[0].a, cut.logs[0].b));
+  check(moved != nullptr && moved->id == firstId && moved->state == LogState::Static &&
+            moved->revision > firstRevision,
+        "settling a log changes its state and revision in place");
+  check(!store.setLogState(firstId, static_cast<LogState>(7)) && moved != nullptr &&
+            moved->state == LogState::Static,
+        "an invalid log state is rejected without changing the record");
+  check(!store.setLogState(0xffffffffull, LogState::Static), "setting the state of an unknown log fails");
+
+  EditStore badStateStore;
+  const TreeCutResult badStateCut =
+      cutTreeToLogs(world, badStateStore, tree, 1.0, 0.0, 2.5, 0.0, static_cast<LogState>(7));
+  check(!badStateCut.ok && badStateCut.error == TreeCutError::StoreRejected && badStateStore.logCount() == 0 &&
+            badStateStore.logRecords(world).empty(),
+        "cutting with an invalid log state is rejected without storing records");
+
+  // Invalid inputs fail before touching the store.
+  const std::size_t beforeInvalid = store.logCount();
+  const TreeCutResult badHeight = cutTreeToLogs(world, store, Tree{ base, 0.0, 0.3, 0.1 }, 1.0, 0.0);
+  const TreeCutResult badRadius = cutTreeToLogs(world, store, Tree{ base, 5.0, 0.2, 0.3 }, 1.0, 0.0);
+  Tree nanTree = tree;
+  nanTree.base.nx = std::nan("");
+  check(badHeight.error == TreeCutError::InvalidTree && badRadius.error == TreeCutError::InvalidTree &&
+            cutTreeToLogs(world, store, nanTree, 1.0, 0.0).error == TreeCutError::InvalidTree &&
+            !badHeight.ok && !badRadius.ok,
+        "invalid tree dimensions or anchors are rejected");
+  check(cutTreeToLogs(world, store, tree, 0.0, 0.0).error == TreeCutError::InvalidDirection &&
+            cutTreeToLogs(world, store, tree, std::nan(""), 0.0).error == TreeCutError::InvalidDirection,
+        "zero or non-finite fall directions are rejected");
+  check(cutTreeToLogs(world, store, tree, 1.0, 0.0, 0.0).error == TreeCutError::InvalidLogLength &&
+            cutTreeToLogs(world, store, tree, 1.0, 0.0, -1.0).error == TreeCutError::InvalidLogLength &&
+            cutTreeToLogs(world, store, tree, 1.0, 0.0, std::nan("")).error == TreeCutError::InvalidLogLength,
+        "zero, negative or non-finite log lengths are rejected");
+  check(cutTreeToLogs(world, store, tree, 1.0, 0.0, 2.5, -0.1).error == TreeCutError::CutHeightOutOfRange &&
+            cutTreeToLogs(world, store, tree, 1.0, 0.0, 2.5, tree.height).error ==
+                TreeCutError::CutHeightOutOfRange &&
+            cutTreeToLogs(world, store, tree, 1.0, 0.0, 2.5, tree.height + 1.0).error ==
+                TreeCutError::CutHeightOutOfRange,
+        "a negative or too-high cut height is rejected");
+  check(cutTreeToLogs(world, store, tree, 1.0, 0.0, 0.01, 0.0).error == TreeCutError::TooManySegments,
+        "a cut producing more than the segment limit is rejected");
+  check(store.logCount() == beforeInvalid, "invalid tree cuts add no records");
+
+  // A late duplicate rollback removes earlier segments from the same attempt.
+  EditStore referenceStore;
+  const TreeCutResult reference = cutTreeToLogs(world, referenceStore, tree, 1.0, 0.0, 2.5, 0.0);
+  check(reference.ok && reference.segments == 3, "reference tree cut builds segments for the rollback check");
+  EditStore blockedStore;
+  LogRecord blocker = reference.logs[1];
+  blocker.id = 0;
+  blocker.revision = 0;
+  check(blockedStore.addLog(world, blocker), "a blocker log occupies the middle segment position");
+  const TreeCutResult blocked = cutTreeToLogs(world, blockedStore, tree, 1.0, 0.0, 2.5, 0.0);
+  check(!blocked.ok && blocked.error == TreeCutError::StoreRejected && blocked.logs.empty() &&
+            blocked.segments == 0 && blocked.logVolume == 0.0,
+        "a duplicate segment rejects the whole tree cut");
+  check(blockedStore.logCount() == 1 && blockedStore.logRecords(world).size() == 1 &&
+            blockedStore.logRecords(world)[0].id == blocker.id,
+        "a rejected tree cut rolls back every segment added during the attempt");
+
+  // Static tree logs persist through LOGS; loose ones are not saved.
+  const std::string path = "sandbox_tree_logs_test.bin";
+  std::string err;
+  check(saveSandboxFile(path, world, staticStore, &err), "static tree logs save to the sandbox file");
+  EditStore loaded;
+  SandboxSaveStats stats;
+  check(loadSandboxFile(path, world, loaded, &stats, &err), "static tree logs load from the sandbox file");
+  const std::vector<LogRecord> loadedLogs = loaded.logRecords(world);
+  bool roundTripOk = stats.logs == static_cast<uint32_t>(settled.segments) &&
+                     loadedLogs.size() == settled.logs.size();
+  double loadedVolume = 0.0;
+  for (std::size_t i = 0; i < loadedLogs.size() && i < settled.logs.size(); i++) {
+    const LogRecord& a = loadedLogs[i];
+    const LogRecord& b = settled.logs[i];
+    if (a.state != LogState::Static || a.length != b.length || a.radius != b.radius || a.a.nx != b.a.nx ||
+        a.a.ny != b.a.ny || a.a.nz != b.a.nz || a.a.height != b.a.height || a.b.nx != b.b.nx ||
+        a.b.ny != b.b.ny || a.b.nz != b.b.nz || a.b.height != b.b.height) {
+      roundTripOk = false;
+    }
+    loadedVolume += logSegmentVolume(a);
+  }
+  check(roundTripOk, "loaded static logs keep their double endpoints, length, radius and Static state");
+  check(near(loadedVolume, settled.logVolume, 1e-9), "loaded tree logs still conserve the felled trunk volume");
+
+  check(staticStore.setLogState(settled.logs[1].id, LogState::Loose), "one tree log can be marked loose again");
+  check(saveSandboxFile(path, world, staticStore, &err), "a store with a loose tree log saves");
+  EditStore loadedStaticOnly;
+  SandboxSaveStats looseStats;
+  check(loadSandboxFile(path, world, loadedStaticOnly, &looseStats, &err), "the file with a loose log loads");
+  check(looseStats.logs == 2 && loadedStaticOnly.logCount() == 2,
+        "LOGS saves only the Static tree logs and skips loose ones");
+  std::remove(path.c_str());
+
+  // The same cut works on the moon radius with an arbitrary fall direction.
+  AnalyticAdapter moon(1);
+  PlanetAnchor moonBase = makeAnchor(-0.4, 0.8, 0.3, 0.0);
+  moonBase.height = moon.groundHeight(moonBase);
+  EditStore moonStore;
+  const Tree moonTree{ moonBase, 5.0, 0.25, 0.05 };
+  const TreeCutResult moonCut = cutTreeToLogs(moon, moonStore, moonTree, 0.3, -0.4, 2.0, 0.0);
+  bool moonOk = moonCut.ok && moonCut.segments == 3 && moonStore.logCount() == 3 &&
+                near(moonCut.logVolume, moonCut.cutVolume, 1e-9);
+  for (const LogRecord& l : moonCut.logs) {
+    const LogRecord* found = moonStore.findLogNear(moon, midAnchorOf(l.a, l.b));
+    if (l.body != 1 || found == nullptr || found->id != l.id || !near(moon.distanceMeters(l.a, l.b), l.length, 1e-6)) {
+      moonOk = false;
+    }
+  }
+  check(moonOk, "tree cutting uses the adapter radius and body on the moon");
 }
 
 void testStrataDeterminism() {
@@ -1700,6 +2291,9 @@ void testTunnelDriftStep() {
   check(node != nullptr && node->radius == 1.0, "the drift node keeps its 1.0 m radius");
   check(node != nullptr && near(node->height, face.height, 1e-9), "a level drift keeps the same height over sea");
   if (node == nullptr) return;
+  // Copy the record before the next dig mutates the store: stored pointers only live until the next store change.
+  const ExcavationRecord nodeCopy = *node;
+  node = &nodeCopy;
   const D3 nd = d3FromAnchor(PlanetAnchor{ node->nx, node->ny, node->nz, 0 });
   check(near(node->depth, world.groundHeight(PlanetAnchor{ nd.x, nd.y, nd.z, 0 }) - node->height, 1e-9),
         "the drift node records its depth below the local surface");
@@ -3774,8 +4368,11 @@ int main() {
   testInventoryStacks();
   testHotbarSelection();
   testRecipes();
+  testCraftingKnappingAndClay();
+  testPitKilnAndSmelting();
   testBulkStore();
   testLogStore();
+  testTreeCutSegments();
   testStrataDeterminism();
   testOreHostRules();
   testRadiusInvariance();

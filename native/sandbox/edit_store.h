@@ -126,13 +126,16 @@ class EditStore {
   // to skip per-frame scans, and a tunnel group is rebuilt only when a node revision in that group changed.
   uint32_t revision() const { return revision_; }
 
-  // Adds a log record. Returns false (and changes nothing) if endpoints or sizes are not valid, or if another log of
-  // the same body has a middle within DuplicateTolerance of this log's middle. On success, log.id and log.revision
-  // are set. The world adapter must match the body.
+  // Adds a log record. Returns false (and changes nothing) if endpoints, sizes or state are not valid, or if another
+  // log of the same body has a middle within DuplicateTolerance of this log's middle. On success, log.id and
+  // log.revision are set. The world adapter must match the body.
   bool addLog(const WorldAdapter& world, LogRecord& log);
   double distanceToLog(const WorldAdapter& world, const LogRecord& log, const PlanetAnchor& anchor) const;
   const LogRecord* findLogNear(const WorldAdapter& world, const PlanetAnchor& anchor,
                                double tolerance = DuplicateTolerance) const;
+  // Moves a stored log between Loose (uses a live physics body slot while falling) and Static (saved in LOGS,
+  // drawn by the static instanced pass, no body slot). Returns false for an unknown id or an invalid state.
+  bool setLogState(uint64_t id, LogState state);
   bool removeLog(uint64_t id);
   // All log records of the world's body, sorted by id (for saving).
   std::vector<LogRecord> logRecords(const WorldAdapter& world) const;

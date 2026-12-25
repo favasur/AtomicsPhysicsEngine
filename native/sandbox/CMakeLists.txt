@@ -1,6 +1,7 @@
 add_library(sandbox STATIC
   adapter.cpp
   cave_gen.cpp
+  crafting.cpp
   edit_store.cpp
   geology.cpp
   interaction.cpp
@@ -9,6 +10,7 @@ add_library(sandbox STATIC
   raycast.cpp
   recipes.cpp
   sandbox_file.cpp
+  trees.cpp
   tunnel.cpp
   tunnel_mesh.cpp
 )

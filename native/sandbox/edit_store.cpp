@@ -266,6 +266,7 @@ std::vector<BulkEdit> EditStore::bulkRecords(const WorldAdapter& world) const {
 bool EditStore::addLog(const WorldAdapter& world, LogRecord& log) {
   if (!finiteAnchor(log.a) || !finiteAnchor(log.b)) return false;
   if (!std::isfinite(log.length) || log.length <= 0 || !std::isfinite(log.radius) || log.radius <= 0) return false;
+  if (log.state != LogState::Loose && log.state != LogState::Static) return false;
   if (!(world.distanceMeters(log.a, log.b) > 0)) return false;
   log.body = static_cast<uint8_t>(world.body());
   const PlanetAnchor mid = midAnchor(log.a, log.b);
@@ -320,6 +321,22 @@ const LogRecord* EditStore::findLogNear(const WorldAdapter& world, const PlanetA
     }
   });
   return best;
+}
+
+bool EditStore::setLogState(uint64_t id, LogState state) {
+  if (state != LogState::Loose && state != LogState::Static) return false;
+  auto k = logKeyOf_.find(id);
+  if (k == logKeyOf_.end()) return false;
+  auto bucket = logs_.find(k->second);
+  if (bucket == logs_.end()) return false;
+  for (LogRecord& r : bucket->second) {
+    if (r.id == id) {
+      r.state = state;
+      r.revision = ++revision_;
+      return true;
+    }
+  }
+  return false;
 }
 
 bool EditStore::removeLog(uint64_t id) {
