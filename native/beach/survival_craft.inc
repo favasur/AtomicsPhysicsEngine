@@ -349,7 +349,7 @@ struct CraftDraw {
 namespace craftlook {
 constexpr UI::Col SAND{ 1.0f, 0.80f, 0.42f }, PALE{ 0.93f, 0.89f, 0.80f }, DIM{ 0.70f, 0.64f, 0.55f }, INK{ 0.125f, 0.075f, 0.040f },
     GOOD{ 0.70f, 0.92f, 0.42f }, BAD{ 1.0f, 0.55f, 0.42f },
-    OK_INK{ 0.03f, 0.15f, 0.04f }, NO_INK{ 0.28f, 0.07f, 0.04f }, SOFT_INK{ 0.20f, 0.15f, 0.10f };
+    OK_INK{ 0.03f, 0.15f, 0.04f }, NO_INK{ 0.28f, 0.07f, 0.04f }, SOFT_INK{ 0.17f, 0.12f, 0.08f };
 }
 
 // the board for this size of window, made anew only when something about it changes. fill: adds the parts
