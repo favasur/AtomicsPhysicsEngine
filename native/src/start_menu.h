@@ -382,7 +382,7 @@ private:
     ui.edge(lx, ly, lw, lh, MenuArt::CYAN, 0.45f);
     const float pad = 16, rowW = lw - 2 * pad;
     if (plate(ui, { int(lx + pad), int(ly + 16), int(rowW), 48 }, 0x8001u,
-              started ? "Launch Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
+              started ? "Continue Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
       return PLAY;
 
     // real settings pages for space, physics and weather
