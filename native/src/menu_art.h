@@ -10,7 +10,7 @@ static constexpr C WOOD{ 0.175f, 0.115f, 0.072f }, GRAIN{ 0.245f, 0.165f, 0.102f
     CORD{ 0.680f, 0.545f, 0.355f }, CANVAS{ 0.690f, 0.610f, 0.470f }, CANVAS_STAIN{ 0.590f, 0.510f, 0.375f },
     STITCH{ 0.410f, 0.300f, 0.180f }, SCRAP{ 0.215f, 0.230f, 0.220f }, SCRAP_LIGHT{ 0.320f, 0.335f, 0.320f },
     RUST{ 0.420f, 0.205f, 0.105f }, RIVET{ 0.520f, 0.490f, 0.440f }, INK{ 0.095f, 0.062f, 0.032f },
-    PALE{ 0.950f, 0.920f, 0.860f }, SAND{ 0.965f, 0.780f, 0.430f }, GOOD{ 0.360f, 0.700f, 0.310f },
+    PALE{ 0.950f, 0.920f, 0.860f }, SAND{ 0.965f, 0.780f, 0.430f }, PALE_DIM{ 0.560f, 0.480f, 0.390f }, GOOD{ 0.360f, 0.700f, 0.310f },
     SPACE{ 0.018f, 0.035f, 0.052f }, STEEL{ 0.055f, 0.105f, 0.135f }, STEEL_LIGHT{ 0.105f, 0.180f, 0.215f },
     CYAN{ 0.360f, 0.820f, 0.860f }, AMBER{ 0.980f, 0.720f, 0.360f };
 

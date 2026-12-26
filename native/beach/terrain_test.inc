@@ -1,5 +1,7 @@
 // --beach-shot terrain: the land and its rocks from fixed places, and the processor's ground checked against the card's. Writes
 // docs\terrain.txt and docs\terrain_<view>_after.png. Included by beachmap.cpp.
+std::string testSeeds(void (*pump)());
+
 std::string testTerrain(void (*pump)()) {
   if (wcsstr(GetCommandLineW(), L" terrain begin")) return testBegin(pump);
   if (wcsstr(GetCommandLineW(), L" terrain props")) return testProps(pump);
@@ -19,6 +21,7 @@ std::string testTerrain(void (*pump)()) {
   if (wcsstr(GetCommandLineW(), L" terrain moon")) return testMoon(pump);
   if (wcsstr(GetCommandLineW(), L" terrain survival")) return testSurvival(pump);
   if (wcsstr(GetCommandLineW(), L" terrain worlds")) return testWorlds(pump);
+  if (wcsstr(GetCommandLineW(), L" terrain seeds")) return testSeeds(pump);
   if (wcsstr(GetCommandLineW(), L" terrain drift")) return testFields(pump);
   if (wcsstr(GetCommandLineW(), L" terrain blobs")) return testBlobs(pump);
   if (wcsstr(GetCommandLineW(), L" palm")) return testPalms(pump);
@@ -220,6 +223,99 @@ std::string testTerrain(void (*pump)()) {
   }
   say("the card's ground is the processor's, inland", heightMatch(inland));
   say("and on a steep slope", heightMatch(steep));
+  set_ = keep;
+  G.give();
+  return log;
+}
+
+// --beach-shot terrain seeds: the world seed reaches the land. Two seeds give different ground, and the card's ground matches
+// the processor's for each, so the seed reaches the shaders too.
+std::string testSeeds(void (*pump)()) {
+  using planet::D3;
+  std::string log;
+  char b[400];
+  Game& G = *game;
+  G.hint = -1;
+  const Settings keep = set_;
+  set_.file.clear();
+  set_.preset(3);
+  set_.v[Settings::WEATHER] = 1;
+  G.give();
+  auto say = [&](const char* what, bool good) {
+    snprintf(b, sizeof b, "%-60s %s\n", what, good ? "ok" : "FAILED");
+    log += b;
+  };
+  auto run = [&](int n) {
+    for (int i = 0; i < n; i++) {
+      pump();
+      G.control(1 / 60.f);
+      G.frame(1 / 60.0);
+    }
+  };
+  // the processor's ground at fixed places all round the small planet
+  auto heights = [&](std::vector<double>& out) {
+    out.clear();
+    for (int i = 0; i < 400; i++) {
+      const double y = 1.4 * ((i + 0.5) / 400 - 0.5), r = std::sqrt(1 - y * y), a = i * 2.399963;
+      out.push_back(planet::height(D3{ r * std::cos(a), y, r * std::sin(a) }, true));
+    }
+  };
+  // the card's ground against the processor's where you stand, as in testTerrain
+  auto match = [&](const char* what) {
+    D3 cx, cz;
+    planet::Chart::of(G.home[1]).axes(G.home[1], cx, cz);
+    G.placeOn(G.home[1], cx, 1.7);
+    G.fly = false;
+    run(240);
+    const auto Sg = ctx.read(G.beach.M[G.beach.s]);
+    const int* w = G.beach.pg.win;
+    int good = 0, n = 0;
+    double worst = 0;
+    uint32_t h = 12345;
+    for (int i = 0; i < 1000; i++) {
+      h = planet::hash(h + i);
+      const int x = w[0] + 40 + int(h % 688), z = w[1] + 40 + int((h >> 12) % 688);
+      if (std::hypot((x + 0.5) * planet::DX - G.eye.x, (z + 0.5) * planet::DX - G.eye.z) < 3) {
+        i--;
+        continue;
+      }
+      const float gpu = Sg[size_t(((z % 768) + 768) % 768 * 768 + ((x % 768) + 768) % 768) * 4 + 3];
+      const double cpu = planet::height(G.W.chart.dir((x + 0.5) * planet::DX, (z + 0.5) * planet::DX)) - G.W.datum;
+      const double d = std::fabs(gpu - cpu);
+      n++;
+      good += d < 0.02;
+      worst = std::max(worst, d);
+    }
+    snprintf(b, sizeof b, "  %s: %d of %d within 2 cm, worst %.3f m\n", what, good, n, worst);
+    log += b;
+    return good >= n * 995 / 1000;
+  };
+
+  planet::worldSeed = 0;
+  G.mode(true);
+  run(90);
+  std::vector<double> h0;
+  heights(h0);
+  say("the default seed: card matches the processor", match("default"));
+
+  planet::worldSeed = 0x9e3779b9u;
+  G.mode(true);
+  run(90);
+  std::vector<double> h1;
+  heights(h1);
+  say("a different seed: card matches the processor", match("9e3779b9"));
+
+  int diff = 0;
+  for (size_t i = 0; i < h0.size(); i++)
+    if (std::fabs(h0[i] - h1[i]) > 0.5) diff++;
+  snprintf(b, sizeof b, "  %d of %zu spots differ by over half a metre\n", diff, h0.size());
+  log += b;
+  say("two seeds give different land", diff > h0.size() * 3 / 4);
+
+  // back to the default world, so the save it writes on the way out is the original one
+  planet::worldSeed = 0;
+  G.mode(true);
+  run(60);
   set_ = keep;
   G.give();
   return log;

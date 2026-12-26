@@ -257,6 +257,13 @@ private:
       }
       if (keys && i == picked) ui.edge(x - 4, y - 4, w + 8, h + 8, MenuArt::SAND, 1, UI::LARGE);
     }
+    // the two cards open their own screen; their launch buttons return PLAY or SURVIVAL
+    if (go == PLAY || go == SURVIVAL) {
+      screen = go == PLAY ? SANDBOX : SURVIVAL_MODE;
+      seedFocus = false;
+      startNow = false;
+      return NONE;
+    }
     return go;
   }
 
@@ -292,14 +299,14 @@ private:
 
     // world seed
     ui.text(lx + pad, y + 2, "World seed", MenuArt::INK, 1, 1.05f);
-    ui.text(lx + pad + 190, y + 2, "Empty: the original world", MenuArt::STITCH, 0.9f);
+    ui.text(lx + pad + 190, y + 2, "Empty: the original world", MenuArt::INK, 0.9f);
     y += 26;
     const Box field{ int(lx + pad), int(y), int(rowW - 136), 40 };
     ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::DARK, 0.9f);
     ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
             seedFocus ? MenuArt::SAND : MenuArt::STITCH, seedFocus ? 1.f : 0.85f);
     const std::string shown = seedText.empty() ? "default world" : seedText;
-    ui.text((float)field.x + 12, (float)field.y + 10, shown.c_str(), seedText.empty() ? MenuArt::STITCH : MenuArt::PALE, 1, 1.05f);
+    ui.text((float)field.x + 12, (float)field.y + 10, shown.c_str(), seedText.empty() ? MenuArt::PALE_DIM : MenuArt::PALE, 1, 1.05f);
     if (seedFocus && (int)(now * 2) % 2 == 0)
       ui.rect((float)field.x + 14 + ui.textW(shown.c_str(), 1.05f), (float)field.y + 10, 2, ui.lineH, MenuArt::SAND);
     if (ui.over((float)field.x, (float)field.y, (float)field.w, (float)field.h) && ui.mPressed) {

@@ -199,8 +199,19 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     case WM_KEYDOWN:
-      if (!(l & (1 << 30))) startMenu.key = (int)w;
+      if (!(l & (1 << 30))) {
+        // Escape while typing the seed only leaves the field; any other key is for the menu
+        if (startMenu.typing() && w == VK_ESCAPE) startMenu.typeChar(27);
+        else startMenu.key = (int)w;
+      }
       return 0;
+    case WM_CHAR:
+      // typing a world seed into the Survival screen
+      if (startMenu.typing()) {
+        startMenu.typeChar((wchar_t)w);
+        return 0;
+      }
+      break;
   }
   return DefWindowProcW(h, m, w, l);
 }
@@ -312,7 +323,10 @@ static void menu() {
   ui.end();
   SwapBuffers(hdc);
   if (go == StartMenu::QUIT) running = false;
-  if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) play(go == StartMenu::SURVIVAL);
+  if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) {
+    beachmap::setSeed(go == StartMenu::SURVIVAL ? startMenu.seedHash() : 0);
+    play(go == StartMenu::SURVIVAL);
+  }
 }
 
 static void pump() {
@@ -339,8 +353,7 @@ static void frames(int n) {
   }
 }
 
-static void click(int button) {
-  const StartMenu::Box b = StartMenu::Layout(ui.wide(), ui.tall()).button(button);
+static void clickBox(const StartMenu::Box& b) {
   ui.px = int((b.x + b.w / 2) * ui.scale);
   ui.py = int((b.y + b.h / 2) * ui.scale);
   ui.mDown = ui.mPressed = true;
@@ -348,6 +361,17 @@ static void click(int button) {
   ui.mDown = false;
   ui.mReleased = true;
   frames(1);
+}
+
+static void click(int button) {
+  clickBox(StartMenu::Layout(ui.wide(), ui.tall()).button(button));
+}
+
+// open a game from the home screen: its card, then the mode screen's launch button
+static void startGame(int go) {
+  click(go);
+  frames(1);  // let the mode screen draw, so startBox_ is the launch button
+  clickBox(startMenu.startBox_);
 }
 
 // --shot: the start menu and its pages, docs\native_menu*.png
@@ -370,6 +394,17 @@ static void shootMenu() {
   at(l.button(StartMenu::SURVIVAL).x + 60.f, l.cards + 60.f);
   wait(0.4);
   screenshot(L"native_menu_card");
+  // the two mode screens
+  click(StartMenu::SURVIVAL);
+  wait(0.4);
+  screenshot(L"native_menu_survival");
+  startMenu.key = VK_ESCAPE;
+  frames(1);
+  click(StartMenu::PLAY);
+  wait(0.4);
+  screenshot(L"native_menu_sandbox");
+  startMenu.key = VK_ESCAPE;
+  frames(1);
   const struct {
     int page;
     const wchar_t* name;
@@ -435,14 +470,14 @@ static void runTests(const wchar_t* line) {
     if (const wchar_t* at = wcsstr(line, t.word)) {
       frames(3);
       screenshot(L"screen_main");
-      click(StartMenu::PLAY);
+      startGame(StartMenu::PLAY);
       std::string log = playing ? wcsstr(line, L" modes") ? "" : t.run(at + wcslen(t.word)) : "The planet FAILED: " + msg;
       if (playing) stopPlaying();
       frames(3);
       screenshot(L"screen_back");
       if (wcsstr(t.word, L" menu")) {
         const double from = now();
-        click(StartMenu::PLAY);
+        startGame(StartMenu::PLAY);
         char b[120];
         snprintf(b, sizeof b, "Back into the same planet after %.2f s %s\n", now() - from,
                  playing && now() - from < 5 ? "ok" : "FAILED");
@@ -451,7 +486,7 @@ static void runTests(const wchar_t* line) {
         // the other game, and back
         for (int go : { StartMenu::SURVIVAL, StartMenu::PLAY }) {
           const double t0 = now();
-          click(go);
+          startGame(go);
           snprintf(b, sizeof b, "%s after %.2f s %s\n", go == StartMenu::SURVIVAL ? "Into Survival" : "Back to the Sandbox", now() - t0,
                    playing && beachmap::wild() == (go == StartMenu::SURVIVAL) ? "ok" : "FAILED");
           log += b;
