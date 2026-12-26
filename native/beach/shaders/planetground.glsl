@@ -6,6 +6,7 @@ const uint OSEED[28] = uint[](0x5f3759dfu, 0xfd6ed398u, 0x9ba64d51u, 0x39ddc70au
                               0x5f3759d1u, 0x5f3759d2u, 0x5f3759d3u, 0x5f3759d4u, 0x5f3759e4u, 0x5f3671f4u, 0x318de8c0u,
                               0x741c15a2u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x2f1b3c77u, 0x66d1a9e3u, 0x39c5e1b7u,
                               0x1e3779b1u, 0x5bd1e995u, 0x0c2f3a71u, 0x7a41d20fu);
+uint gseed(int k) { return OSEED[k] ^ uint(PL.seed.x); }  // the world's seed, 0 for the default land
 const float OAMP[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
 // the survival planet (planet.h, AWILD and the others)
 #define WILD (PL.ices.w == 1)
@@ -34,7 +35,7 @@ vec4 latNoise(ivec3 I, vec3 q, float f, uint s) {  // I: whole cells, q: the res
   return vec4(mix(r.x, r.y, w.y), f * vec3(mix(rx.x, rx.y, w.y), (r.y - r.x) * dw.y, mix(rz.x, rz.y, w.y)));
 }
 
-vec4 planetNoise(int k, vec3 dl) { return latNoise(PL.I[k], PL.F[k] + PL.f[k] * dl, PL.f[k], OSEED[k]); }
+vec4 planetNoise(int k, vec3 dl) { return latNoise(PL.I[k], PL.F[k] + PL.f[k] * dl, PL.f[k], gseed(k)); }
 
 // gullies: stripes that run down the slope, on the lattice of octave k with a point jittered in each cell. across: unit, along
 // the contour. .x -1..1, .yzw its slope per radius (the weights' own slope left out, in planet.h too). planet.h gully() is the
@@ -44,7 +45,7 @@ vec4 gully(int k, vec3 dl, vec3 across) {
   vec3 q = PL.F[k] + f * dl, b = floor(q), u = q - b;
   ivec3 i = PL.I[k] + ivec3(b);
   vec3 w = u * u * u * (u * (6.0 * u - 15.0) + 10.0);
-  uint s = OSEED[k] ^ 0x6a09e667u;
+  uint s = gseed(k) ^ 0x6a09e667u;
   float v = 0.0;
   vec3 dv = vec3(0.0);
   for (int c = 0; c < 8; c++) {
@@ -289,7 +290,7 @@ Earth moonAt(bool ball, vec3 a, float foot) {
     eSeen = s;
     vec3 q = a * f;
     vec3 b = floor(q);
-    y += (ball ? craters(ivec3(b), q - b, f, OSEED[k]) : craters(PL.I[k], PL.F[k] + q, f, OSEED[k])) * s *
+    y += (ball ? craters(ivec3(b), q - b, f, OSEED[k]) : craters(PL.I[k], PL.F[k] + q, f, gseed(k))) * s *
          (c < 3   ? 1.0 - 0.75 * m
           : c < 5 ? 1.0 - 0.4 * m
                   : 1.0);

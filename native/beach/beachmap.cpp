@@ -322,6 +322,10 @@ static void loading(int done, int all) {
 
 bool wild() { return planet::wild; }
 
+void setSeed(uint32_t seed) { planet::worldSeed = seed; }
+
+uint32_t seed() { return planet::worldSeed; }
+
 int window() { return (int)set_[Settings::WINDOW]; }
 
 bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool changed, bool survival, std::string& err) {

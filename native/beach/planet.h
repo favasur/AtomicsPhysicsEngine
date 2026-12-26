@@ -124,6 +124,9 @@ constexpr uint32_t SEED[OCT] = { 0x5f3759dfu, 0xfd6ed398u, 0x9ba64d51u, 0x39ddc7
                                  0x5f3759d1u, 0x5f3759d2u, 0x5f3759d3u, 0x5f3759d4u, 0x5f3759e4u, 0x5f3671f4u, 0x318de8c0u,
                                  0x741c15a2u, 0x11u,       0x12u,       0x13u,       0x14u,       0x15u,       0x16u,
                                  0x2f1b3c77u, 0x66d1a9e3u, 0x39c5e1b7u, 0x1e3779b1u, 0x5bd1e995u, 0x0c2f3a71u, 0x7a41d20fu };
+// an optional world seed for Survival, XORed into every octave on both the processor and the card. 0 is the default world.
+inline uint32_t worldSeed = 0;
+inline uint32_t seedOf(int k) { return SEED[k] ^ worldSeed; }
 
 inline uint32_t hash(uint32_t v) {
   v ^= v >> 16;
@@ -143,7 +146,7 @@ inline double noise(int k, D3 n, D3* slope = nullptr) {
   for (int i = 0; i < 3; i++) dw[i] = 30 * u[i] * u[i] * (u[i] - 1) * (u[i] - 1);
   for (int c = 0; c < 8; c++) {
     const int a = c & 1, b = c >> 1 & 1, d = c >> 2;
-    const uint32_t h = hash(SEED[k] ^ hash(uint32_t(x + a) + 0x9e3779b9u) ^ hash(uint32_t(y + b) + 0x85ebca6bu) ^
+    const uint32_t h = hash(seedOf(k) ^ hash(uint32_t(x + a) + 0x9e3779b9u) ^ hash(uint32_t(y + b) + 0x85ebca6bu) ^
                             hash(uint32_t(z + d) + 0xc2b2ae35u));
     const double v = h * (2.0 / 4294967295.0) - 1, A = a ? w[0] : 1 - w[0], B = b ? w[1] : 1 - w[1], D = d ? w[2] : 1 - w[2];
     r += v * A * B * D;
@@ -162,7 +165,7 @@ inline double gully(int k, D3 n, D3 across, D3* slope) {
   const double u[3] = { v.x - x, v.y - y, v.z - z };
   double w[3];
   for (int i = 0; i < 3; i++) w[i] = u[i] * u[i] * u[i] * (u[i] * (6 * u[i] - 15) + 10);
-  const uint32_t s = SEED[k] ^ 0x6a09e667u;
+  const uint32_t s = seedOf(k) ^ 0x6a09e667u;
   double r = 0;
   D3 dv;
   constexpr double TAU = 6.283185307179586;
@@ -233,7 +236,7 @@ inline double craters(int k, D3 n) {
   const int i[3] = { (int)b[0], (int)b[1], (int)b[2] };
   for (int c = 0; c < 8; c++) {
     const int o[3] = { c & 1, c >> 1 & 1, c >> 2 };
-    const uint32_t h = hash(SEED[k] ^ hash(uint32_t(i[0] + o[0]) + 0x9e3779b9u) ^ hash(uint32_t(i[1] + o[1]) + 0x85ebca6bu) ^
+    const uint32_t h = hash(seedOf(k) ^ hash(uint32_t(i[0] + o[0]) + 0x9e3779b9u) ^ hash(uint32_t(i[1] + o[1]) + 0x85ebca6bu) ^
                             hash(uint32_t(i[2] + o[2]) + 0xc2b2ae35u)),
                    g = hash(h + 0x9e3779b9u);
     if ((g & 255) > 150) continue;
@@ -571,9 +574,10 @@ struct Gpu {
   int32_t voxI[6][4], voxNow[24][4], voxOn[4];
   float worlds[2][4];
   float floors[48][4];  // survival: what stands on the ground there, x, -, z, how far nothing grows; propN[2] of them
+  int32_t seed[4];  // world seed, 0 for the default land; XORed into the noise seeds on both sides
 };
 
-static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768);
+static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1469,6 +1473,7 @@ struct World {
       g.F[k][2] = float(v.z - b[2]);
       g.f[k] = (float)FREQ[k];
     }
+    g.seed[0] = (int32_t)worldSeed;
     static const double T[6] = { 7.1, 5.6, 4.4, 3.5, 2.8, 2.2 };
     for (int i = 0; i < 6; i++) {
       const double k = 2 * PI / (T[i] * 8.86) * R;

@@ -68,4 +68,5 @@ layout(buffer_reference, scalar) buffer Planet {
   ivec4 voxOn;  // 1 = this is one; which bodies the next two are
   vec4 worlds[2];  // other bodies in the sky, besides g.moon: the way there, sine of half their width
   vec4 floors[48];  // survival: what somebody built on the ground, x, -, z, how far round it nothing grows; propN.z of them
+  ivec4 seed;  // world seed, 0 for the default land; XORed into the noise seeds on both sides
 };

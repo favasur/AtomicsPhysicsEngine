@@ -2,9 +2,21 @@
 // (game.h). The world is the one of the sandbox with other numbers, so ground, water, plants and fire are shared; what is new is
 // kept in struct Survival (survival.h).
 
+// name of the survival world, by its seed. The default world keeps its old file
+static std::wstring survivalStem() {
+  const uint32_t s = planet::worldSeed;
+  if (!s) return L"survival_1";
+  wchar_t b[32];
+  swprintf(b, std::size(b), L"survival_%08x", s);
+  return b;
+}
+
 // from one game to the other. The world you leave is saved
 void Game::mode(bool survival) {
-  if (survival == planet::wild) return;
+  static uint32_t seedWas = 0;
+  const uint32_t seed = survival ? planet::worldSeed : 0;
+  if (survival == planet::wild && (!survival || seed == seedWas)) return;
+  seedWas = seed;
   const bool had = beach.world && beach.vk;
   if (had && beach.live()) closeWindow();
   W.save();
@@ -15,7 +27,7 @@ void Game::mode(bool survival) {
   if (survival) planet::survive();
   else planet::thrive();
   for (Lost& l : lost) l = {};
-  if (!testing) W.load(docs + (survival ? L"\\..\\saves\\survival_1.bin" : L"\\..\\saves\\planet_5_5f3759df.bin"));
+  if (!testing) W.load(docs + (survival ? L"\\..\\saves\\" + survivalStem() + L".bin" : L"\\..\\saves\\planet_5_5f3759df.bin"));
   seat = -1;
   mapOpen = beach.indoors = false;
   if (!survival && surv) {
@@ -77,7 +89,7 @@ void Game::startSurvival() {
   pitch = -0.04f;
 }
 
-std::wstring Game::survivalFile() const { return testing ? L"" : docs + L"\\..\\saves\\survival_1.txt"; }
+std::wstring Game::survivalFile() const { return testing ? L"" : docs + L"\\..\\saves\\" + survivalStem() + L".txt"; }
 
 void Game::saveSurvival() {
   if (!surv || !planet::wild) return;
