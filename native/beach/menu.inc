@@ -70,6 +70,50 @@ void Game::options(Globals& g) {
     g.opt[7][2] -= 0.10f;
     g.opt[7][3] = std::min(1.f, g.opt[7][3] + 0.35f);
   }
+  // Sand flow model from the lattice physics module. Cold worlds use pore ice: no capillary cohesion, no soaking or
+  // drainage, and ice-density pore fill. Temperate worlds use liquid water at room temperature.
+  {
+    static const sandbox::SandFlowParameters temperate = sandbox::sandFlowParameters(sandbox::RoomTemperatureK);
+    static const sandbox::SandFlowParameters ice = sandbox::sandFlowParameters(265.0);
+    const bool frozen = planet::body == 2 || (planet::body == 0 && planet::clime(under()).cold > 0.5);
+    const sandbox::SandFlowParameters& sp = frozen ? ice : temperate;
+    const float a[4] = { (float)sp.dryFrictionCoefficient, (float)sp.saturatedFrictionCoefficient,
+                         (float)sp.capillaryFrictionCoefficient, (float)sp.dryBulkDensityKgM3 };
+    const float b[4] = { (float)sp.saturatedBulkDensityKgM3, (float)sp.wettingRatePerS, (float)sp.dryingRatePerS,
+                         (float)sp.soakedDryingRatePerS };
+    const float c[4] = { (float)sp.capillaryCohesionPa, 0.0f, 0.0f, 0.0f };
+    memcpy(g.sandA, a, sizeof a);
+    memcpy(g.sandB, b, sizeof b);
+    memcpy(g.sandC, c, sizeof c);
+  }
+  // Water flow model from the same lattice physics module. A frozen world holds water at an ice-shelf underside
+  // temperature (265 K) so existing ice stays frozen and holes refreeze. Other worlds run from 20 C to 1 C as the
+  // climate cools, crossing the 4 C density maximum; colder water is more viscous and flows more slowly.
+  {
+    const double cold = planet::body == 2 ? 1.0
+                        : planet::body == 0 ? std::clamp(planet::clime(under()).cold, 0.0, 1.0)
+                                            : 0.0;
+    const bool frozen = planet::body == 2 || (planet::body == 0 && cold > 0.5);
+    static double cachedT = -1.0;
+    static sandbox::WaterFlowParameters wp;
+    const double waterT = frozen ? 265.0 : 293.15 - 19.0 * std::min(cold, 0.5) / 0.5;
+    if (std::fabs(waterT - cachedT) > 1.0e-3) {
+      wp = sandbox::waterFlowParameters(waterT);
+      cachedT = waterT;
+    }
+    const float wa[4] = { (float)wp.viscosityPaS, (float)wp.referenceViscosityPaS, (float)wp.densityKgM3,
+                          (float)wp.surfaceTensionNPerM };
+    const float wb[4] = { (float)wp.iceDensityKgM3, (float)wp.iceExpansionRatio, (float)wp.meltingPointK,
+                          (float)wp.boilingPointK };
+    const float wc[4] = { (float)wp.latentHeatFusionJPerKg, (float)wp.latentHeatVaporizationJPerKg,
+                          (float)wp.densityMaxTemperatureK, (float)wp.densityMaxKgM3 };
+    const float wd[4] = { (float)wp.densityCurvaturePerK2, (float)waterT, (float)wp.freezeRatePerS,
+                          (float)wp.meltRatePerS };
+    memcpy(g.waterA, wa, sizeof wa);
+    memcpy(g.waterB, wb, sizeof wb);
+    memcpy(g.waterC, wc, sizeof wc);
+    memcpy(g.waterD, wd, sizeof wd);
+  }
   g.lens[0] = 0.014f * s[S::FOCUS];
   g.lens[1] = focusAt;
   g.opt[8][2] = waveHigh;

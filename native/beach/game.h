@@ -888,6 +888,7 @@ struct Game {
   bool stationNear(int shape, float far_) const;
   bool stationSeen(Station& out, int shape) const;
   float stationGlow(const Vec3& at) const;
+  float generatorGlow(const Survival::Thing& t) const;
   float sunUp(float a) const;
   void sleepAt();
   void sparks(Vec3 at, int n, bool steam);
@@ -897,6 +898,7 @@ struct Game {
   void openPage(int page);
   bool forgeReach(bool doIt, std::string& words);
   void forgeTick(float dt);
+  void powerTick(float dt);
   std::vector<Thing> forgeThings();
   bool goalDone(int i) const;
   const char* goalWords() const;

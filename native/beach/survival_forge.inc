@@ -1,13 +1,40 @@
 // The stations and what is done at them: fire and charcoal, furnace, anvil, bench, rack, chest, bed; clay, the lantern, the
 // journal and the quiet goals. Part of struct Game (game.h).
 
+// Real thermal budgets of the forge: a one-kilogram charge, its sensible heat, its latent heat plateau, and
+// heat loss to the room. The timings keep the old game balance (copper near 18 s, iron near 25 s).
+namespace {
+constexpr double ForgeAmbientK = sandbox::RoomTemperatureK;
+constexpr double ForgeTargetK = 1000.0;  // iron glows brightly at this working temperature
+constexpr double ForgePowerW = 110000.0;
+constexpr double ForgeLossWPerK = 15.0;
+constexpr double QuenchLossWPerK = 3000.0;
+constexpr double ChargeMassKg = 1.0;
+constexpr double FurnacePowerW = 33000.0;
+constexpr double FurnaceLossWPerK = 2.0;
+
+sandbox::Substance chargeSubstance(int ore) {
+  if (ore == Survival::IRON) return sandbox::Substance::Iron;
+  if (ore == Survival::SAND) return sandbox::Substance::Silica;
+  return sandbox::Substance::Copper;
+}
+
+float workHeatFromK(double t) {
+  return float(std::clamp((t - ForgeAmbientK) / (ForgeTargetK - ForgeAmbientK), 0.0, 1.0));
+}
+
+double workKFromHeat(float h) {
+  return ForgeAmbientK + std::clamp(double(h), 0.0, 1.0) * (ForgeTargetK - ForgeAmbientK);
+}
+}  // namespace
+
 // ---- the stations: pieces you built. Their state is kept by where they stand
 
 std::vector<Game::Station> Game::stations() const {
   const Sv& s = *surv;
   std::vector<Station> out;
   for (const Sv::Piece& p : s.pieces) {
-    if (p.shape < Sv::B_WORKBENCH || p.shape > Sv::B_RACK) continue;
+    if ((p.shape < Sv::B_WORKBENCH || p.shape > Sv::B_RACK) && p.shape != Sv::B_GENERATOR) continue;
     const Sv::House& h = s.houses[p.house];
     Station o;
     o.shape = p.shape;
@@ -24,7 +51,7 @@ std::vector<Game::Station> Game::stations() const {
   }
   // the ones built from the strip stand free
   for (const Sv::Thing& t : s.things) {
-    if (t.shape < Sv::B_WORKBENCH || t.shape > Sv::B_RACK) continue;
+    if ((t.shape < Sv::B_WORKBENCH || t.shape > Sv::B_RACK) && t.shape != Sv::B_GENERATOR) continue;
     Station o;
     o.shape = t.shape;
     thingAt(t, o.at, o.turn);
@@ -141,7 +168,7 @@ void Game::startForge(int shape) {
   // taken out of a fire that burns close by, it comes hot
   for (const Station& o : stations())
     if (o.shape == Sv::B_FURNACE && std::hypot(o.at.x - at.at.x, o.at.z - at.at.z) < 5 && s.furnaces[o.key].heat > 0.6f)
-      s.work.heat = 1;
+      s.work.heat = 1, s.work.tempT = ForgeTargetK;
   s.hand = Sv::HAMMER;
   s.building = -1;
   tell(s.work.heat > 0 ? "The glowing bar is on the anvil. Look at it and hold LMB."
@@ -166,7 +193,9 @@ bool Game::forgeBlow() {
   w.progress = std::min(1.f, w.progress + 1.001f / Sv::FORGE[w.shape].blows);
   sound.clang = (0.55f + 0.45f * w.heat) * loud();
   sparks(top, 6 + int(14 * w.heat), false);
-  w.heat = std::max(0.f, w.heat - 0.028f);
+  if (w.tempT < 0) w.tempT = workKFromHeat(w.heat);
+  w.tempT = std::max(ForgeAmbientK, w.tempT - 0.028 * (ForgeTargetK - ForgeAmbientK));
+  w.heat = workHeatFromK(w.tempT);
   if (w.progress >= 1) {
     w.quench = 2.2f;
     sound.hiss = loud();
@@ -324,6 +353,29 @@ bool Game::forgeReach(bool doIt, std::string& words) {
     } else
       words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + pct(f.done))
                           : "Furnace: two lumps of ore make a bar, sand makes glass. It burns charcoal";
+  } else if (o.shape == Sv::B_GENERATOR) {
+    Sv::Generator& g = s.generators[o.key];
+    if (g.on) {
+      words = "E  stop the generator   " + pct(g.output);
+      if (doIt) {
+        g.on = false;
+        sound.creak = 0.2f * loud();
+      }
+    } else if (g.burn > 0) {
+      words = "E  start the generator   wire " + std::to_string(int(g.wireT - 273.15f)) + " C";
+      if (doIt) {
+        g.on = true;
+        sound.thud = 0.3f * loud();
+      }
+    } else if (s.have[Sv::CHARCOAL]) {
+      words = "E  put in charcoal and start the generator";
+      if (doIt) {
+        s.have[Sv::CHARCOAL] = std::max(0, s.have[Sv::CHARCOAL] - 1);
+        g.burn = 90;
+        g.on = true;
+        sound.thud = 0.3f * loud();
+      }
+    } else words = "A generator. It burns charcoal and lights its coil";
   }
   return true;
 }
@@ -339,29 +391,78 @@ void Game::forgeTick(float dt) {
       f.coal += 2;
     }
   Sv::Work& w = s.work;
+  if (w.shape >= 0) {
+    // A manual or old-save change of heat takes over the physical temperature.
+    if (w.tempT < 0) w.tempT = workKFromHeat(w.heat);
+    else if (std::fabs(w.heat - workHeatFromK(w.tempT)) > 0.08f) w.tempT = workKFromHeat(w.heat);
+  }
   for (auto& [key, f] : s.furnaces) {
     const bool heats = w.shape >= 0 && w.fire == key, wanted = f.ores >= 2 || heats;
     if (f.burn <= 0 && f.fuel > 0 && wanted) f.fuel--, f.burn = 30;
     if (f.burn > 0) f.burn -= dt, f.heat = std::min(1.f, f.heat + dt / 8);
     else f.heat = std::max(0.f, f.heat - dt / 25);
     const int bar = Sv::smelted(f.ore);
-    if (f.ores >= 2 && f.heat > 0.7f && f.burn > 0 && (!f.outs || f.out == bar) &&
-        (f.done += dt / (f.ore == Sv::IRON ? 25.f : 18.f)) >= 1) {
-      f.done = 0;
-      f.ores -= 2;
-      f.out = bar;
-      f.outs++;
-      if (!f.ores) f.ore = -1;
+    const bool canSmelt = f.ore >= 0 && f.ores >= 2 && (!f.outs || f.out == bar);
+    if (canSmelt) {
+      const sandbox::Substance sub = chargeSubstance(f.ore);
+      const sandbox::BulkProperties bp = sandbox::bulkProperties(sub, ForgeAmbientK);
+      const double meltK = bp.meltingPointK, latent = bp.latentHeatFusionJPerKg;
+      if (f.chargeT < 0) f.chargeT = ForgeAmbientK, f.melted = 0, f.done = 0;
+      sandbox::ThermalBody cold(sub, ChargeMassKg, ForgeAmbientK);
+      sandbox::ThermalBody liquid(sub, ChargeMassKg, meltK);
+      liquid.addHeat(ChargeMassKg * latent);
+      const double h0 = cold.enthalpyJ(), h1 = liquid.enthalpyJ();
+      sandbox::ThermalBody charge(sub, ChargeMassKg, std::clamp(f.chargeT, 1.0, sandbox::ThermalBody::MaxTemperatureK));
+      if (f.melted > 0 && f.chargeT <= meltK + 1e-6) {
+        charge.setTemperature(meltK);
+        charge.addHeat(ChargeMassKg * latent * std::clamp(f.melted, 0.0, 1.0));
+      }
+      const bool hot = f.heat > 0.7f && f.burn > 0;
+      charge.step(ForgeAmbientK, dt, FurnaceLossWPerK, hot ? FurnacePowerW * f.heat : 0.0);
+      f.chargeT = charge.temperatureK();
+      f.melted = (charge.temperatureK() <= meltK + 1e-3)
+                     ? charge.meltedFraction()
+                     : (charge.phase() == sandbox::MatterPhase::Liquid ? 1.0 : 0.0);
+      f.done = h1 > h0 ? float(std::clamp((charge.enthalpyJ() - h0) / (h1 - h0), 0.0, 1.0)) : 0.f;
+      if (hot && f.done >= 1.f) {
+        f.done = 0;
+        f.ores -= 2;
+        f.out = bar;
+        f.outs++;
+        f.chargeT = -1;
+        f.melted = 0;
+        if (!f.ores) f.ore = -1;
+      }
+    } else if (f.ores < 2) {
+      f.chargeT = -1, f.melted = 0, f.done = 0;
     }
-    if (heats && f.heat > 0.6f && (w.fireT += dt) > 3) {
-      w.fire = 0;
-      w.heat = 1;
-      sound.clang = 0.2f * loud();
-      tell("The bar glows. To the anvil with it.", 2.5f);
-    } else if (heats && !f.fuel && f.burn <= 0) w.fire = 0;  // the fire died under it
+    if (heats) {
+      if (f.heat > 0.6f) {
+        w.fireT += dt;
+        sandbox::ThermalBody barBody(sandbox::Substance::Iron, ChargeMassKg,
+                                     std::clamp(w.tempT, 1.0, sandbox::ThermalBody::MaxTemperatureK));
+        barBody.step(ForgeAmbientK, dt, ForgeLossWPerK, ForgePowerW * f.heat);
+        w.tempT = barBody.temperatureK();
+        w.heat = workHeatFromK(w.tempT);
+        if (w.heat >= 0.95f && w.fireT >= 2.5f) {
+          w.fire = 0;
+          w.tempT = ForgeTargetK;
+          w.heat = 1;
+          sound.clang = 0.2f * loud();
+          tell("The bar glows. To the anvil with it.", 2.5f);
+        }
+      } else if (!f.fuel && f.burn <= 0) w.fire = 0;  // the fire died under it
+    }
   }
   if (w.shape >= 0) {
-    if (!w.fire) w.heat = std::max(0.f, w.heat - dt / (w.quench > 0 ? 1.5f : 45.f));
+    if (!w.fire) {
+      // An iron bar cools to the room; quenching cools it fast in the trough.
+      sandbox::ThermalBody barBody(sandbox::Substance::Iron, ChargeMassKg,
+                                   std::clamp(w.tempT, 1.0, sandbox::ThermalBody::MaxTemperatureK));
+      barBody.step(ForgeAmbientK, dt, w.quench > 0 ? QuenchLossWPerK : ForgeLossWPerK, 0.0);
+      w.tempT = barBody.temperatureK();
+      w.heat = workHeatFromK(w.tempT);
+    }
     if (w.quench > 0) {
       for (const Station& o : stations())
         if (o.key == w.anvil && any(0, 1) < dt * 14) sparks(add(o.at, { 0, Sv::ANVIL_TOP, 0 }), 1, true);
@@ -429,8 +530,7 @@ std::vector<Game::Thing> Game::forgeThings() {
         if (f.heat > 0.05f) out.push_back({ hearth, facing(o.turn), 0, 0, 0, 0, f.heat });  // kind 0: a light only
       }
       if (w.shape >= 0 && w.fire == o.key)
-        out.push_back({ hearth, facing(o.turn), Sv::M_HOTBAR, 1, 3, std::min(w.progress, 0.999f) + 2 * w.shape,
-                        std::min(1.f, w.heat + w.fireT / 3) });
+        out.push_back({ hearth, facing(o.turn), Sv::M_HOTBAR, 1, 3, std::min(w.progress, 0.999f) + 2 * w.shape, w.heat });
     } else if (o.shape == Sv::B_ANVIL && w.shape >= 0 && !w.fire && w.anvil == o.key)
       out.push_back({ add(o.at, { 0, Sv::ANVIL_TOP, 0 }), facing(o.turn), Sv::M_HOTBAR, 1, 3,
                       std::min(w.progress, 0.999f) + 2 * w.shape, w.heat });

@@ -6,6 +6,8 @@ add_library(sandbox STATIC
   geology.cpp
   interaction.cpp
   inventory.cpp
+  material_physics.cpp
+  power_grid.cpp
   prospect.cpp
   raycast.cpp
   recipes.cpp

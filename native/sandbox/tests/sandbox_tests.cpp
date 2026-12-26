@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "interaction.h"
 #include "inventory.h"
 #include "material.h"
+#include "power_grid.h"
 #include "prospect.h"
 #include "raycast.h"
 #include "recipes.h"
@@ -104,7 +106,7 @@ uint32_t itemCount(const std::vector<sandbox::RecipeItem>& items, sandbox::Mater
 }
 
 // Planet adapter with a chosen radius for the geology tests. It only needs the methods the geology code uses.
-class RadiusWorld final : public sandbox::WorldAdapter {
+class RadiusWorld : public sandbox::WorldAdapter {
  public:
   RadiusWorld(double radius, int body) : radius_(radius), body_(body) {}
   int body() const override { return body_; }
@@ -137,6 +139,24 @@ class RadiusWorld final : public sandbox::WorldAdapter {
  private:
   double radius_;
   int body_;
+};
+
+class CountingRadiusWorld final : public RadiusWorld {
+ public:
+  CountingRadiusWorld(double radius, int body) : RadiusWorld(radius, body) {}
+  int body() const override {
+    bodyCalls++;
+    return RadiusWorld::body();
+  }
+  double radius() const override {
+    radiusCalls++;
+    return RadiusWorld::radius();
+  }
+  void planetPoint(const sandbox::PlanetAnchor& a, double& x, double& y, double& z) const override {
+    pointCalls++;
+    RadiusWorld::planetPoint(a, x, y, z);
+  }
+  mutable int bodyCalls = 0, radiusCalls = 0, pointCalls = 0;
 };
 
 sandbox::D3 dir3(double x, double y, double z) {
@@ -1082,6 +1102,48 @@ void testPitKilnAndSmelting() {
               poor.count(CraftItem::CopperBar) == 0,
           "one-call crucible smelting without the vessel fails and consumes nothing");
   }
+
+  // Smelting is driven by sensible and latent heat: copper and iron reach their real melting points only after
+  // absorbing their full thermal budget.
+  for (const SmeltRecipe& rule : SmeltRules) {
+    if (rule.ore != Material::CopperOre && rule.ore != Material::IronOre) continue;
+    ItemLedger l;
+    l.add(rule.ore, rule.oreCount);
+    l.add(Material::Wood, rule.fuelWood);
+    if (rule.vessel != CraftItem::None) l.add(rule.vessel, 1);
+    SmeltState state;
+    const Substance substance = rule.ore == Material::IronOre ? Substance::Iron : Substance::Copper;
+    const BulkProperties props = bulkProperties(substance, RoomTemperatureK);
+    check(startSmelting(rule.method, rule.ore, l, state) == SmeltError::None && state.charge.valid() &&
+              near(state.temperatureK(), RoomTemperatureK, 1e-9) && state.meltedFraction() == 0.0,
+          "a smelt charge starts cold at room temperature");
+    advanceSmelting(state, rule.seconds * 0.5);
+    check(state.temperatureK() > RoomTemperatureK + 100.0 && state.temperatureK() < props.meltingPointK &&
+              state.meltedFraction() == 0.0,
+          "half the smelt time brings the charge sensible heat but no melt yet");
+    advanceSmelting(state, rule.seconds * 0.5);
+    check(near(state.temperatureK(), props.meltingPointK, 1.0) && state.meltedFraction() >= 1.0 &&
+              state.done(),
+          "the smelt completes at the lattice melting point after its latent heat plateau");
+    check(near(rule.temperatureC, props.meltingPointK - 273.15, 1.0),
+          "the recipe smelt temperature matches the material physics melting point");
+  }
+  // The survival forge uses the same 1 kg charge, 33 kW furnace and 2 W/K loss. Check its melt times stay inside
+  // the existing survival test waits (copper bars within 60 s, iron bars within 90 s, glass within 60 s).
+  auto forgeMeltSeconds = [](Substance substance) {
+    ThermalBody body(substance, 1.0, RoomTemperatureK);
+    double t = 0.0;
+    while (body.meltedFraction() < 1.0 && t < 120.0) {
+      body.step(RoomTemperatureK, 0.25, 2.0, 33000.0);
+      t += 0.25;
+    }
+    return t;
+  };
+  const double copperMelt = forgeMeltSeconds(Substance::Copper), ironMelt = forgeMeltSeconds(Substance::Iron),
+               silicaMelt = forgeMeltSeconds(Substance::Silica);
+  check(copperMelt > 15.0 && copperMelt * 2.0 < 60.0 && ironMelt > copperMelt && ironMelt * 2.0 < 90.0 &&
+            silicaMelt < 60.0,
+        "forge thermal budgets keep copper, iron and glass smelts within the game's wait budgets");
 }
 
 void testBulkStore() {
@@ -4354,6 +4416,1518 @@ void testCaveMouthPortals() {
         "the combined portal mask keeps both generated cave mouths and store tunnel mouths");
 }
 
+sandbox::PlanetAnchor gridAnchor(double y, double z, double height = 0.0) {
+  return makeAnchor(1.0, y, z, height);
+}
+
+sandbox::PlanetAnchor gridNodeAnchor(const sandbox::GridNode& node) {
+  return sandbox::PlanetAnchor{ node.n.x, node.n.y, node.n.z, node.height };
+}
+
+double gridChordLength(const sandbox::WorldAdapter& world, const sandbox::PlanetAnchor& a,
+                       const sandbox::PlanetAnchor& b) {
+  double ax = 0, ay = 0, az = 0, bx = 0, by = 0, bz = 0;
+  world.planetPoint(a, ax, ay, az);
+  world.planetPoint(b, bx, by, bz);
+  const double dx = ax - bx, dy = ay - by, dz = az - bz;
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+sandbox::GridNode gridNodeAt(const sandbox::PlanetAnchor& anchor, sandbox::GridNodeKind kind) {
+  sandbox::GridNode node;
+  node.kind = kind;
+  node.n = sandbox::D3{ anchor.nx, anchor.ny, anchor.nz };
+  node.height = anchor.height;
+  return node;
+}
+
+double gridAreaForResistance(const sandbox::WorldAdapter& world, const sandbox::GridNode& a,
+                             const sandbox::GridNode& b, sandbox::Conductor conductor, double ohms) {
+  const double length = gridChordLength(world, gridNodeAnchor(a), gridNodeAnchor(b));
+  return sandbox::conductorResistivityOhmMeters(conductor) * length / ohms;
+}
+
+bool addGridWireWithArea(sandbox::PowerGrid& grid, uint64_t a, uint64_t b, sandbox::Conductor conductor,
+                         double area, double maxAmps, uint64_t* outId = nullptr, bool insulated = false,
+                         sandbox::Polarity polarity = sandbox::Polarity::Neutral) {
+  const sandbox::GridNode* na = grid.findNode(a);
+  if (na == nullptr) return false;
+  sandbox::GridWire wire;
+  wire.body = na->body;
+  wire.a = a;
+  wire.b = b;
+  wire.conductor = conductor;
+  wire.crossSectionM2 = area;
+  wire.maxCurrentAmps = maxAmps;
+  wire.insulated = insulated;
+  wire.polarity = polarity;
+  if (!grid.addWire(wire)) return false;
+  if (outId != nullptr) *outId = wire.id;
+  return true;
+}
+
+void testPowerGridSeriesParallel() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  GridNode loadA = gridNodeAt(gridAnchor(0.003, 0.0), GridNodeKind::Load);
+  loadA.resistanceOhms = 12.0;
+  loadA.maxCurrentAmps = 1000.0;
+  GridNode loadB = gridNodeAt(gridAnchor(0.003, 0.003), GridNodeKind::Load);
+  loadB.resistanceOhms = 8.0;
+  loadB.maxCurrentAmps = 1000.0;
+  check(grid.addNode(source, &err) && grid.addNode(loadA, &err) && grid.addNode(loadB, &err),
+        "power grid adds a source and two loads");
+  if (source.id == 0 || loadA.id == 0 || loadB.id == 0) return;
+
+  const double area1 = gridAreaForResistance(world, *grid.findNode(source.id), *grid.findNode(loadA.id),
+                                             Conductor::Copper, 2.0);
+  const double area2 = gridAreaForResistance(world, *grid.findNode(loadA.id), *grid.findNode(loadB.id),
+                                             Conductor::Copper, 4.0);
+  uint64_t w1 = 0, w2 = 0;
+  check(addGridWireWithArea(grid, source.id, loadA.id, Conductor::Copper, area1, 1000.0, &w1) &&
+            addGridWireWithArea(grid, loadA.id, loadB.id, Conductor::Copper, area2, 1000.0, &w2),
+        "power grid adds wires with target resistances for a series-parallel network");
+  if (w1 == 0 || w2 == 0) return;
+
+  check(grid.ensureSolved(world, &err), "the series-parallel network solves");
+  const GridNodeResult* rs = grid.nodeResult(source.id);
+  const GridNodeResult* ra = grid.nodeResult(loadA.id);
+  const GridNodeResult* rb = grid.nodeResult(loadB.id);
+  const GridWireResult* rw1 = grid.wireResult(w1);
+  const GridWireResult* rw2 = grid.wireResult(w2);
+  check(rs != nullptr && ra != nullptr && rb != nullptr && rw1 != nullptr && rw2 != nullptr,
+        "the series-parallel solve returns every node and wire result");
+  if (rs == nullptr || ra == nullptr || rb == nullptr || rw1 == nullptr || rw2 == nullptr) return;
+
+  check(near(rs->voltageVolts, 100.0) && near(rs->currentAmps, 12.5) && near(rs->heatWatts, 0.0),
+        "an ideal source holds 100 V and delivers the total 12.5 A");
+  check(near(ra->voltageVolts, 75.0) && near(ra->currentAmps, 6.25) && near(ra->heatWatts, 468.75),
+        "the parallel load at A sees 75 V, draws 6.25 A and heats at 468.75 W");
+  check(near(rb->voltageVolts, 50.0) && near(rb->currentAmps, 6.25) && near(rb->heatWatts, 312.5),
+        "the second parallel branch sees 50 V across load B and draws 6.25 A");
+  check(near(rw1->resistanceOhms, 2.0) && near(rw1->currentAmps, 12.5) && near(rw1->voltageDropVolts, 25.0) &&
+            near(rw1->heatWatts, 312.5),
+        "the 2 ohm series wire carries 12.5 A with a 25 V drop and 312.5 W of heat");
+  check(near(rw2->resistanceOhms, 4.0) && near(rw2->currentAmps, 6.25) && near(rw2->voltageDropVolts, 25.0) &&
+            near(rw2->heatWatts, 156.25),
+        "the 4 ohm branch wire carries 6.25 A with a 25 V drop and 156.25 W of heat");
+  check(near(rw1->currentAmps, ra->currentAmps + rw2->currentAmps, 1e-9),
+        "Kirchhoff current law holds at the parallel junction A");
+  check(near(rw1->heatWatts + rw2->heatWatts + ra->heatWatts + rb->heatWatts, rs->voltageVolts * rs->currentAmps,
+             1e-6),
+        "Joule heating of every wire and load equals the source power");
+
+  // A non-ideal source with 1 ohm internal resistance adds to the same 8 ohm external network: 9 ohm total.
+  check(grid.setSource(source.id, 100.0, 1.0, 0.0, &err) && grid.dirty() && !grid.solved(),
+        "changing source internal resistance marks the grid dirty");
+  check(grid.ensureSolved(world, &err), "the network with source internal resistance solves");
+  rs = grid.nodeResult(source.id);
+  ra = grid.nodeResult(loadA.id);
+  rb = grid.nodeResult(loadB.id);
+  rw1 = grid.wireResult(w1);
+  rw2 = grid.wireResult(w2);
+  const double totalCurrent = 100.0 / 9.0;
+  double totalHeat = 0.0;
+  if (rs != nullptr && ra != nullptr && rb != nullptr && rw1 != nullptr && rw2 != nullptr) {
+    totalHeat = rs->heatWatts + ra->heatWatts + rb->heatWatts + rw1->heatWatts + rw2->heatWatts;
+    check(near(rs->voltageVolts, 100.0 - totalCurrent) && near(rs->currentAmps, totalCurrent) &&
+              near(rs->heatWatts, totalCurrent * totalCurrent),
+          "the non-ideal source terminal sags to EMF - I*Rint and sheds I^2*Rint heat");
+    check(near(ra->voltageVolts, 6.0 * totalCurrent, 1e-9) && near(rb->voltageVolts, 4.0 * totalCurrent, 1e-9),
+          "load voltages divide across the internal resistance and external series-parallel network");
+    check(near(totalHeat, 100.0 * totalCurrent, 1e-6), "all Joule heat including source internal heat balances EMF power");
+  } else {
+    check(false, "the non-ideal source solve returns every result");
+  }
+}
+
+void testPowerGridLongWire() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 240.0;
+  GridNode load = gridNodeAt(gridAnchor(0.01, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 100.0;
+  load.maxCurrentAmps = 1000.0;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "long-wire source and load nodes are added");
+  if (source.id == 0 || load.id == 0) return;
+  const double area = 1e-6;
+  uint64_t wireId = 0;
+  check(addGridWireWithArea(grid, source.id, load.id, Conductor::Copper, area, 1000.0, &wireId),
+        "a thin copper long wire is added");
+  if (wireId == 0) return;
+  check(grid.ensureSolved(world, &err), "the long-wire divider solves");
+  const GridWireResult* wr = grid.wireResult(wireId);
+  const GridNodeResult* rl = grid.nodeResult(load.id);
+  const GridNodeResult* rs = grid.nodeResult(source.id);
+  if (wr == nullptr || rl == nullptr || rs == nullptr) {
+    check(false, "the long-wire solve returns source, load and wire results");
+    return;
+  }
+  const PlanetAnchor a = gridNodeAnchor(*grid.findNode(source.id));
+  const PlanetAnchor b = gridNodeAnchor(*grid.findNode(load.id));
+  const double expectedLength = gridChordLength(world, a, b);
+  const double dot = std::clamp(a.nx * b.nx + a.ny * b.ny + a.nz * b.nz, -1.0, 1.0);
+  const double analyticChord = 2.0 * world.radius() * std::sin(0.5 * std::acos(dot));
+  const double expectedResistance = conductorResistivityOhmMeters(Conductor::Copper) * expectedLength / area;
+  const double expectedCurrent = 240.0 / (expectedResistance + 100.0);
+  check(near(expectedLength, analyticChord, 1e-6) && near(wr->lengthMeters, expectedLength, 1e-9),
+        "wire length is the chord between the two planet points at the adapter radius");
+  check(near(wr->resistanceOhms, expectedResistance, 1e-9), "wire resistance follows rho * L / area");
+  check(near(wr->currentAmps, expectedCurrent, 1e-9) && near(wr->voltageDropVolts, expectedCurrent * expectedResistance, 1e-7) &&
+            near(wr->heatWatts, expectedCurrent * expectedCurrent * expectedResistance, 1e-6),
+        "the long wire carries the divider current and reports its drop and Joule heat");
+  check(near(rl->voltageVolts, expectedCurrent * 100.0) && near(rl->currentAmps, expectedCurrent) &&
+            near(rs->currentAmps, expectedCurrent),
+        "the load receives the divided voltage and both source and load share the loop current");
+  check(wr->voltageDropVolts > 20.0, "the long thin wire has a significant voltage drop");
+
+  Conductor mapped = Conductor::Copper;
+  check(conductorForOre(OreType::Copper, mapped) && mapped == Conductor::Copper &&
+            conductorForOre(OreType::Iron, mapped) && mapped == Conductor::Iron &&
+            !conductorForOre(OreType::Tin, mapped) && !conductorForOre(OreType::None, mapped),
+        "geology copper and iron ores map to the two grid conductors while tin is rejected");
+  check(IronResistivityOhmMeters > CopperResistivityOhmMeters,
+        "iron is more resistive than copper");
+}
+
+void testPowerGridTransformer() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 120.0;
+  GridNode load = gridNodeAt(gridAnchor(0.01, 0.01), GridNodeKind::Load);
+  load.resistanceOhms = 12.0;
+  load.maxCurrentAmps = 100.0;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "transformer source and load nodes are added");
+  if (source.id == 0 || load.id == 0) return;
+  IdealTransformer transformer;
+  transformer.primary = source.id;
+  transformer.secondary = load.id;
+  transformer.ratio = 0.1;
+  check(grid.addTransformer(transformer, &err) && transformer.id != 0, "a 0.1 step-down ideal transformer is added");
+  if (transformer.id == 0) return;
+  check(grid.ensureSolved(world, &err), "the transformer-coupled network solves");
+
+  const GridNodeResult* rs = grid.nodeResult(source.id);
+  const GridNodeResult* rl = grid.nodeResult(load.id);
+  check(rs != nullptr && rl != nullptr, "the transformer solve returns both winding terminal results");
+  if (rs != nullptr && rl != nullptr) {
+    check(near(rs->voltageVolts, 120.0) && near(rl->voltageVolts, 12.0),
+          "the 0.1 transformer steps the 120 V primary down to 12 V on the secondary");
+    check(near(rl->currentAmps, 1.0) && near(rl->heatWatts, 12.0),
+          "the 12 ohm secondary load draws 1 A and heats at 12 W");
+    check(near(rs->currentAmps, 0.1), "the primary draws 0.1 A for a 10:1 step-down");
+    check(near(rs->voltageVolts * rs->currentAmps, rl->voltageVolts * rl->currentAmps, 1e-9) &&
+              near(rs->voltageVolts * rs->currentAmps, rl->heatWatts, 1e-9),
+          "ideal transformer primary and secondary power balance");
+  }
+
+  check(grid.setTransformerRatio(transformer.id, 2.0, &err) && grid.dirty(), "changing transformer ratio dirties the grid");
+  check(grid.ensureSolved(world, &err), "the step-up transformer network solves");
+  rs = grid.nodeResult(source.id);
+  rl = grid.nodeResult(load.id);
+  if (rs != nullptr && rl != nullptr) {
+    check(near(rl->voltageVolts, 240.0) && near(rl->currentAmps, 20.0) && near(rl->heatWatts, 4800.0),
+          "ratio 2 steps the secondary up to 240 V and the load draws 20 A");
+    check(near(rs->currentAmps, 40.0) && near(rs->voltageVolts * rs->currentAmps, rl->heatWatts, 1e-6),
+          "a step-up transformer draws 40 A at 120 V for 4800 W secondary power");
+  } else {
+    check(false, "the step-up transformer solve returns both results");
+  }
+
+  IdealTransformer bad = transformer;
+  bad.id = 0;
+  bad.secondary = bad.primary;
+  check(!grid.addTransformer(bad, &err), "a transformer with equal primary and secondary nodes is rejected");
+  check(grid.removeTransformer(transformer.id, &err) && grid.dirty() && !grid.solved() &&
+            grid.findTransformer(transformer.id) == nullptr && grid.nodeResult(load.id) == nullptr,
+        "removing the transformer dirties the grid and clears its result");
+  check(!grid.removeTransformer(transformer.id, &err) && !grid.removeTransformer(999999, &err),
+        "removing an unknown transformer fails without changing the grid");
+  check(grid.ensureSolved(world, &err) && grid.findNode(load.id) != nullptr &&
+            near(grid.nodeResult(load.id)->voltageVolts, 0.0),
+        "with the transformer removed the load is unreferenced and rests at zero volts");
+}
+
+void testPowerGridTopologyAndCache() {
+  using namespace sandbox;
+  CountingRadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  GridNode load = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 4.0;
+  load.maxCurrentAmps = 1000.0;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "cache test source and load are added");
+  if (source.id == 0 || load.id == 0) return;
+  const double area = gridAreaForResistance(world, *grid.findNode(source.id), *grid.findNode(load.id),
+                                             Conductor::Copper, 1.0);
+  uint64_t wire = 0;
+  check(addGridWireWithArea(grid, source.id, load.id, Conductor::Copper, area, 1000.0, &wire),
+        "cache test adds a 1 ohm copper wire");
+  if (wire == 0) return;
+
+  world.bodyCalls = 0;
+  world.radiusCalls = 0;
+  world.pointCalls = 0;
+  check(grid.ensureSolved(world, &err), "the cache test divider solves");
+  const GridWireResult* wr = grid.wireResult(wire);
+  const GridNodeResult* lr = grid.nodeResult(load.id);
+  check(wr != nullptr && lr != nullptr && near(wr->resistanceOhms, 1.0) && near(wr->currentAmps, 20.0) &&
+            near(lr->voltageVolts, 80.0) && near(lr->currentAmps, 20.0),
+        "the 1 ohm wire drops 20 V into the 4 ohm load at 20 A");
+  check(world.bodyCalls == 1 && world.radiusCalls == 1 && world.pointCalls == 2,
+        "a dirty solve consults the adapter once for the body and radius and once per active node anchor");
+  const int bodyCalls = world.bodyCalls, radiusCalls = world.radiusCalls, pointCalls = world.pointCalls;
+  check(grid.ensureSolved(world, &err) && grid.solveCount() == 1 && world.bodyCalls == bodyCalls &&
+            world.radiusCalls == radiusCalls && world.pointCalls == pointCalls,
+        "a clean ensureSolved only reads the cache flags and never touches the adapter or solves again");
+  check(grid.setWireRating(wire, 1000.0, &err) && grid.setWireGeometry(wire, Conductor::Copper, area, &err) &&
+            grid.setWireInsulation(wire, false, Polarity::Neutral, &err) && !grid.dirty() && grid.solved() &&
+            world.bodyCalls == bodyCalls && world.radiusCalls == radiusCalls && world.pointCalls == pointCalls &&
+            grid.nodeResult(load.id) == lr,
+        "wire setters given their stored values are clean no-ops and keep result pointers stable");
+  check(!grid.setWireRating(wire, 0.0, &err) && !grid.setWireGeometry(wire, Conductor::Copper, -1.0, &err) &&
+            !grid.setWireInsulation(wire, true, static_cast<Polarity>(7), &err) && !grid.dirty() && grid.solved(),
+        "invalid wire setter calls fail without dirtying the solved cache");
+
+  check(grid.setWireGeometry(wire, Conductor::Copper, area * 2.0, &err) &&
+            grid.setWireInsulation(wire, true, Polarity::Positive, &err) && grid.dirty() && !grid.solved() &&
+            grid.nodeResult(load.id) == nullptr && grid.wireResult(wire) == nullptr,
+        "changing wire geometry and insulation dirties the grid and clears cached result pointers");
+  check(grid.ensureSolved(world, &err) && world.bodyCalls == bodyCalls + 1 &&
+            world.radiusCalls == radiusCalls + 1 && world.pointCalls == pointCalls + 2,
+        "the wire change triggers one new dirty solve with fresh adapter queries");
+  wr = grid.wireResult(wire);
+  lr = grid.nodeResult(load.id);
+  check(wr != nullptr && lr != nullptr && near(wr->resistanceOhms, 0.5) && near(wr->currentAmps, 100.0 / 4.5) &&
+            near(lr->voltageVolts, 100.0 * 4.0 / 4.5) && grid.findWire(wire)->insulated &&
+            grid.findWire(wire)->polarity == Polarity::Positive,
+        "doubling the copper cross-section halves the wire resistance and stores its new insulation and polarity");
+  check(grid.resetFailures() && !grid.dirty() && grid.solved() && grid.nodeResult(load.id) == lr,
+        "resetFailures with nothing burned leaves the clean cache and results untouched");
+  check(grid.setLoad(load.id, 4.0, 1000.0, &err) && !grid.dirty() && grid.solved(),
+        "setting a load to its stored values is a clean no-op");
+  check(!grid.setLoad(load.id, 0.0, 1000.0, &err) && !grid.dirty() && grid.solved(),
+        "an invalid load resistance fails without dirtying the solved cache");
+  check(grid.setLoad(load.id, 1.0, 1000.0, &err) && grid.dirty() && grid.ensureSolved(world, &err),
+        "changing load resistance dirties and re-solves the divider");
+  wr = grid.wireResult(wire);
+  lr = grid.nodeResult(load.id);
+  check(wr != nullptr && lr != nullptr && near(wr->currentAmps, 100.0 / 1.5) &&
+            near(lr->voltageVolts, 100.0 / 1.5) && near(lr->heatWatts, (100.0 / 1.5) * (100.0 / 1.5)),
+        "the 0.5 ohm wire and 1 ohm load now carry 66.667 A at 66.667 V on the load");
+
+  const uint64_t beforeRemove = grid.solveCount();
+  check(grid.removeWire(wire, &err) && grid.dirty() && !grid.solved() && grid.findWire(wire) == nullptr &&
+            grid.wireResult(wire) == nullptr && grid.findNode(load.id) != nullptr &&
+            grid.nodeResult(load.id) == nullptr,
+        "removing the wire is a topology change that dirties the grid and drops its cached wire result");
+  check(!grid.removeWire(wire, &err) && grid.findWire(wire) == nullptr,
+        "removing the same wire again fails without changing the grid");
+  check(grid.ensureSolved(world, &err) && grid.solveCount() == beforeRemove + 1 && !grid.dirty(),
+        "the open circuit left by removing the wire re-solves cleanly");
+  lr = grid.nodeResult(load.id);
+  check(lr != nullptr && near(lr->voltageVolts, 0.0) && near(lr->currentAmps, 0.0) && near(lr->heatWatts, 0.0),
+        "without the wire the load's net is isolated and rests at zero volts and current");
+  check(grid.removeNode(load.id, &err) && grid.dirty() && grid.findNode(load.id) == nullptr &&
+            !grid.removeNode(load.id, &err) && !grid.removeNode(999999, &err),
+        "a free load node can be removed once and then every removal fails cleanly");
+  check(grid.nodeResult(source.id) == nullptr && grid.nodeResult(load.id) == nullptr,
+        "a removed node has no cached result");
+
+  // An inconsistent ideal-transformer loop makes the linear system singular; failure must stay atomic.
+  PowerGrid failing;
+  GridNode fs = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  fs.volts = 100.0;
+  GridNode fl = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Load);
+  fl.resistanceOhms = 10.0;
+  fl.maxCurrentAmps = 1000.0;
+  check(failing.addNode(fs, &err) && failing.addNode(fl, &err), "the failing-network source and load are added");
+  IdealTransformer first, conflicting;
+  first.primary = fs.id;
+  first.secondary = fl.id;
+  first.ratio = 0.5;
+  conflicting.primary = fs.id;
+  conflicting.secondary = fl.id;
+  conflicting.ratio = 2.0;
+  check(failing.addTransformer(first, &err) && failing.addTransformer(conflicting, &err),
+        "two incompatible ideal transformers couple the same two nets");
+  GridNode markerA = gridNodeAt(gridAnchor(0.004, 0.0), GridNodeKind::Connector);
+  GridNode markerB = gridNodeAt(gridAnchor(0.006, 0.0), GridNodeKind::Connector);
+  check(failing.addNode(markerA, &err) && failing.addNode(markerB, &err), "the failing network marks two spare connectors");
+  GridWire alreadyFailed;
+  alreadyFailed.a = markerA.id;
+  alreadyFailed.b = markerB.id;
+  alreadyFailed.crossSectionM2 = 1e-6;
+  alreadyFailed.maxCurrentAmps = 5.0;
+  alreadyFailed.failed = true;
+  check(failing.addWire(alreadyFailed, &err), "the failing network keeps a pre-failed spare wire");
+  std::string failErr;
+  check(!failing.ensureSolved(world, &failErr) && !failErr.empty() && !failing.solved() && failing.dirty() &&
+            failing.nodeResult(fs.id) == nullptr && failing.nodeResult(fl.id) == nullptr &&
+            failing.wireResult(alreadyFailed.id) == nullptr && failing.findWire(alreadyFailed.id) != nullptr &&
+            failing.findWire(alreadyFailed.id)->failed && failing.findNode(fl.id) != nullptr &&
+            !failing.findNode(fl.id)->failed,
+        "an inconsistent transformer loop fails atomically, clears results and leaves failure flags unchanged");
+}
+
+void testPowerGridTrips() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+
+  // Underrated wire burns open before the load trips; re-solving leaves the load isolated at 0 V.
+  PowerGrid wireGrid;
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  GridNode load = gridNodeAt(gridAnchor(0.004, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 1.0;
+  load.maxCurrentAmps = 1000.0;
+  check(wireGrid.addNode(source, &err) && wireGrid.addNode(load, &err), "overcurrent test source and load are added");
+  if (source.id == 0 || load.id == 0) return;
+  const double area = gridAreaForResistance(world, *wireGrid.findNode(source.id), *wireGrid.findNode(load.id),
+                                            Conductor::Copper, 1.0);
+  uint64_t wireId = 0;
+  check(addGridWireWithArea(wireGrid, source.id, load.id, Conductor::Copper, area, 5.0, &wireId),
+        "a 1 ohm wire rated for 5 A joins the 100 V source and 1 ohm load");
+  if (wireId == 0) return;
+  check(wireGrid.ensureSolved(world, &err), "the overcurrent wire circuit solves through its trip pass");
+  const GridWire* burnedWire = wireGrid.findWire(wireId);
+  check(burnedWire != nullptr && burnedWire->failed, "the 50 A wire exceeding its 5 A rating burns open");
+  check(wireGrid.findNode(load.id) != nullptr && !wireGrid.findNode(load.id)->failed,
+        "the 1000 A load is not marked failed by the wire trip");
+  const std::vector<GridTripEvent>& wireEvents = wireGrid.tripEvents();
+  check(wireEvents.size() == 1 && wireEvents[0].kind == GridTripEvent::Kind::Wire && wireEvents[0].id == wireId &&
+            near(wireEvents[0].currentAmps, 50.0) && near(wireEvents[0].maxCurrentAmps, 5.0) &&
+            near(wireEvents[0].heatWatts, 2500.0) && wireEvents[0].iteration == 0,
+        "the wire trip event records its id, 50 A overload, 5 A rating, 2500 W heat and first-pass iteration");
+  const GridWireResult* wr = wireGrid.wireResult(wireId);
+  const GridNodeResult* rl = wireGrid.nodeResult(load.id);
+  const GridNodeResult* rs = wireGrid.nodeResult(source.id);
+  check(wr != nullptr && near(wr->currentAmps, 0.0) && near(wr->heatWatts, 0.0) && near(wr->resistanceOhms, 1.0),
+        "the burned wire keeps its derived resistance but carries no current or heat");
+  check(rl != nullptr && near(rl->voltageVolts, 0.0) && near(rl->currentAmps, 0.0) && near(rl->heatWatts, 0.0),
+        "after the wire burns open the previously connected load is isolated at zero volts");
+  check(rs != nullptr && near(rs->voltageVolts, 100.0) && near(rs->currentAmps, 0.0),
+        "the source holds its EMF with zero current after the wire burns open");
+
+  check(wireGrid.setWireRating(wireId, 100.0, &err) && wireGrid.resetFailures() && wireGrid.dirty(),
+        "raising the rating and resetting failures repairs the wire and marks the grid dirty");
+  check(wireGrid.findWire(wireId) != nullptr && !wireGrid.findWire(wireId)->failed, "the repaired wire is no longer failed");
+  check(wireGrid.ensureSolved(world, &err), "the repaired wire circuit solves without tripping");
+  wr = wireGrid.wireResult(wireId);
+  rl = wireGrid.nodeResult(load.id);
+  check(wr != nullptr && rl != nullptr && near(wr->currentAmps, 50.0) && near(rl->voltageVolts, 50.0) &&
+            wireGrid.tripEvents().empty(),
+        "the repaired 1 ohm wire carries 50 A into the 1 ohm load with no new trip events");
+
+  // Underrated load burns open while the wire stays intact; the open load still sees terminal voltage but no current.
+  PowerGrid loadGrid;
+  GridNode source2 = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source2.volts = 100.0;
+  GridNode load2 = gridNodeAt(gridAnchor(0.004, 0.0), GridNodeKind::Load);
+  load2.resistanceOhms = 1.0;
+  load2.maxCurrentAmps = 10.0;
+  check(loadGrid.addNode(source2, &err) && loadGrid.addNode(load2, &err), "load-burnout source and load are added");
+  if (source2.id == 0 || load2.id == 0) return;
+  const double area2 = gridAreaForResistance(world, *loadGrid.findNode(source2.id), *loadGrid.findNode(load2.id),
+                                             Conductor::Copper, 1.0);
+  uint64_t wireId2 = 0;
+  check(addGridWireWithArea(loadGrid, source2.id, load2.id, Conductor::Copper, area2, 1000.0, &wireId2),
+        "a 1000 A wire joins the source and the 1 ohm load rated for only 10 A");
+  if (wireId2 == 0) return;
+  check(loadGrid.ensureSolved(world, &err), "the load-burnout circuit solves through its trip pass");
+  const GridNode* burnedLoad = loadGrid.findNode(load2.id);
+  const GridWire* intactWire = loadGrid.findWire(wireId2);
+  check(burnedLoad != nullptr && burnedLoad->failed && intactWire != nullptr && !intactWire->failed,
+        "the 50 A load exceeding its 10 A rating burns open while the 1000 A wire survives");
+  const std::vector<GridTripEvent>& loadEvents = loadGrid.tripEvents();
+  check(loadEvents.size() == 1 && loadEvents[0].kind == GridTripEvent::Kind::Load && loadEvents[0].id == load2.id &&
+            near(loadEvents[0].currentAmps, 50.0) && near(loadEvents[0].maxCurrentAmps, 10.0) &&
+            near(loadEvents[0].heatWatts, 2500.0) && loadEvents[0].iteration == 0,
+        "the load trip event records its id, 50 A overload, 10 A rating and 2500 W heat");
+  wr = loadGrid.wireResult(wireId2);
+  rl = loadGrid.nodeResult(load2.id);
+  check(wr != nullptr && near(wr->currentAmps, 0.0) && near(wr->heatWatts, 0.0),
+        "the surviving wire carries no current once the load burns open");
+  check(rl != nullptr && near(rl->voltageVolts, 100.0) && near(rl->currentAmps, 0.0) && near(rl->heatWatts, 0.0),
+        "the burned-open load keeps 100 V across its terminals but draws no current or heat");
+  check(loadGrid.setLoad(load2.id, 1.0, 100.0, &err) && loadGrid.resetFailures() && loadGrid.ensureSolved(world, &err),
+        "the load can be re-rated, repaired and solved again");
+  rl = loadGrid.nodeResult(load2.id);
+  check(rl != nullptr && near(rl->voltageVolts, 50.0) && near(rl->currentAmps, 50.0) && loadGrid.tripEvents().empty(),
+        "the repaired load again draws 50 A at 50 V with no trip events");
+}
+
+void testPowerGridRadiusScaling() {
+  using namespace sandbox;
+  RadiusWorld planet(120000.0, 0);
+  RadiusWorld moon(600000.0, 0);
+  std::string err;
+  PowerGrid planetGrid;
+  PowerGrid moonGrid;
+
+  auto build = [&](PowerGrid& grid, const WorldAdapter& world, double fixedArea, uint64_t& sourceId,
+                   uint64_t& loadId, uint64_t& wireId) {
+    GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+    source.volts = 100.0;
+    GridNode load = gridNodeAt(gridAnchor(0.002, 0.001), GridNodeKind::Load);
+    load.resistanceOhms = 10.0;
+    load.maxCurrentAmps = 1000.0;
+    if (!grid.addNode(source, &err) || !grid.addNode(load, &err)) return false;
+    sourceId = source.id;
+    loadId = load.id;
+    return addGridWireWithArea(grid, sourceId, loadId, Conductor::Copper, fixedArea, 1000.0, &wireId) &&
+           grid.ensureSolved(world, &err);
+  };
+  uint64_t ps = 0, pl = 0, pw = 0, ms = 0, ml = 0, mw = 0;
+  const double fixedArea = 1e-6;
+  check(build(planetGrid, planet, fixedArea, ps, pl, pw) && build(moonGrid, moon, fixedArea, ms, ml, mw),
+        "the identical anchored graph solves on 120000 m and 600000 m radius worlds");
+  if (pw == 0 || mw == 0) return;
+  const GridWireResult* pWire = planetGrid.wireResult(pw);
+  const GridWireResult* mWire = moonGrid.wireResult(mw);
+  const GridNodeResult* pLoad = planetGrid.nodeResult(pl);
+  const GridNodeResult* mLoad = moonGrid.nodeResult(ml);
+  const GridNodeResult* pSource = planetGrid.nodeResult(ps);
+  const GridNodeResult* mSource = moonGrid.nodeResult(ms);
+  if (pWire == nullptr || mWire == nullptr || pLoad == nullptr || mLoad == nullptr || pSource == nullptr ||
+      mSource == nullptr) {
+    check(false, "the radius scaling solves return every result");
+    return;
+  }
+  const double pExpectedLength = gridChordLength(planet, gridNodeAnchor(*planetGrid.findNode(ps)),
+                                                  gridNodeAnchor(*planetGrid.findNode(pl)));
+  const double mExpectedLength = gridChordLength(moon, gridNodeAnchor(*moonGrid.findNode(ms)),
+                                                 gridNodeAnchor(*moonGrid.findNode(ml)));
+  check(near(pWire->lengthMeters, pExpectedLength, 1e-9) && near(mWire->lengthMeters, mExpectedLength, 1e-9),
+        "each wire span is read from its own WorldAdapter radius");
+  check(near(mWire->lengthMeters, pWire->lengthMeters * 5.0, 1e-6) &&
+            near(mWire->resistanceOhms, pWire->resistanceOhms * 5.0, 1e-6),
+        "the 600000 m world makes the same 2 ohm target wire five times longer and five times more resistive");
+  const double pCurrent = 100.0 / (pWire->resistanceOhms + 10.0);
+  const double mCurrent = 100.0 / (mWire->resistanceOhms + 10.0);
+  check(near(pWire->currentAmps, pCurrent) && near(mWire->currentAmps, mCurrent) &&
+            near(pLoad->voltageVolts, pCurrent * 10.0) && near(mLoad->voltageVolts, mCurrent * 10.0) &&
+            near(pSource->voltageVolts, 100.0) && near(mSource->voltageVolts, 100.0),
+        "both solvers match the voltage divider for their own radius-derived wire resistance");
+  check(std::fabs(mCurrent - pCurrent) > 0.1,
+        "different radii give different wire resistance and current for the same stored graph definition");
+}
+
+void testPowerGridSwitchesAndCache() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  GridNode sw = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Switch);
+  sw.closed = true;
+  GridNode load = gridNodeAt(gridAnchor(0.004, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 3.0;
+  load.maxCurrentAmps = 1000.0;
+  check(grid.addNode(source, &err) && grid.addNode(sw, &err) && grid.addNode(load, &err),
+        "switch test source, switch and load are added");
+  if (source.id == 0 || sw.id == 0 || load.id == 0) return;
+  const double area1 = gridAreaForResistance(world, *grid.findNode(source.id), *grid.findNode(sw.id),
+                                             Conductor::Copper, 1.0);
+  const double area2 = gridAreaForResistance(world, *grid.findNode(sw.id), *grid.findNode(load.id),
+                                             Conductor::Copper, 2.0);
+  uint64_t w1 = 0, w2 = 0;
+  check(addGridWireWithArea(grid, source.id, sw.id, Conductor::Copper, area1, 1000.0, &w1) &&
+            addGridWireWithArea(grid, sw.id, load.id, Conductor::Copper, area2, 1000.0, &w2),
+        "two wires meet at the switch node");
+  if (w1 == 0 || w2 == 0) return;
+
+  check(grid.ensureSolved(world, &err) && grid.solved() && !grid.dirty() && grid.solveCount() == 1,
+        "the closed-switch circuit solves once and becomes clean");
+  const double closedCurrent = 100.0 / 6.0;
+  const GridNodeResult* swResult = grid.nodeResult(sw.id);
+  const GridNodeResult* loadResult = grid.nodeResult(load.id);
+  const GridWireResult* w1Result = grid.wireResult(w1);
+  const GridWireResult* w2Result = grid.wireResult(w2);
+  check(swResult != nullptr && loadResult != nullptr && w1Result != nullptr && w2Result != nullptr &&
+            near(loadResult->voltageVolts, 50.0) && near(w1Result->currentAmps, closedCurrent) &&
+            near(w2Result->currentAmps, closedCurrent) && near(swResult->voltageVolts, 100.0 - closedCurrent),
+        "a closed switch joins both incident wires into one net carrying 16.667 A into 50 V at the load");
+  check(grid.ensureSolved(world, &err) && grid.solveCount() == 1,
+        "calling ensureSolved while clean performs no second solve");
+  check(grid.setSwitchClosed(sw.id, true, &err) && !grid.dirty() && grid.solveCount() == 1,
+        "setting a switch to its existing closed state keeps the cache clean");
+  check(!grid.setSwitchClosed(load.id, false, &err), "setSwitchClosed rejects a non-switch node");
+
+  check(grid.setSwitchClosed(sw.id, false, &err) && grid.dirty() && !grid.solved(),
+        "opening the switch marks the grid dirty and invalidates the cached result");
+  check(grid.ensureSolved(world, &err) && grid.solveCount() == 2, "opening the switch triggers one re-solve");
+  swResult = grid.nodeResult(sw.id);
+  loadResult = grid.nodeResult(load.id);
+  w1Result = grid.wireResult(w1);
+  w2Result = grid.wireResult(w2);
+  check(loadResult != nullptr && w1Result != nullptr && w2Result != nullptr && near(loadResult->voltageVolts, 0.0) &&
+            near(loadResult->currentAmps, 0.0) && near(w1Result->currentAmps, 0.0) && near(w2Result->currentAmps, 0.0),
+        "an open switch isolates each incident wire end, leaving the load de-energized with zero current");
+  check(grid.setSwitchClosed(sw.id, true, &err) && grid.ensureSolved(world, &err) && grid.solveCount() == 3,
+        "closing the switch again triggers a third solve");
+  loadResult = grid.nodeResult(load.id);
+  check(loadResult != nullptr && near(loadResult->voltageVolts, 50.0),
+        "closing the switch restores the 50 V load voltage");
+
+  // Relay is a separate remotely controlled contact with the same electrical behaviour.
+  PowerGrid relayGrid;
+  GridNode rSource = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  rSource.volts = 100.0;
+  GridNode relay = gridNodeAt(gridAnchor(0.003, 0.0), GridNodeKind::Relay);
+  GridNode rLoad = gridNodeAt(gridAnchor(0.006, 0.0), GridNodeKind::Load);
+  rLoad.resistanceOhms = 9.0;
+  rLoad.maxCurrentAmps = 1000.0;
+  check(relayGrid.addNode(rSource, &err) && relayGrid.addNode(relay, &err) && relayGrid.addNode(rLoad, &err),
+        "relay test source, relay and load are added");
+  if (rSource.id == 0 || relay.id == 0 || rLoad.id == 0) return;
+  const double ra1 = gridAreaForResistance(world, *relayGrid.findNode(rSource.id), *relayGrid.findNode(relay.id),
+                                           Conductor::Copper, 0.5);
+  const double ra2 = gridAreaForResistance(world, *relayGrid.findNode(relay.id), *relayGrid.findNode(rLoad.id),
+                                           Conductor::Copper, 0.5);
+  uint64_t rw1 = 0, rw2 = 0;
+  check(addGridWireWithArea(relayGrid, rSource.id, relay.id, Conductor::Copper, ra1, 1000.0, &rw1) &&
+            addGridWireWithArea(relayGrid, relay.id, rLoad.id, Conductor::Copper, ra2, 1000.0, &rw2),
+        "two wires meet at the relay node");
+  check(relayGrid.ensureSolved(world, &err) && relayGrid.nodeResult(rLoad.id) != nullptr &&
+            near(relayGrid.nodeResult(rLoad.id)->voltageVolts, 90.0),
+        "the default-closed relay passes 100 V through 0.5 + 0.5 ohm wires to a 9 ohm load at 90 V");
+  check(!relayGrid.setSwitchClosed(relay.id, false, &err), "setSwitchClosed rejects a relay node");
+  check(relayGrid.setRelayClosed(relay.id, false, &err) && relayGrid.ensureSolved(world, &err) &&
+            relayGrid.nodeResult(rLoad.id) != nullptr && near(relayGrid.nodeResult(rLoad.id)->voltageVolts, 0.0),
+        "opening the relay by its own setter isolates the load");
+  check(relayGrid.setRelayClosed(relay.id, true, &err) && relayGrid.ensureSolved(world, &err) &&
+            relayGrid.nodeResult(rLoad.id) != nullptr && near(relayGrid.nodeResult(rLoad.id)->voltageVolts, 90.0),
+        "closing the relay restores the 90 V load voltage");
+
+  // A Ground node pins its whole net to 0 V, while an unreferenced component is reported at zero.
+  PowerGrid groundGrid;
+  GridNode gSource = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  gSource.volts = 100.0;
+  GridNode ground = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Ground);
+  check(groundGrid.addNode(gSource, &err) && groundGrid.addNode(ground, &err), "ground test nodes are added");
+  if (gSource.id != 0 && ground.id != 0) {
+    uint64_t gw = 0;
+    const double ga = gridAreaForResistance(world, *groundGrid.findNode(gSource.id), *groundGrid.findNode(ground.id),
+                                            Conductor::Copper, 1.0);
+    check(addGridWireWithArea(groundGrid, gSource.id, ground.id, Conductor::Copper, ga, 1000.0, &gw) &&
+              groundGrid.ensureSolved(world, &err),
+          "a wire into a ground node solves as a source-to-reference resistor");
+    const GridNodeResult* gs = groundGrid.nodeResult(gSource.id);
+    const GridNodeResult* gr = groundGrid.nodeResult(ground.id);
+    const GridWireResult* gWire = groundGrid.wireResult(gw);
+    check(gs != nullptr && gr != nullptr && gWire != nullptr && near(gr->voltageVolts, 0.0) &&
+              near(gWire->currentAmps, 100.0) && near(gWire->heatWatts, 10000.0) && near(gs->currentAmps, 100.0),
+          "the ground node pins its net to 0 V and the 1 ohm wire carries 100 A with 10000 W of heat");
+  }
+  PowerGrid floatingGrid;
+  GridNode c1 = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  GridNode c2 = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Connector);
+  if (floatingGrid.addNode(c1, &err) && floatingGrid.addNode(c2, &err)) {
+    uint64_t fw = 0;
+    const double fa = gridAreaForResistance(world, *floatingGrid.findNode(c1.id), *floatingGrid.findNode(c2.id),
+                                            Conductor::Copper, 1.0);
+    check(addGridWireWithArea(floatingGrid, c1.id, c2.id, Conductor::Copper, fa, 1000.0, &fw) &&
+              floatingGrid.ensureSolved(world, &err),
+          "a floating connector-and-wire component solves without a reference");
+    const GridWireResult* fResult = floatingGrid.wireResult(fw);
+    const GridNodeResult* cResult = floatingGrid.nodeResult(c1.id);
+    check(fResult != nullptr && cResult != nullptr && near(fResult->currentAmps, 0.0) &&
+              near(fResult->heatWatts, 0.0) && near(cResult->voltageVolts, 0.0),
+          "a component with no source, ground or load reference is reported at zero volts and current");
+  }
+
+  // Invalid records are rejected without changing the grid.
+  PowerGrid invalid;
+  const std::size_t before = invalid.nodeCount();
+  GridNode badNode = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Load);
+  badNode.resistanceOhms = 0.0;
+  badNode.maxCurrentAmps = 10.0;
+  check(!invalid.addNode(badNode, &err) && invalid.nodeCount() == before,
+        "a load with zero resistance is rejected and changes nothing");
+  GridNode badDir = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  badDir.n = D3{ 0.0, 0.0, 0.0 };
+  check(!invalid.addNode(badDir, &err), "a node with a zero direction is rejected");
+  GridNode ia = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  GridNode ib = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Connector);
+  check(invalid.addNode(ia, &err) && invalid.addNode(ib, &err), "two valid connector nodes are added for validation");
+  GridWire badWire;
+  badWire.a = ia.id;
+  badWire.b = 999999;
+  badWire.crossSectionM2 = 1e-6;
+  badWire.maxCurrentAmps = 10.0;
+  check(!invalid.addWire(badWire, &err), "a wire with a missing endpoint node is rejected");
+  GridWire validWire;
+  validWire.a = ia.id;
+  validWire.b = ib.id;
+  validWire.crossSectionM2 = 1e-6;
+  validWire.maxCurrentAmps = 10.0;
+  check(invalid.addWire(validWire, &err) && !invalid.removeNode(ia.id, &err),
+        "a node still used by a wire cannot be removed");
+}
+
+void testPowerGridSaveFile() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  source.internalResistanceOhms = 0.5;
+  source.maxCurrentAmps = 50.0;
+  GridNode load = gridNodeAt(gridAnchor(0.001, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 5.0;
+  load.maxCurrentAmps = 20.0;
+  GridNode sw = gridNodeAt(gridAnchor(0.002, 0.0), GridNodeKind::Switch);
+  sw.closed = false;
+  GridNode relay = gridNodeAt(gridAnchor(0.002, 0.001), GridNodeKind::Relay);
+  relay.closed = false;
+  GridNode ground = gridNodeAt(gridAnchor(0.003, 0.0), GridNodeKind::Ground);
+  GridNode connector = gridNodeAt(gridAnchor(0.002, -0.001), GridNodeKind::Connector);
+  check(grid.addNode(source, &err) && grid.addNode(load, &err) && grid.addNode(sw, &err) &&
+            grid.addNode(relay, &err) && grid.addNode(ground, &err) && grid.addNode(connector, &err),
+        "the saved power grid holds all six node kinds");
+  if (source.id == 0 || load.id == 0 || sw.id == 0 || relay.id == 0 || ground.id == 0 || connector.id == 0) return;
+
+  const double area1 = gridAreaForResistance(world, *grid.findNode(source.id), *grid.findNode(load.id),
+                                             Conductor::Copper, 1.0);
+  uint64_t w1 = 0, w2 = 0;
+  check(addGridWireWithArea(grid, source.id, load.id, Conductor::Copper, area1, 20.0, &w1, true,
+                            Polarity::Positive),
+        "the saved grid gets an insulated positive copper wire");
+  const double area2 = gridAreaForResistance(world, *grid.findNode(source.id), *grid.findNode(load.id),
+                                             Conductor::Iron, 2.0);
+  GridWire failedWire;
+  failedWire.body = 0;
+  failedWire.a = source.id;
+  failedWire.b = load.id;
+  failedWire.conductor = Conductor::Iron;
+  failedWire.crossSectionM2 = area2;
+  failedWire.maxCurrentAmps = 1.0;
+  failedWire.insulated = true;
+  failedWire.polarity = Polarity::Negative;
+  failedWire.failed = true;
+  check(grid.addWire(failedWire, &err) && failedWire.id != 0, "the saved grid gets a failed negative iron wire");
+  w2 = failedWire.id;
+  IdealTransformer transformer;
+  transformer.primary = source.id;
+  transformer.secondary = connector.id;
+  transformer.ratio = 0.1;
+  check(grid.addTransformer(transformer, &err) && transformer.id != 0, "the saved grid gets an ideal transformer");
+  if (w1 == 0 || w2 == 0 || transformer.id == 0) return;
+  if (!grid.ensureSolved(world, &err)) {
+    check(false, "the power grid solves before saving");
+    return;
+  }
+  const double savedLoadVoltage = grid.nodeResult(load.id)->voltageVolts;
+  const double savedSourceCurrent = grid.nodeResult(source.id)->currentAmps;
+  const double savedWireLength = grid.wireResult(w1)->lengthMeters;
+
+  GridNode otherA = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  otherA.body = 1;
+  GridNode otherB = gridNodeAt(gridAnchor(0.003, 0.0), GridNodeKind::Connector);
+  otherB.body = 1;
+  check(grid.addNode(otherA, &err) && grid.addNode(otherB, &err), "the grid gets two records for body 1");
+  GridWire otherWire;
+  otherWire.body = 1;
+  otherWire.a = otherA.id;
+  otherWire.b = otherB.id;
+  otherWire.crossSectionM2 = 1e-6;
+  otherWire.maxCurrentAmps = 10.0;
+  check(otherA.id != 0 && otherB.id != 0 && grid.addWire(otherWire, &err),
+        "the grid gets a body 1 wire that the body 0 save must omit");
+
+  Inventory inventory;
+  inventory.add(Material::CopperOre, 5);
+  EditStore store;
+  const std::string path = "sandbox_power_grid_test.bin";
+  check(saveSandboxFile(path, world, store, inventory, grid, &err),
+        "the sandbox file saves inventory, all six node kinds, wires and a transformer in GRID");
+  PowerGrid loaded;
+  GridNode junk = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  junk.id = 999999;
+  check(loaded.addNode(junk, &err) && loaded.nodeCount() == 1, "the load target starts with an unrelated grid node");
+  EditStore loadedStore;
+  Inventory loadedInventory;
+  SandboxSaveStats stats;
+  check(loadSandboxFile(path, world, loadedStore, loadedInventory, loaded, &stats, &err),
+        "the GRID section loads alongside inventory");
+  check(stats.gridLoaded && stats.gridNodes == 6 && stats.gridWires == 2 && stats.gridTransformers == 1 &&
+            loaded.nodeCount() == 6 && loaded.wireCount() == 2 && loaded.transformerCount() == 1 &&
+            loadedInventory.count(Material::CopperOre) == 5,
+        "the GRID section replaces the grid and reports every loaded record");
+  check(loaded.findNode(junk.id) == nullptr, "loading GRID replaces the previous grid instead of merging it");
+
+  const GridNode* ls = loaded.findNode(source.id);
+  const GridNode* ll = loaded.findNode(load.id);
+  const GridNode* lsw = loaded.findNode(sw.id);
+  const GridNode* lrelay = loaded.findNode(relay.id);
+  const GridNode* lgnd = loaded.findNode(ground.id);
+  const GridNode* lconn = loaded.findNode(connector.id);
+  check(ls != nullptr && ls->kind == GridNodeKind::VoltageSource && ls->body == 0 && ls->n.x == source.n.x &&
+            ls->n.y == source.n.y && ls->n.z == source.n.z && ls->height == source.height && ls->volts == 100.0 &&
+            ls->internalResistanceOhms == 0.5 && ls->maxCurrentAmps == 50.0,
+        "the loaded voltage source keeps its exact anchor, EMF, internal resistance and rating");
+  check(ll != nullptr && ll->kind == GridNodeKind::Load && ll->resistanceOhms == 5.0 && ll->maxCurrentAmps == 20.0 &&
+            lsw != nullptr && lsw->kind == GridNodeKind::Switch && !lsw->closed && lrelay != nullptr &&
+            lrelay->kind == GridNodeKind::Relay && !lrelay->closed && lgnd != nullptr &&
+            lgnd->kind == GridNodeKind::Ground && lconn != nullptr && lconn->kind == GridNodeKind::Connector,
+        "the loaded nodes keep their kinds, load parameters and open switch/relay contacts");
+
+  const GridWire* lw1 = loaded.findWire(w1);
+  const GridWire* lw2 = loaded.findWire(w2);
+  const IdealTransformer* lt = loaded.findTransformer(transformer.id);
+  check(lw1 != nullptr && lw1->a == source.id && lw1->b == load.id && lw1->conductor == Conductor::Copper &&
+            lw1->crossSectionM2 == area1 && lw1->maxCurrentAmps == 20.0 && lw1->insulated &&
+            lw1->polarity == Polarity::Positive && !lw1->failed,
+        "the loaded copper wire keeps its endpoints, area, rating, insulation, polarity and live state");
+  check(lw2 != nullptr && lw2->conductor == Conductor::Iron && lw2->crossSectionM2 == area2 && lw2->maxCurrentAmps == 1.0 &&
+            lw2->insulated && lw2->polarity == Polarity::Negative && lw2->failed,
+        "the loaded iron wire keeps its failed-open flag and polarity tint");
+  check(lt != nullptr && lt->primary == source.id && lt->secondary == connector.id && lt->ratio == 0.1,
+        "the loaded transformer keeps its endpoints and ratio");
+
+  check(loaded.ensureSolved(world, &err), "the loaded grid solves after GRID round-trip");
+  const GridNodeResult* loadedSourceResult = loaded.nodeResult(source.id);
+  const GridNodeResult* loadedLoadResult = loaded.nodeResult(load.id);
+  const GridWireResult* loadedWireResult = loaded.wireResult(w1);
+  check(loadedSourceResult != nullptr && loadedLoadResult != nullptr && loadedWireResult != nullptr &&
+            loaded.tripEvents().empty() && near(loadedLoadResult->voltageVolts, savedLoadVoltage, 1e-9) &&
+            near(loadedSourceResult->currentAmps, savedSourceCurrent, 1e-9) &&
+            near(loadedWireResult->lengthMeters, savedWireLength, 1e-9),
+        "the loaded grid re-derives wire geometry from the adapter and reproduces the original solve");
+
+  RadiusWorld bodyOneWorld(120000.0, 1);
+  PowerGrid bodyOneGrid;
+  EditStore bodyOneStore;
+  SandboxSaveStats bodyOneStats;
+  check(loadSandboxFile(path, bodyOneWorld, bodyOneStore, bodyOneGrid, &bodyOneStats, &err) &&
+            bodyOneStats.gridLoaded && bodyOneStats.gridNodes == 0 && bodyOneStats.gridWires == 0 &&
+            bodyOneStats.gridTransformers == 0 && bodyOneGrid.nodeCount() == 0 &&
+            bodyOneGrid.wireCount() == 0 && bodyOneGrid.findNode(otherA.id) == nullptr &&
+            bodyOneGrid.findNode(otherB.id) == nullptr && bodyOneGrid.findNode(source.id) == nullptr &&
+            bodyOneGrid.ensureSolved(bodyOneWorld, &err),
+        "a body 0 save omits body 1 records, so loading it for body 1 yields a valid empty grid");
+
+  const std::string noInvPath = "sandbox_power_grid_no_inv.bin";
+  check(saveSandboxFile(noInvPath, world, store, loaded, &err), "the grid-only save overload writes no inventory section");
+  PowerGrid loadedNoInv;
+  EditStore loadedNoInvStore;
+  SandboxSaveStats noInvStats;
+  check(loadSandboxFile(noInvPath, world, loadedNoInvStore, loadedNoInv, &noInvStats, &err) && noInvStats.gridLoaded &&
+            !noInvStats.inventoryLoaded && loadedNoInv.nodeCount() == 6 && loadedNoInv.wireCount() == 2,
+        "the grid-only load overload restores GRID and leaves inventory absent");
+  Inventory untouchedInventory;
+  untouchedInventory.add(Material::Sand, 7);
+  PowerGrid loadedWithInv;
+  check(loadSandboxFile(noInvPath, world, loadedNoInvStore, untouchedInventory, loadedWithInv, &noInvStats, &err) &&
+            untouchedInventory.count(Material::Sand) == 7 && loadedWithInv.nodeCount() == 6,
+        "a file without INVT leaves an existing inventory unchanged while still loading GRID");
+
+  const std::string noGridPath = "sandbox_power_grid_no_grid.bin";
+  check(saveSandboxFile(noGridPath, world, store, &err), "the original store-only overload writes no GRID section");
+  PowerGrid kept;
+  GridNode keptNode = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  check(kept.addNode(keptNode, &err), "an existing grid is prepared for the missing-GRID load");
+  EditStore noGridStore;
+  SandboxSaveStats noGridStats;
+  check(loadSandboxFile(noGridPath, world, noGridStore, kept, &noGridStats, &err) && !noGridStats.gridLoaded &&
+            kept.nodeCount() == 1 && kept.findNode(keptNode.id) != nullptr && kept.dirty(),
+        "a file without GRID leaves an existing grid unchanged");
+
+  auto put32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    for (int i = 0; i < 4; i++) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
+  };
+  std::vector<uint8_t> bad;
+  put32(bad, 0x58425341u);
+  put32(bad, SandboxFileVersion);
+  put32(bad, 1);
+  for (char ch : std::string("GRID")) bad.push_back(static_cast<uint8_t>(ch));
+  put32(bad, 16);
+  put32(bad, 1);  // GRID format version
+  put32(bad, 1);  // one node promised
+  put32(bad, 0);
+  put32(bad, 0);  // but no node record follows
+  const std::string badPath = "sandbox_power_grid_bad.bin";
+  bool wrote = false;
+  if (FILE* f = std::fopen(badPath.c_str(), "wb")) {
+    wrote = std::fwrite(bad.data(), 1, bad.size(), f) == bad.size();
+    std::fclose(f);
+  }
+  check(wrote, "a truncated GRID sandbox file is written for the atomic failure check");
+  PowerGrid intact;
+  GridNode intactNode = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  check(intact.addNode(intactNode, &err), "an existing grid is prepared for the corrupt GRID load");
+  EditStore intactStore;
+  Inventory intactInventory;
+  intactInventory.add(Material::Sand, 3);
+  SandboxSaveStats badStats;
+  const bool badLoaded = loadSandboxFile(badPath, world, intactStore, intactInventory, intact, &badStats, &err);
+  check(!badLoaded && !err.empty() && intact.nodeCount() == 1 && intact.findNode(intactNode.id) != nullptr &&
+            intactInventory.count(Material::Sand) == 3,
+        "a corrupt GRID section fails the load without changing the grid or inventory");
+
+  std::vector<uint8_t> zeroIdNode(76, 0);
+  zeroIdNode[2] = 1;  // closed default; body 0, connector kind, pad 0
+  uint64_t oneBits = 0;
+  const double one = 1.0;
+  std::memcpy(&oneBits, &one, sizeof oneBits);
+  for (int i = 0; i < 8; i++) zeroIdNode[12 + i] = static_cast<uint8_t>((oneBits >> (8 * i)) & 0xff);
+  std::vector<uint8_t> zeroIdPayload;
+  put32(zeroIdPayload, 1);  // GRID format version
+  put32(zeroIdPayload, 1);  // one node
+  put32(zeroIdPayload, 0);
+  put32(zeroIdPayload, 0);
+  zeroIdPayload.insert(zeroIdPayload.end(), zeroIdNode.begin(), zeroIdNode.end());
+  std::vector<uint8_t> zeroIdFile;
+  put32(zeroIdFile, 0x58425341u);
+  put32(zeroIdFile, SandboxFileVersion);
+  put32(zeroIdFile, 1);
+  for (char ch : std::string("GRID")) zeroIdFile.push_back(static_cast<uint8_t>(ch));
+  put32(zeroIdFile, static_cast<uint32_t>(zeroIdPayload.size()));
+  zeroIdFile.insert(zeroIdFile.end(), zeroIdPayload.begin(), zeroIdPayload.end());
+  const std::string zeroIdPath = "sandbox_power_grid_zero_id.bin";
+  bool zeroIdWrote = false;
+  if (FILE* f = std::fopen(zeroIdPath.c_str(), "wb")) {
+    zeroIdWrote = std::fwrite(zeroIdFile.data(), 1, zeroIdFile.size(), f) == zeroIdFile.size();
+    std::fclose(f);
+  }
+  check(zeroIdWrote, "a GRID file with a zero node id is written for validation");
+  PowerGrid zeroIdTarget;
+  GridNode zeroIdExisting = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::Connector);
+  check(zeroIdTarget.addNode(zeroIdExisting, &err), "an existing grid is prepared for the zero-id GRID load");
+  EditStore zeroIdStore;
+  SandboxSaveStats zeroIdStats;
+  std::string zeroIdErr;
+  check(!loadSandboxFile(zeroIdPath, world, zeroIdStore, zeroIdTarget, &zeroIdStats, &zeroIdErr) &&
+            zeroIdErr.find("GRID") != std::string::npos && zeroIdTarget.nodeCount() == 1 &&
+            zeroIdTarget.findNode(zeroIdExisting.id) != nullptr,
+        "a GRID node record with id 0 is rejected atomically instead of being renumbered");
+
+  std::remove(path.c_str());
+  std::remove(noInvPath.c_str());
+  std::remove(noGridPath.c_str());
+  std::remove(badPath.c_str());
+  std::remove(zeroIdPath.c_str());
+}
+
+void testMaterialPhysics() {
+  using namespace sandbox;
+
+  // Explicit lattices: geometry measured from the periodic cell vectors and basis atoms.
+  const LatticeGeometry quartz = latticeGeometry(Substance::Silica);
+  check(near(quartz.cellVolumeM3, 113.007e-30, 1e-32), "alpha-quartz cell volume comes from a = 4.9134 A and c = 5.4052 A");
+  check(near(quartz.densityKgM3, 2648.6, 1.0), "quartz density follows from the SiO2 cell mass and volume");
+  check(near(quartz.molarMassKgPerMol, 0.060083, 1e-6), "quartz molar mass is SiO2");
+  check(near(quartz.bondsPerCell, 12.0, 1e-9) && near(quartz.meanCoordinationNumber, 8.0 / 3.0, 1e-9),
+        "alpha-quartz has twelve Si-O bonds per cell and four-coordinate silicon");
+  check(near(quartz.nearestBondLengthM, 1.6039e-10, 2e-14) && near(quartz.meanBondLengthM, 1.608e-10, 3e-13),
+        "quartz Si-O bond lengths come from nearest-neighbour periodic images");
+  check(quartz.hydrogenBondsPerCell == 0.0, "quartz has no hydrogen bonds");
+
+  const LatticeGeometry ice = latticeGeometry(Substance::Water);
+  check(near(ice.cellVolumeM3, 130.042e-30, 1e-32), "ice Ih cell volume comes from a = 4.5181 A and c = 7.356 A");
+  check(near(ice.densityKgM3, 920.2, 1.0), "ice density is lower than liquid water from the open lattice");
+  check(near(ice.molarMassKgPerMol, 0.018015, 1e-6) && near(ice.formulaUnitsPerCell, 4.0, 1e-9),
+        "ice Ih cell holds four H2O molecules");
+  check(near(ice.nearestBondLengthM, 0.975e-10, 2e-14) && near(ice.bondsPerCell, 8.0, 1e-9),
+        "ice has two covalent O-H bonds per molecule at 0.975 A");
+  check(near(ice.hydrogenBondsPerCell, 8.0, 1e-9) && near(ice.hydrogenBondsPerMolecule, 2.0, 1e-9) &&
+            near(ice.hydrogenBondLengthM, 2.762e-10, 5e-13),
+        "ice Ih has four-coordinate oxygen and two O...O hydrogen bonds per molecule near 2.76 A");
+
+  const LatticeGeometry copper = latticeGeometry(Substance::Copper);
+  check(near(copper.densityKgM3, 8935.0, 5.0) && near(copper.formulaUnitsPerCell, 4.0, 1e-9),
+        "FCC copper has four atoms per cell and 8935 kg/m3");
+  check(near(copper.nearestBondLengthM, 2.556e-10, 2e-13) && near(copper.meanCoordinationNumber, 12.0, 1e-9),
+        "FCC copper is 12-coordinate with 2.556 A nearest neighbours");
+
+  const LatticeGeometry iron = latticeGeometry(Substance::Iron);
+  check(near(iron.densityKgM3, 7874.0, 5.0) && near(iron.formulaUnitsPerCell, 2.0, 1e-9),
+        "BCC iron has two atoms per cell and 7874 kg/m3");
+  check(near(iron.nearestBondLengthM, 2.482e-10, 2e-13) && near(iron.meanCoordinationNumber, 8.0, 1e-9),
+        "BCC iron is 8-coordinate with 2.482 A nearest neighbours");
+
+  // Material mapping.
+  Substance mapped = Substance::Iron;
+  check(substanceForMaterial(Material::Sand, mapped) && mapped == Substance::Silica &&
+            substanceForMaterial(Material::Water, mapped) && mapped == Substance::Water &&
+            substanceForMaterial(Material::CopperOre, mapped) && mapped == Substance::Copper &&
+            substanceForMaterial(Material::IronOre, mapped) && mapped == Substance::Iron,
+        "sand, water, copper ore and iron ore map to their lattice substances");
+  mapped = Substance::Copper;
+  check(!substanceForMaterial(Material::Dirt, mapped) && mapped == Substance::Copper,
+        "unmapped materials leave the substance unchanged");
+  check(std::string(substanceFormula(Substance::Silica)) == "SiO2" &&
+            std::string(phaseName(MatterPhase::Liquid)) == "liquid",
+        "substance formula and phase names are available");
+
+  // Derived elastic, thermal and electrical properties at room temperature.
+  const BulkProperties cu = bulkProperties(Substance::Copper, RoomTemperatureK);
+  check(cu.phase == MatterPhase::Solid && cu.debyeTemperatureK > 320.0 && cu.debyeTemperatureK < 370.0,
+        "copper elastic Debye temperature from sound speeds is near 343 K");
+  check(cu.youngsModulusPa > 100e9 && cu.youngsModulusPa < 140e9 && cu.poissonRatio > 0.3 && cu.poissonRatio < 0.4 &&
+            cu.soundSpeedMps > 2400.0 && cu.soundSpeedMps < 2900.0,
+        "copper elastic moduli and sound speed follow from K, G and lattice density");
+  check(near(cu.heatCapacityJPerKgK, 385.0, 1e-6), "copper Debye heat capacity matches the measured value at 293.15 K");
+  check(cu.volumetricThermalExpansionPerK > 3e-5 && cu.volumetricThermalExpansionPerK < 6e-5 &&
+            near(cu.volumetricThermalExpansionPerK / 3.0, 1.67e-5, 0.4e-5),
+        "copper Gruneisen expansion gives about 1.67e-5/K linear expansion");
+  check(cu.metallic && near(cu.electricalResistivityOhmM, CopperRoomResistivityOhmMeters, 1e-20) &&
+            near(electricalResistivityOhmMeters(Substance::Copper, RoomTemperatureK), 1.68e-8, 1e-20),
+        "copper room-temperature resistivity is 1.68e-8 ohm metres");
+  check(cu.freeElectronDensityPerM3 > 8e28 && cu.freeElectronDensityPerM3 < 9e28 && cu.electronMeanFreePathM > 1e-8 &&
+            cu.electronMeanFreePathM < 1e-7 && cu.fermiEnergyEv > 6.0 && cu.fermiEnergyEv < 8.0,
+        "copper electron density, Fermi energy and Drude mean free path follow from the lattice and resistivity");
+
+  const BulkProperties fe = bulkProperties(Substance::Iron, RoomTemperatureK);
+  check(fe.debyeTemperatureK > 430.0 && fe.debyeTemperatureK < 500.0, "iron Debye temperature is near 470 K");
+  check(fe.youngsModulusPa > 150e9 && fe.poissonRatio > 0.25 && fe.poissonRatio < 0.35,
+        "iron elastic moduli follow from K, G and lattice density");
+  check(fe.volumetricThermalExpansionPerK > 2.5e-5 && fe.volumetricThermalExpansionPerK < 4.5e-5,
+        "iron Gruneisen expansion gives about 1.2e-5/K linear expansion");
+  check(near(fe.electricalResistivityOhmM, IronRoomResistivityOhmMeters, 1e-20) &&
+            near(electricalResistivityOhmMeters(Substance::Iron, RoomTemperatureK), 9.71e-8, 1e-20) &&
+            fe.electricalResistivityOhmM > cu.electricalResistivityOhmM,
+        "iron room-temperature resistivity is 9.71e-8 ohm metres and higher than copper");
+
+  const BulkProperties qp = bulkProperties(Substance::Silica, RoomTemperatureK);
+  check(qp.phase == MatterPhase::Solid && qp.debyeTemperatureK > 520.0 && qp.debyeTemperatureK < 620.0 &&
+            qp.youngsModulusPa > 70e9 && qp.youngsModulusPa < 110e9,
+        "alpha-quartz elastic Debye temperature and Young's modulus follow from the lattice");
+  check(near(qp.heatCapacityJPerKgK, 740.0, 1e-6) && qp.volumetricThermalExpansionPerK > 2e-5 &&
+            qp.volumetricThermalExpansionPerK < 5e-5 &&
+            !std::isfinite(qp.electricalResistivityOhmM) && std::isinf(qp.viscosityPaS),
+        "quartz heat capacity, expansion and non-conducting solid properties are consistent");
+  check(std::isinf(electricalResistivityOhmMeters(Substance::Silica, RoomTemperatureK)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Water, RoomTemperatureK)),
+        "silica and water are electrical insulators");
+
+  // Debye heat capacity limits and temperature trends.
+  const BulkProperties qCold = bulkProperties(Substance::Silica, 20.0);
+  check(qCold.heatCapacityJPerKgK > 0.0 && qCold.heatCapacityJPerKgK < 0.05 * qp.heatCapacityJPerKgK,
+        "Debye heat capacity falls as T^3 at low temperature");
+  const BulkProperties cuHot = bulkProperties(Substance::Copper, 1000.0);
+  check(cuHot.heatCapacityJPerKgK > cu.heatCapacityJPerKgK && cuHot.heatCapacityJPerKgK < 1.2 * cu.heatCapacityJPerKgK,
+        "Debye heat capacity approaches the Dulong-Petit plateau");
+
+  // Bloch-Gruneisen resistivity temperature dependence.
+  const double cu300 = electricalResistivityOhmMeters(Substance::Copper, 300.0);
+  const double cu400 = electricalResistivityOhmMeters(Substance::Copper, 400.0);
+  const double cu100 = electricalResistivityOhmMeters(Substance::Copper, 100.0);
+  check(cu400 > cu300 && cu300 > cu100 && cu100 > 0.0, "copper resistivity rises with temperature");
+  check(near(cu.electricalTempCoeffPerK, 0.00392, 0.0005), "copper temperature coefficient is near 0.0039/K");
+  const double cuLow = electricalResistivityOhmMeters(Substance::Copper, 10.0);
+  const double cuLow2 = electricalResistivityOhmMeters(Substance::Copper, 20.0);
+  check(cuLow2 / cuLow > 20.0 && cuLow2 / cuLow < 60.0, "low-temperature resistivity follows the Bloch-Gruneisen T^5 limit");
+  check(std::isfinite(electricalResistivityOhmMeters(Substance::Copper, 1400.0)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Copper, 3000.0)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Copper, -5.0)),
+        "liquid copper has finite resistivity and out-of-range temperatures return infinity");
+
+  // Water density anomaly, ice expansion and liquid properties.
+  const double rho0 = bulkProperties(Substance::Water, 274.15).densityKgM3;
+  const double rho4 = bulkProperties(Substance::Water, 277.13).densityKgM3;
+  const double rho20 = bulkProperties(Substance::Water, 293.15).densityKgM3;
+  const double rho80 = bulkProperties(Substance::Water, 353.15).densityKgM3;
+  check(rho4 > rho0 && rho4 > rho20 && rho0 > rho20 && rho20 > rho80 &&
+            near(rho4, 1000.0, 1.0) && near(rho20, 998.2, 1.5),
+        "liquid water density peaks near 4 C and falls toward boiling");
+  const BulkProperties iceProps = bulkProperties(Substance::Water, 265.0);
+  check(iceProps.phase == MatterPhase::Solid && iceProps.densityKgM3 > 890.0 && iceProps.densityKgM3 < 930.0 &&
+            iceProps.densityKgM3 < rho0 * 0.93,
+        "ice is about 9 percent less dense than liquid water at freezing");
+  const BulkProperties waterProps = bulkProperties(Substance::Water, 293.15);
+  check(waterProps.phase == MatterPhase::Liquid && near(waterProps.viscosityPaS, 1.002e-3, 2.5e-4) &&
+            waterProps.surfaceTensionNPerM > 0.06 && waterProps.surfaceTensionNPerM < 0.09 &&
+            near(waterProps.heatCapacityJPerKgK, 4182.0, 10.0),
+        "liquid water viscosity, surface tension and heat capacity match reference values at 20 C");
+  const BulkProperties waterHot = bulkProperties(Substance::Water, 353.15);
+  check(waterHot.viscosityPaS < waterProps.viscosityPaS && waterHot.surfaceTensionNPerM < waterProps.surfaceTensionNPerM,
+        "water viscosity and surface tension fall with temperature");
+  check(bulkProperties(Substance::Water, 400.0).phase == MatterPhase::Gas,
+        "water above the boiling point is a gas");
+
+  // Granular sand properties from quartz grains and pore water.
+  const SandProperties drySand = sandProperties(RoomTemperatureK, 0.0);
+  const SandProperties dampSand = sandProperties(RoomTemperatureK, 0.5);
+  const SandProperties wetSand = sandProperties(RoomTemperatureK, 1.0);
+  const SandProperties frozenSand = sandProperties(265.0, 0.5);
+  check(near(drySand.porosity, 0.4, 1e-9) && near(drySand.grainDensityKgM3, quartz.densityKgM3, 1e-9) &&
+            drySand.bulkDensityKgM3 > 1550.0 && drySand.bulkDensityKgM3 < 1650.0,
+        "dry sand bulk density follows from quartz grain density and 40 percent pore space");
+  check(wetSand.bulkDensityKgM3 > drySand.bulkDensityKgM3 && wetSand.bulkDensityKgM3 > 1900.0 &&
+            wetSand.bulkDensityKgM3 < 2050.0 && wetSand.waterMassPerM3 > 380.0 && wetSand.waterMassPerM3 < 420.0,
+        "saturated sand adds pore water density to the quartz skeleton");
+  check(near(drySand.angleOfReposeDeg, 33.0, 0.2) && dampSand.angleOfReposeDeg > drySand.angleOfReposeDeg &&
+            wetSand.angleOfReposeDeg < drySand.angleOfReposeDeg &&
+            drySand.cohesionPa == 0.0 && dampSand.cohesionPa > 0.0 && wetSand.cohesionPa == 0.0,
+        "capillary bridges make damp sand more cohesive and steeper while dry and saturated sand have no cohesion");
+  check(near(frozenSand.angleOfReposeDeg, drySand.angleOfReposeDeg, 0.2) && frozenSand.cohesionPa == 0.0,
+        "frozen pore water gives no lubrication or capillary cohesion");
+  check(dampSand.thermalConductivityWPerMK > drySand.thermalConductivityWPerMK &&
+            wetSand.thermalConductivityWPerMK > dampSand.thermalConductivityWPerMK &&
+            wetSand.heatCapacityJPerKgK > drySand.heatCapacityJPerKgK,
+        "pore water raises sand thermal conductivity and heat capacity");
+
+  // Enthalpy-based phase changes and thermal transport.
+  ThermalBody iceBody(Substance::Water, 1.0, 273.15);
+  check(iceBody.valid() && iceBody.phase() == MatterPhase::Solid && iceBody.meltedFraction() == 0.0 &&
+            iceBody.enthalpyJ() > 0.0,
+        "a water body at the melting point starts as pure solid");
+  const double hBeforeMelt = iceBody.enthalpyJ();
+  const double fusionJPerKg = bulkProperties(Substance::Water, 273.15).latentHeatFusionJPerKg;
+  check(iceBody.addHeat(0.5 * fusionJPerKg) && near(iceBody.temperatureK(), 273.15, 1e-6) &&
+            near(iceBody.meltedFraction(), 0.5, 1e-9) && near(iceBody.enthalpyJ() - hBeforeMelt, 0.5 * fusionJPerKg, 1e-6),
+        "half the latent heat holds ice and water at 273.15 K with 50 percent melted");
+  check(iceBody.addHeat(0.5 * fusionJPerKg + 100.0) && iceBody.temperatureK() > 273.15 &&
+            iceBody.meltedFraction() == 1.0 && iceBody.phase() == MatterPhase::Liquid,
+        "more heat completes melting and warms the liquid");
+  const double hStart = iceBody.enthalpyJ();
+  check(iceBody.addHeat(-100.0) && near(hStart - iceBody.enthalpyJ(), 100.0, 1e-6), "cooling removes exactly the added energy");
+  check(!iceBody.addHeat(std::numeric_limits<double>::quiet_NaN()) && !iceBody.setTemperature(-1.0),
+        "invalid heat or temperature leaves the thermal body unchanged");
+
+  ThermalBody steamBody(Substance::Water, 1.0, 373.15);
+  check(steamBody.phase() == MatterPhase::Gas && steamBody.vaporizedFraction() == 1.0,
+        "water at the boiling point starts as pure gas");
+  const double vaporJPerKg = bulkProperties(Substance::Water, 373.15).latentHeatVaporizationJPerKg;
+  check(steamBody.addHeat(-0.25 * vaporJPerKg) && near(steamBody.temperatureK(), 373.15, 1e-6) &&
+            near(steamBody.vaporizedFraction(), 0.75, 1e-9) && steamBody.phase() == MatterPhase::Gas,
+        "removing a quarter of the vaporization heat condenses 25 percent at 373.15 K");
+
+  ThermalBody copperBody(Substance::Copper, 1.0, 293.15);
+  const double copperH0 = copperBody.enthalpyJ();
+  check(copperBody.addHeat(1000.0) && near(copperBody.enthalpyJ() - copperH0, 1000.0, 1e-6) &&
+            copperBody.temperatureK() > 293.15 && copperBody.temperatureK() < 300.0,
+        "1000 J raises 1 kg of copper by about 2.6 K and conserves enthalpy");
+  const double copperT0 = copperBody.temperatureK();
+  check(copperBody.step(400.0, 10.0, 10.0, 0.0) && copperBody.temperatureK() > copperT0 &&
+            copperBody.temperatureK() < 400.0 && copperBody.enthalpyJ() > copperH0 + 1000.0,
+        "a lumped heat-conductance step warms copper toward ambient");
+  const double copperH1 = copperBody.enthalpyJ();
+  check(!copperBody.step(400.0, -1.0, 10.0) && copperBody.enthalpyJ() == copperH1 &&
+            copperBody.step(400.0, 0.0, 10.0) && copperBody.enthalpyJ() == copperH1,
+        "invalid or zero step time leaves the body unchanged");
+  ThermalBody meltingCopper(Substance::Copper, 1.0, 1357.77);
+  const double cuMelt = bulkProperties(Substance::Copper, 1357.77).latentHeatFusionJPerKg;
+  check(meltingCopper.addHeat(0.5 * cuMelt) && near(meltingCopper.temperatureK(), 1357.77, 1e-6) &&
+            near(meltingCopper.meltedFraction(), 0.5, 1e-9),
+        "copper melts on its latent-heat plateau at 1084.6 C");
+}
+
+void testSandFlowPhysics() {
+  using namespace sandbox;
+  const SandFlowParameters sp = sandFlowParameters(RoomTemperatureK);
+  bool matches = true;
+  for (double s : { 0.0, 0.25, 0.5, 0.75, 1.0 }) {
+    const SandProperties p = sandProperties(RoomTemperatureK, s);
+    matches = matches && near(sandFrictionCoefficient(sp, s), p.frictionCoefficient, 1e-12) &&
+              near(sandBulkDensityKgM3(sp, s), p.bulkDensityKgM3, 1e-9) &&
+              near(sp.capillaryCohesionPa * 4.0 * s * (1.0 - s), p.cohesionPa, 1e-9);
+  }
+  check(matches, "sand flow friction and bulk-density curves match sandProperties at every saturation");
+  check(sp.dryFrictionCoefficient > sp.saturatedFrictionCoefficient && sp.capillaryFrictionCoefficient > 0.2 &&
+            sandFrictionCoefficient(sp, 0.5) > sandFrictionCoefficient(sp, 0.0) &&
+            sandFrictionCoefficient(sp, 0.5) > sandFrictionCoefficient(sp, 1.0) &&
+            near(std::atan(sandFrictionCoefficient(sp, 0.0)) * 180.0 / 3.14159265358979323846, 33.0, 0.5),
+        "capillary water makes damp sand stronger while full saturation lubricates it");
+  check(sp.dryBulkDensityKgM3 > 1550.0 && sp.dryBulkDensityKgM3 < 1650.0 &&
+            sp.saturatedBulkDensityKgM3 > sp.dryBulkDensityKgM3 &&
+            near(sandBulkDensityKgM3(sp, 1.0), sp.saturatedBulkDensityKgM3, 1e-9) &&
+            near(sandBulkDensityKgM3(sp, 0.5), 0.5 * (sp.dryBulkDensityKgM3 + sp.saturatedBulkDensityKgM3), 1e-9),
+        "sand bulk density rises linearly with pore water from the quartz lattice grain density");
+  check(sp.wettingRatePerS > 0.1 && sp.wettingRatePerS < 3.0 && sp.dryingRatePerS > 0.005 &&
+            sp.dryingRatePerS < 0.1 && sp.soakedDryingRatePerS > sp.dryingRatePerS &&
+            sp.wettingRatePerS > sp.dryingRatePerS,
+        "sand gives positive capillary soaking and Darcy drainage rates");
+  const SandFlowParameters frozen = sandFlowParameters(265.0);
+  check(sp.capillaryCohesionPa > 500.0 && sp.capillaryCohesionPa < 4000.0 &&
+            near(sp.capillaryCohesionPa, sandProperties(RoomTemperatureK, 0.5).cohesionPa, 1e-9),
+        "capillary cohesion peaks at half saturation from the water surface tension and grain size");
+  check(frozen.capillaryFrictionCoefficient == 0.0 && frozen.capillaryCohesionPa == 0.0 &&
+            frozen.wettingRatePerS == 0.0 && frozen.dryingRatePerS == 0.0 &&
+            near(frozen.dryFrictionCoefficient, frozen.saturatedFrictionCoefficient, 1e-12) &&
+            near(sandFrictionCoefficient(frozen, 0.5), frozen.dryFrictionCoefficient, 1e-12),
+        "frozen pore water removes capillary cohesion and turns off soaking and drainage");
+
+  // Headless 1D reproduction of sand.comp's conservative slope-exchange law: 64 cells of 5 cm with a heap in the
+  // middle. Every edge exchange is equal and opposite, so the sand volume must never change.
+  const double dx = 0.05;
+  const int n = 64;
+  auto runHeap = [&](double amplitude, double wetness, int steps) {
+    const SandFlowParameters local = sandFlowParameters(RoomTemperatureK);
+    const double stand = sandFrictionCoefficient(local, wetness);
+    std::vector<double> h(n, 1.0), next(n, 1.0);
+    const int centre = n / 2, halfWidth = 16;
+    for (int i = 0; i < n; i++) {
+      const int d = std::abs(i - centre);
+      if (d < halfWidth) h[i] += amplitude * (1.0 - static_cast<double>(d) / halfWidth);
+    }
+    const double before = [&] {
+      double sum = 0.0;
+      for (double v : h) sum += v;
+      return sum;
+    }();
+    for (int step = 0; step < steps; step++) {
+      next = h;
+      for (int i = 0; i < n; i++) {
+        const int j = (i + 1 == n) ? 0 : i + 1;
+        const double diff = h[j] - h[i];
+        const double over = std::max(0.0, std::fabs(diff) - stand * dx);
+        if (over == 0.0) continue;
+        const double give = (diff > 0.0 ? 1.0 : -1.0) * over * 0.09;
+        next[i] += give;
+        next[j] -= give;
+      }
+      h.swap(next);
+    }
+    double after = 0.0, maxSlope = 0.0;
+    for (int i = 0; i < n; i++) {
+      after += h[i];
+      const int j = (i + 1 == n) ? 0 : i + 1;
+      maxSlope = std::max(maxSlope, std::fabs(h[j] - h[i]) / dx);
+    }
+    return std::pair<double, double>{ after - before, maxSlope };
+  };
+  // A 45 degree heap in dry sand relaxes until it is close to the 33 degree angle of repose, and no sand is lost.
+  const std::pair<double, double> dryRelax = runHeap(0.8, 0.0, 12000);
+  check(std::fabs(dryRelax.first) < 1e-9 && dryRelax.second < 0.75 && dryRelax.second > 0.4,
+        "dry sand heap slumps toward its angle of repose and conserves volume");
+  // A 38.7 degree heap stands in damp sand (capillary cohesion) but slumps in dry sand.
+  const std::pair<double, double> dampHold = runHeap(0.6, 0.5, 4000);
+  const std::pair<double, double> dryFall = runHeap(0.6, 0.0, 4000);
+  check(std::fabs(dampHold.first) < 1e-9 && dampHold.second > 0.74 && dryFall.second < 0.75 &&
+            dryFall.second < dampHold.second - 0.05 && std::fabs(dryFall.first) < 1e-9,
+        "damp sand holds a slope steeper than dry sand can stand and both conserve volume");
+  // A shallow 14 degree slope is below every angle of repose and does not move.
+  const std::pair<double, double> flat = runHeap(0.2, 0.0, 1000);
+  check(std::fabs(flat.first) < 1e-9 && flat.second <= 0.251, "a slope below the angle of repose stays still");
+  // Wetness ODE used by sand.comp: soak under water at the derived wetting rate, drain at the derived drying rate.
+  double wet = 0.0;
+  wet = std::min(1.0, wet + 0.5 * sp.wettingRatePerS);
+  const double soaked = wet;
+  wet = std::max(0.0, wet - 10.0 * sp.soakedDryingRatePerS);
+  check(soaked > 0.25 && soaked < 1.0 && wet < soaked && wet >= 0.0,
+        "derived wetting and drainage rates update sand saturation without leaving 0..1");
+  // Erosion shield used by sand.comp: capillary bridges make damp sand harder for moving water to stir and carry.
+  auto shieldAt = [&](double s) {
+    const double rho = sandBulkDensityKgM3(sp, s);
+    const double cohesion = sp.capillaryCohesionPa * 4.0 * s * (1.0 - s);
+    return 1.0 / (1.0 + cohesion / (rho * 9.80665 * 0.05));
+  };
+  check(shieldAt(0.5) < 0.5 * shieldAt(0.0) && near(shieldAt(0.0), 1.0, 1e-12) &&
+            near(shieldAt(1.0), 1.0, 1e-12),
+        "capillary cohesion strongly shields damp sand from water erosion but not dry or soaked sand");
+}
+
+void testWaterFlowPhysics() {
+  using namespace sandbox;
+  const WaterFlowParameters w1 = waterFlowParameters(274.15);
+  const WaterFlowParameters w4 = waterFlowParameters(277.13);
+  const WaterFlowParameters w20 = waterFlowParameters(RoomTemperatureK);
+  const WaterFlowParameters w60 = waterFlowParameters(333.15);
+  check(w4.phase == MatterPhase::Liquid && w4.densityKgM3 > w1.densityKgM3 && w4.densityKgM3 > w20.densityKgM3 &&
+            near(w4.densityKgM3, 1000.0, 1.0),
+        "liquid water density peaks near 4 C and is lower at 1 C and 20 C");
+  const WaterFlowParameters curve = waterFlowParameters(RoomTemperatureK);
+  check(near(waterCurveDensityKgM3(curve, 277.13), w4.densityKgM3, 0.05) &&
+            near(waterCurveDensityKgM3(curve, 274.15), w1.densityKgM3, 0.2) &&
+            near(waterCurveDensityKgM3(curve, 293.15), w20.densityKgM3, 0.05) &&
+            waterCurveDensityKgM3(curve, 277.13) > waterCurveDensityKgM3(curve, 274.15) &&
+            waterCurveDensityKgM3(curve, 277.13) > waterCurveDensityKgM3(curve, 293.15),
+        "shader density curve matches the water model and has its maximum near 4 C");
+  check(near(w20.viscosityPaS, 1.002e-3, 2.5e-4) && w1.viscosityPaS > 1.4 * w20.viscosityPaS &&
+            w60.viscosityPaS < 0.7 * w20.viscosityPaS && w1.surfaceTensionNPerM > w20.surfaceTensionNPerM &&
+            w20.surfaceTensionNPerM > w60.surfaceTensionNPerM,
+        "water viscosity and surface tension rise as water cools toward freezing");
+  const WaterFlowParameters ice = waterFlowParameters(265.0);
+  check(ice.phase == MatterPhase::Solid && waterFlowParameters(400.0).phase == MatterPhase::Gas &&
+            ice.iceDensityKgM3 > 890.0 && ice.iceDensityKgM3 < 930.0 && ice.iceExpansionRatio > 1.08 &&
+            ice.iceExpansionRatio < 1.10 && near(w4.densityKgM3 / ice.iceDensityKgM3, ice.iceExpansionRatio, 1e-3),
+        "ice Ih is about 9 percent less dense than liquid water and expands on freezing");
+  check(ice.freezeRatePerS > 0.2 && ice.meltRatePerS == 0.0 && w20.freezeRatePerS == 0.0 &&
+            w20.meltRatePerS > 0.0 && near(ice.latentHeatFusionJPerKg, 333500.0, 1500.0) &&
+            near(waterFlowParameters(273.15).meltingPointK, 273.15, 1e-6) &&
+            near(waterFlowParameters(273.15).boilingPointK, 373.15, 1e-6),
+        "water freezes below its melting point, melts above it, and carries the model latent heat");
+  // Ice floats because its density is lower: the mass ratio rho_ice / rho_water gives the submerged fraction.
+  check(near(ice.iceDensityKgM3 / w4.densityKgM3, 0.92, 0.01),
+        "ice Ih floats with about 8 percent of its volume above water");
+  // Headless reproduction of water.comp's bottom-friction damping: cold, more viscous water slows faster.
+  auto damped = [&](double temperatureK) {
+    const WaterFlowParameters p = waterFlowParameters(temperatureK);
+    const double ratio = p.viscosityPaS / p.referenceViscosityPaS;
+    double u = 1.0;
+    const double dt = 1.0 / 240.0, g = 9.80665, h = 0.05, sp = 1.0;
+    for (int i = 0; i < 240; i++)
+      u /= 1.0 + dt * g * 0.00035 * ratio * sp / std::pow(std::max(h, 2e-3), 4.0 / 3.0);
+    return u;
+  };
+  const double uCold = damped(274.15), uRoom = damped(293.15), uHot = damped(333.15);
+  check(uCold < uRoom && uRoom < uHot && uHot > 0.5 && uCold > 0.0,
+        "viscosity-derived bottom friction damps cold water more and hot water less");
+}
+
+void testPowerGridTemperature() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 12.0;
+  GridNode load = gridNodeAt(gridAnchor(0.005, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 10.0;
+  load.maxCurrentAmps = 100.0;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "temperature grid adds source and load");
+  if (source.id == 0 || load.id == 0) return;
+  uint64_t copperWire = 0, ironWire = 0;
+  check(addGridWireWithArea(grid, source.id, load.id, Conductor::Copper, 1e-6, 1000.0, &copperWire) &&
+            addGridWireWithArea(grid, source.id, load.id, Conductor::Iron, 1e-6, 1000.0, &ironWire),
+        "temperature grid adds copper and iron wires");
+  if (copperWire == 0 || ironWire == 0) return;
+  check(grid.conductorTemperatureK() == RoomTemperatureK && grid.ensureSolved(world, &err),
+        "grid defaults to room-temperature conductor resistivity and solves");
+  const GridWireResult* cuRoom = grid.wireResult(copperWire);
+  const GridWireResult* feRoom = grid.wireResult(ironWire);
+  if (cuRoom == nullptr || feRoom == nullptr) {
+    check(false, "room-temperature grid results are present");
+    return;
+  }
+  const double cuRoomResistance = cuRoom->resistanceOhms;
+  const double feRoomResistance = feRoom->resistanceOhms;
+  const double cuRoomResistivity = cuRoom->resistivityOhmMeters;
+  const double feRoomResistivity = feRoom->resistivityOhmMeters;
+  const double cuWireLength = cuRoom->lengthMeters;
+  const double feWireLength = feRoom->lengthMeters;
+  check(near(cuRoom->resistivityOhmMeters, 1.68e-8, 1e-20) && near(feRoom->resistivityOhmMeters, 9.71e-8, 1e-20) &&
+            cuRoom->conductorTemperatureK == RoomTemperatureK,
+        "default grid wires use the room-temperature copper and iron resistivities");
+
+  check(grid.setConductorTemperatureK(400.0, &err) && grid.dirty() && grid.conductorTemperatureK() == 400.0,
+        "changing conductor temperature marks the grid dirty");
+  check(grid.ensureSolved(world, &err), "the hot grid solves");
+  const GridWireResult* cuHot = grid.wireResult(copperWire);
+  const GridWireResult* feHot = grid.wireResult(ironWire);
+  if (cuHot == nullptr || feHot == nullptr) {
+    check(false, "hot grid results are present");
+    return;
+  }
+  check(cuHot->conductorTemperatureK == 400.0 &&
+            near(cuHot->resistivityOhmMeters, electricalResistivityOhmMeters(Substance::Copper, 400.0), 1e-20) &&
+            near(feHot->resistivityOhmMeters, electricalResistivityOhmMeters(Substance::Iron, 400.0), 1e-20) &&
+            cuHot->resistivityOhmMeters > cuRoomResistivity &&
+            feHot->resistivityOhmMeters > feRoomResistivity,
+        "grid wire resistivity follows the lattice Bloch-Gruneisen model at 400 K");
+  const double expectedCuHot = electricalResistivityOhmMeters(Substance::Copper, 400.0) * cuWireLength / 1e-6;
+  const double expectedFeHot = electricalResistivityOhmMeters(Substance::Iron, 400.0) * feWireLength / 1e-6;
+  check(near(cuHot->resistanceOhms, expectedCuHot, 1e-9 * expectedCuHot) &&
+            near(feHot->resistanceOhms, expectedFeHot, 1e-9 * expectedFeHot) &&
+            cuHot->resistanceOhms > cuRoomResistance * 1.15 && feHot->resistanceOhms > feRoomResistance * 1.15,
+        "hot wire resistance is rho(T) * L / A and rises above the room-temperature value");
+
+  check(!grid.setConductorTemperatureK(0.0, &err) && !grid.setConductorTemperatureK(-10.0, &err) &&
+            !grid.setConductorTemperatureK(3000.0, &err) && !grid.setConductorTemperatureK(std::numeric_limits<double>::infinity(), &err) &&
+            grid.conductorTemperatureK() == 400.0,
+        "invalid or above-boiling conductor temperatures are rejected without changing the grid");
+  check(grid.ensureSolved(world, &err) && grid.wireResult(copperWire) != nullptr &&
+            near(grid.wireResult(copperWire)->resistivityOhmMeters, electricalResistivityOhmMeters(Substance::Copper, 400.0), 1e-20),
+        "a rejected temperature change leaves the solved grid and its cache consistent");
+  check(grid.setConductorTemperatureK(RoomTemperatureK, &err) && grid.ensureSolved(world, &err) &&
+            near(grid.wireResult(copperWire)->resistanceOhms, cuRoomResistance, 1e-9 * cuRoomResistance) &&
+            near(grid.wireResult(ironWire)->resistanceOhms, feRoomResistance, 1e-9 * feRoomResistance),
+        "returning to room temperature restores the original wire resistances");
+}
+
+void testPowerGridWireThermal() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0), GridNodeKind::VoltageSource);
+  source.volts = 100.0;
+  GridNode load = gridNodeAt(gridAnchor(0.0005, 0.0), GridNodeKind::Load);
+  load.resistanceOhms = 0.02;
+  load.maxCurrentAmps = 1e6;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "wire thermal grid adds source and load");
+  if (source.id == 0 || load.id == 0) return;
+  const double area = 2e-4;
+  uint64_t copperWire = 0, ironWire = 0;
+  check(addGridWireWithArea(grid, source.id, load.id, Conductor::Copper, area, 1e6, &copperWire) &&
+            addGridWireWithArea(grid, source.id, load.id, Conductor::Iron, area, 1e6, &ironWire),
+        "wire thermal grid adds copper and iron wires with their own geometry");
+  if (copperWire == 0 || ironWire == 0) return;
+  check(grid.ensureSolved(world, &err), "wire thermal grid solves before heating");
+  const GridWireResult* cuRoom = grid.wireResult(copperWire);
+  const GridWireResult* feRoom = grid.wireResult(ironWire);
+  if (cuRoom == nullptr || feRoom == nullptr) {
+    check(false, "wire thermal room results are present");
+    return;
+  }
+  const double cuRoomResistance = cuRoom->resistanceOhms, feRoomResistance = feRoom->resistanceOhms;
+  const double cuLength = cuRoom->lengthMeters, feLength = feRoom->lengthMeters;
+  const double cuHeat = cuRoom->heatWatts, feHeat = feRoom->heatWatts;
+  check(cuRoom->conductorTemperatureK == RoomTemperatureK && feRoom->conductorTemperatureK == RoomTemperatureK &&
+            cuHeat > 0.0 && feHeat > 0.0,
+        "wire thermal grid starts at room temperature with Joule heat in both wires");
+
+  const int solvesBefore = static_cast<int>(grid.solveCount());
+  check(!grid.stepWireThermal(world, -1.0, RoomTemperatureK, 8.0, &err) &&
+            !grid.stepWireThermal(world, std::numeric_limits<double>::infinity(), RoomTemperatureK, 8.0, &err) &&
+            !grid.stepWireThermal(world, 1.0, -1.0, 8.0, &err) &&
+            !grid.stepWireThermal(world, 1.0, RoomTemperatureK, -1.0, &err) &&
+            grid.solved() && !grid.dirty() && static_cast<int>(grid.solveCount()) == solvesBefore,
+        "invalid wire thermal steps are rejected without changing the solved grid");
+  check(grid.stepWireThermal(world, 0.0, RoomTemperatureK, 8.0, &err) && grid.solved() && !grid.dirty(),
+        "a zero-duration wire thermal step is a clean no-op");
+
+  check(grid.stepWireThermal(world, 1.0, RoomTemperatureK, 8.0, &err) && grid.dirty() && !grid.solved() &&
+            grid.wireResult(copperWire) == nullptr && grid.wireResult(ironWire) == nullptr,
+        "a thermal step heats the wires and dirty-marks the grid for a new resistance solve");
+  double cuTemp = 0.0, feTemp = 0.0, unknownTemp = 0.0;
+  const bool cuKnown = grid.wireTemperatureK(copperWire, cuTemp);
+  const bool feKnown = grid.wireTemperatureK(ironWire, feTemp);
+  check(cuKnown && feKnown && !grid.wireTemperatureK(999999, unknownTemp) && cuTemp > RoomTemperatureK &&
+            feTemp > RoomTemperatureK,
+        "each wire keeps its own temperature after the thermal step");
+
+  ThermalBody cuBody(Substance::Copper, bulkProperties(Substance::Copper, RoomTemperatureK).densityKgM3 * area * cuLength,
+                     RoomTemperatureK);
+  cuBody.step(RoomTemperatureK, 1.0, 8.0 * 2.0 * std::sqrt(Pi * area) * cuLength, cuHeat);
+  ThermalBody feBody(Substance::Iron, bulkProperties(Substance::Iron, RoomTemperatureK).densityKgM3 * area * feLength,
+                     RoomTemperatureK);
+  feBody.step(RoomTemperatureK, 1.0, 8.0 * 2.0 * std::sqrt(Pi * area) * feLength, feHeat);
+  check(near(cuTemp, cuBody.temperatureK(), 1e-9) && near(feTemp, feBody.temperatureK(), 1e-9),
+        "wire heating matches a ThermalBody step with lattice density, heat capacity and surface cooling");
+
+  check(grid.ensureSolved(world, &err), "the heated wire grid solves with its new temperatures");
+  const GridWireResult* cuHot = grid.wireResult(copperWire);
+  const GridWireResult* feHot = grid.wireResult(ironWire);
+  if (cuHot == nullptr || feHot == nullptr) {
+    check(false, "heated wire results are present");
+    return;
+  }
+  check(near(cuHot->conductorTemperatureK, cuTemp, 1e-9) && near(feHot->conductorTemperatureK, feTemp, 1e-9) &&
+            cuHot->resistanceOhms > cuRoomResistance && feHot->resistanceOhms > feRoomResistance &&
+            near(cuHot->resistivityOhmMeters, electricalResistivityOhmMeters(Substance::Copper, cuTemp), 1e-20) &&
+            near(feHot->resistivityOhmMeters, electricalResistivityOhmMeters(Substance::Iron, feTemp), 1e-20),
+        "each hot wire derives its own resistance from its temperature through the lattice resistivity model");
+  check(near(cuHot->resistanceOhms, cuHot->resistivityOhmMeters * cuLength / area, 1e-9 * cuRoomResistance) &&
+            near(feHot->resistanceOhms, feHot->resistivityOhmMeters * feLength / area, 1e-9 * feRoomResistance),
+        "wire resistance stays rho(T) * L / A after heating");
+  const double cuHotTemp = cuHot->conductorTemperatureK, feHotTemp = feHot->conductorTemperatureK;
+
+  check(grid.setSource(source.id, 0.0, 0.0, 1e6, &err) && grid.ensureSolved(world, &err) &&
+            near(grid.wireResult(copperWire)->heatWatts, 0.0, 1e-12) &&
+            grid.stepWireThermal(world, 1000.0, RoomTemperatureK, 8.0, &err) && grid.ensureSolved(world, &err),
+        "with no current the wires cool and re-solve");
+  check(grid.wireResult(copperWire)->conductorTemperatureK < cuHotTemp &&
+            grid.wireResult(ironWire)->conductorTemperatureK < feHotTemp &&
+            grid.wireResult(copperWire)->conductorTemperatureK >= RoomTemperatureK,
+        "Joule heating stops and every wire loses heat to the room");
+  check(grid.setConductorTemperatureK(RoomTemperatureK, &err) && grid.ensureSolved(world, &err) &&
+            near(grid.wireResult(copperWire)->resistanceOhms, cuRoomResistance, 1e-9 * cuRoomResistance) &&
+            near(grid.wireResult(ironWire)->resistanceOhms, feRoomResistance, 1e-9 * feRoomResistance),
+        "the uniform conductor temperature setter still resets all wire resistances");
+}
+
+void testPowerGridGeneratorLoop() {
+  using namespace sandbox;
+  RadiusWorld world(120000.0, 0);
+  std::string err;
+  PowerGrid grid;
+  // the buildable generator in survival_power.inc: 12 V source, 0.30 ohm load, 18 m of 1 mm^2 copper
+  GridNode source = gridNodeAt(gridAnchor(0.0, 0.0, 0.30), GridNodeKind::VoltageSource);
+  source.volts = 12.0;
+  source.internalResistanceOhms = 0.0;
+  source.maxCurrentAmps = 0.0;
+  GridNode load = gridNodeAt(gridAnchor(0.0, 0.0, 18.30), GridNodeKind::Load);
+  load.resistanceOhms = 0.30;
+  load.maxCurrentAmps = 1000.0;
+  check(grid.addNode(source, &err) && grid.addNode(load, &err), "generator loop adds its source and load");
+  if (source.id == 0 || load.id == 0) return;
+  GridWire wire;
+  wire.body = source.body;
+  wire.a = source.id;
+  wire.b = load.id;
+  wire.conductor = Conductor::Copper;
+  wire.crossSectionM2 = 1.0e-6;
+  wire.maxCurrentAmps = 1000.0;
+  check(grid.addWire(wire, &err), "generator loop adds its copper coil");
+  if (wire.id == 0) return;
+  check(grid.ensureSolved(world, &err), "generator loop solves at room temperature");
+  const GridWireResult* wr = grid.wireResult(wire.id);
+  const GridNodeResult* lr = grid.nodeResult(load.id);
+  if (wr == nullptr || lr == nullptr) {
+    check(false, "generator loop room results are present");
+    return;
+  }
+  const double rWireRoom = conductorResistivityOhmMeters(Conductor::Copper, RoomTemperatureK) * 18.0 / 1.0e-6;
+  const double full = 12.0 * 12.0 * 0.30 / ((0.30 + rWireRoom) * (0.30 + rWireRoom));
+  check(near(wr->lengthMeters, 18.0, 1e-6) && near(lr->heatWatts / full, 1.0, 1e-9),
+        "the generator coil is 18 m and carries the full load when cold");
+
+  const double dt = 1.0 / 60.0;
+  double outputAt30 = 0.0, tempAt30 = 0.0;
+  bool loopOk = true;
+  for (int i = 0; i < 30 * 60; i++) {
+    if (!grid.stepWireThermal(world, dt, RoomTemperatureK, DefaultWireCoolingWPerM2K, &err) ||
+        !grid.ensureSolved(world, &err)) {
+      loopOk = false;
+      break;
+    }
+    wr = grid.wireResult(wire.id);
+    lr = grid.nodeResult(load.id);
+    if (wr == nullptr || lr == nullptr) {
+      loopOk = false;
+      break;
+    }
+    outputAt30 = lr->heatWatts / full;
+    tempAt30 = wr->conductorTemperatureK;
+  }
+  check(loopOk, "the generator loop steps and re-solves each tick");
+  check(tempAt30 > RoomTemperatureK + 20.0 && outputAt30 < 0.92 && outputAt30 > 0.4,
+        "after 30 s the hot coil raises resistance and cuts the generator output");
+
+  check(grid.setSource(source.id, 0.0, 0.0, 0.0, &err) && grid.ensureSolved(world, &err) &&
+            grid.stepWireThermal(world, 60.0, RoomTemperatureK, DefaultWireCoolingWPerM2K, &err) &&
+            grid.ensureSolved(world, &err),
+        "a stopped generator lets its coil cool");
+  wr = grid.wireResult(wire.id);
+  lr = grid.nodeResult(load.id);
+  if (wr == nullptr || lr == nullptr) return;
+  check(wr->conductorTemperatureK < tempAt30 && near(lr->heatWatts, 0.0, 1e-12),
+        "with the source off the coil loses heat and the load gets no power");
+  check(grid.setSource(source.id, 12.0, 0.0, 0.0, &err) && grid.ensureSolved(world, &err),
+        "the generator can start again after cooling");
+  wr = grid.wireResult(wire.id);
+  lr = grid.nodeResult(load.id);
+  if (wr == nullptr || lr == nullptr) return;
+  check(lr->heatWatts / full > outputAt30 && wr->conductorTemperatureK < tempAt30,
+        "a cooler coil gives more power than a hot one");
+}
+
 }  // namespace
 
 int main() {
@@ -4399,6 +5973,20 @@ int main() {
   testCaveChamberCaveIns();
   testCaveWaterPools();
   testCaveMouthPortals();
+  testPowerGridSeriesParallel();
+  testPowerGridLongWire();
+  testPowerGridTransformer();
+  testPowerGridTrips();
+  testPowerGridRadiusScaling();
+  testPowerGridSwitchesAndCache();
+  testPowerGridTopologyAndCache();
+  testPowerGridSaveFile();
+  testMaterialPhysics();
+  testSandFlowPhysics();
+  testWaterFlowPhysics();
+  testPowerGridTemperature();
+  testPowerGridWireThermal();
+  testPowerGridGeneratorLoop();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

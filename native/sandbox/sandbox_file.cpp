@@ -19,6 +19,8 @@ constexpr uint32_t kSectionLogs = 0x53474F4Cu;  // "LOGS"
 constexpr uint32_t kSectionExcv = 0x56435845u;  // "EXCV"
 constexpr uint32_t kSectionTunn = 0x4E4E5554u;  // "TUNN"
 constexpr uint32_t kSectionSupp = 0x50505553u;  // "SUPP"
+constexpr uint32_t kSectionGrid = 0x44495247u;  // "GRID"
+constexpr uint32_t kGridFormatVersion = 1;
 constexpr uint32_t kMaxSections = 4096;
 
 constexpr std::size_t kInvRecordSize = 8;      // material u32 + count u32
@@ -27,6 +29,10 @@ constexpr std::size_t kLogRecordSize = 84;     // body, state, pad x2, radius, l
 constexpr std::size_t kExcvRecordSize = 44;    // body, pad x3, nx, ny, nz, depth, radius
 constexpr std::size_t kTunnRecordSize = 52;    // body, ore, pad x2, nx, ny, nz, height, radius, collapse
 constexpr std::size_t kSuppRecordSize = 76;    // body, pad x3, a x4, b x4, radius
+// GRID payload header: format u32, node count, wire count, transformer count. Records are fixed little-endian.
+constexpr std::size_t kGridNodeRecordSize = 76;         // 4 u8 + id u64 + 8 f64
+constexpr std::size_t kGridWireRecordSize = 44;         // 4 u8 + 3 u64 + 2 f64
+constexpr std::size_t kGridTransformerRecordSize = 36;  // 4 u8 + 3 u64 + 1 f64
 
 void putU8(std::string& b, uint8_t v) { b.push_back(static_cast<char>(v)); }
 void putU16(std::string& b, uint16_t v) {
@@ -37,6 +43,11 @@ void putU32(std::string& b, uint32_t v) {
   char bytes[4];
   for (int i = 0; i < 4; i++) bytes[i] = static_cast<char>((v >> (8 * i)) & 0xff);
   b.append(bytes, 4);
+}
+void putU64(std::string& b, uint64_t v) {
+  char bytes[8];
+  for (int i = 0; i < 8; i++) bytes[i] = static_cast<char>((v >> (8 * i)) & 0xff);
+  b.append(bytes, 8);
 }
 void putDouble(std::string& b, double v) {
   uint64_t bits = 0;
@@ -67,6 +78,14 @@ class Reader {
     uint32_t v = 0;
     for (int i = 0; i < 4; i++) v |= static_cast<uint32_t>(static_cast<uint8_t>(data_[pos_ + i])) << (8 * i);
     pos_ += 4;
+    out = v;
+    return true;
+  }
+  bool u64(uint64_t& out) {
+    if (pos_ + 8 > size_) return false;
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= static_cast<uint64_t>(static_cast<uint8_t>(data_[pos_ + i])) << (8 * i);
+    pos_ += 8;
     out = v;
     return true;
   }
@@ -113,7 +132,7 @@ bool readAnchor(Reader& s, PlanetAnchor& a) {
 }
 
 bool saveSandboxFileImpl(const std::string& path, const WorldAdapter& world, const EditStore& store,
-                         const Inventory* inventory, std::string* error) {
+                         const Inventory* inventory, const PowerGrid* grid, std::string* error) {
   if (error) error->clear();
   const std::vector<BulkEdit> bulkRecords = store.bulkRecords(world);
   const std::vector<LogRecord> allLogs = store.logRecords(world);
@@ -129,7 +148,18 @@ bool saveSandboxFileImpl(const std::string& path, const WorldAdapter& world, con
     if (e.kind == static_cast<uint8_t>(ExcavationKind::Shaft)) shafts.push_back(e);
     else if (e.kind == static_cast<uint8_t>(ExcavationKind::Tunnel)) nodes.push_back(e);
   }
-  const std::size_t counts[] = { bulkRecords.size(), logs.size(), shafts.size(), nodes.size(), beams.size() };
+  std::vector<GridNode> gridNodes;
+  std::vector<GridWire> gridWires;
+  std::vector<IdealTransformer> gridTransformers;
+  if (grid != nullptr) {
+    const int body = static_cast<int>(static_cast<uint8_t>(world.body()));
+    gridNodes = grid->nodes(body);
+    gridWires = grid->wires(body);
+    gridTransformers = grid->transformers(body);
+  }
+  const std::size_t counts[] = { bulkRecords.size(),        logs.size(),        shafts.size(),
+                                 nodes.size(),              beams.size(),       gridNodes.size(),
+                                 gridWires.size(),          gridTransformers.size() };
   for (std::size_t c : counts) {
     if (c > (std::numeric_limits<uint32_t>::max)()) return fail(error, "too many records");
   }
@@ -223,6 +253,52 @@ bool saveSandboxFileImpl(const std::string& path, const WorldAdapter& world, con
     putDouble(supp, s.radius);
   }
 
+  std::string gridData;
+  if (grid != nullptr) {
+    putU32(gridData, kGridFormatVersion);
+    putU32(gridData, static_cast<uint32_t>(gridNodes.size()));
+    putU32(gridData, static_cast<uint32_t>(gridWires.size()));
+    putU32(gridData, static_cast<uint32_t>(gridTransformers.size()));
+    for (const GridNode& n : gridNodes) {
+      const uint8_t flags = static_cast<uint8_t>((n.closed ? 1u : 0u) | (n.failed ? 2u : 0u));
+      putU8(gridData, n.body);
+      putU8(gridData, static_cast<uint8_t>(n.kind));
+      putU8(gridData, flags);
+      putU8(gridData, 0);
+      putU64(gridData, n.id);
+      putDouble(gridData, n.n.x);
+      putDouble(gridData, n.n.y);
+      putDouble(gridData, n.n.z);
+      putDouble(gridData, n.height);
+      putDouble(gridData, n.volts);
+      putDouble(gridData, n.resistanceOhms);
+      putDouble(gridData, n.internalResistanceOhms);
+      putDouble(gridData, n.maxCurrentAmps);
+    }
+    for (const GridWire& w : gridWires) {
+      const uint8_t flags = static_cast<uint8_t>((w.insulated ? 1u : 0u) | (w.failed ? 2u : 0u));
+      putU8(gridData, w.body);
+      putU8(gridData, static_cast<uint8_t>(w.conductor));
+      putU8(gridData, static_cast<uint8_t>(w.polarity));
+      putU8(gridData, flags);
+      putU64(gridData, w.id);
+      putU64(gridData, w.a);
+      putU64(gridData, w.b);
+      putDouble(gridData, w.crossSectionM2);
+      putDouble(gridData, w.maxCurrentAmps);
+    }
+    for (const IdealTransformer& t : gridTransformers) {
+      putU8(gridData, t.body);
+      putU8(gridData, 0);
+      putU8(gridData, 0);
+      putU8(gridData, 0);
+      putU64(gridData, t.id);
+      putU64(gridData, t.primary);
+      putU64(gridData, t.secondary);
+      putDouble(gridData, t.ratio);
+    }
+  }
+
   std::vector<std::pair<uint32_t, const std::string*>> sections;
   if (inventory != nullptr) sections.emplace_back(kSectionInv, &invt);
   sections.emplace_back(kSectionBulk, &bulk);
@@ -230,6 +306,7 @@ bool saveSandboxFileImpl(const std::string& path, const WorldAdapter& world, con
   sections.emplace_back(kSectionExcv, &excv);
   sections.emplace_back(kSectionTunn, &tunn);
   sections.emplace_back(kSectionSupp, &supp);
+  if (grid != nullptr) sections.emplace_back(kSectionGrid, &gridData);
 
   std::string file;
   putU32(file, kMagic);
@@ -251,7 +328,7 @@ bool saveSandboxFileImpl(const std::string& path, const WorldAdapter& world, con
 }
 
 bool loadSandboxFileImpl(const std::string& path, const WorldAdapter& world, EditStore& store, Inventory* inventory,
-                         SandboxSaveStats* stats, std::string* error) {
+                         PowerGrid* grid, SandboxSaveStats* stats, std::string* error) {
   if (error) error->clear();
   if (stats) *stats = SandboxSaveStats{};
   std::ifstream in(path, std::ios::binary);
@@ -273,6 +350,10 @@ bool loadSandboxFileImpl(const std::string& path, const WorldAdapter& world, Edi
   bool invPresent = false;
   std::array<ItemStack, InventorySlots> invSlots{};
   int invSelected = 0;
+  bool gridPresent = false;
+  std::vector<GridNode> gridNodes;
+  std::vector<GridWire> gridWires;
+  std::vector<IdealTransformer> gridTransformers;
 
   for (uint32_t i = 0; i < sections; i++) {
     uint32_t tag = 0, bytes = 0;
@@ -422,6 +503,91 @@ bool loadSandboxFileImpl(const std::string& path, const WorldAdapter& world, Edi
         beams.push_back(b);
       }
       if (s.left() != 0) return fail(error, "bad SUPP section size");
+    } else if (tag == kSectionGrid) {
+      if (gridPresent) return fail(error, "duplicate GRID section");
+      Reader s(payload, bytes);
+      uint32_t format = 0, nodeCount = 0, wireCount = 0, transformerCount = 0;
+      if (!s.u32(format) || !s.u32(nodeCount) || !s.u32(wireCount) || !s.u32(transformerCount)) {
+        return fail(error, "short GRID section");
+      }
+      if (format != kGridFormatVersion) return fail(error, "unsupported GRID format version");
+      if (nodeCount > s.left() / kGridNodeRecordSize) return fail(error, "bad GRID node count");
+      for (uint32_t k = 0; k < nodeCount; k++) {
+        GridNode n;
+        uint8_t kind = 0, flags = 0, pad = 0;
+        if (!s.u8(n.body) || !s.u8(kind) || !s.u8(flags) || !s.u8(pad) || !s.u64(n.id) || !s.f64(n.n.x) ||
+            !s.f64(n.n.y) || !s.f64(n.n.z) || !s.f64(n.height) || !s.f64(n.volts) || !s.f64(n.resistanceOhms) ||
+            !s.f64(n.internalResistanceOhms) || !s.f64(n.maxCurrentAmps)) {
+          return fail(error, "short GRID node record");
+        }
+        if (n.id == 0 || pad != 0 || (flags & static_cast<uint8_t>(~0x03u)) != 0) {
+          return fail(error, "bad GRID node record");
+        }
+        n.kind = static_cast<GridNodeKind>(kind);
+        n.closed = (flags & 1u) != 0;
+        n.failed = (flags & 2u) != 0;
+        gridNodes.push_back(n);
+      }
+      if (wireCount > s.left() / kGridWireRecordSize) return fail(error, "bad GRID wire count");
+      for (uint32_t k = 0; k < wireCount; k++) {
+        GridWire w;
+        uint8_t conductor = 0, polarity = 0, flags = 0;
+        if (!s.u8(w.body) || !s.u8(conductor) || !s.u8(polarity) || !s.u8(flags) || !s.u64(w.id) || !s.u64(w.a) ||
+            !s.u64(w.b) || !s.f64(w.crossSectionM2) || !s.f64(w.maxCurrentAmps)) {
+          return fail(error, "short GRID wire record");
+        }
+        if (w.id == 0 || (flags & static_cast<uint8_t>(~0x03u)) != 0) return fail(error, "bad GRID wire record");
+        w.conductor = static_cast<Conductor>(conductor);
+        w.polarity = static_cast<Polarity>(polarity);
+        w.insulated = (flags & 1u) != 0;
+        w.failed = (flags & 2u) != 0;
+        gridWires.push_back(w);
+      }
+      if (transformerCount > s.left() / kGridTransformerRecordSize) {
+        return fail(error, "bad GRID transformer count");
+      }
+      for (uint32_t k = 0; k < transformerCount; k++) {
+        IdealTransformer t;
+        uint8_t pad0 = 0, pad1 = 0, pad2 = 0;
+        if (!s.u8(t.body) || !s.u8(pad0) || !s.u8(pad1) || !s.u8(pad2) || !s.u64(t.id) || !s.u64(t.primary) ||
+            !s.u64(t.secondary) || !s.f64(t.ratio)) {
+          return fail(error, "short GRID transformer record");
+        }
+        if (t.id == 0 || pad0 != 0 || pad1 != 0 || pad2 != 0) {
+          return fail(error, "bad GRID transformer record");
+        }
+        gridTransformers.push_back(t);
+      }
+      if (s.left() != 0) return fail(error, "bad GRID section size");
+      gridPresent = true;
+    }
+  }
+
+  // Validate the complete GRID section and build the grid of this world's body before applying anything.
+  const uint8_t body = static_cast<uint8_t>(world.body());
+  PowerGrid loadedGrid;
+  if (gridPresent) {
+    PowerGrid allRecords;
+    std::string gridErr;
+    for (GridNode n : gridNodes) {
+      if (!allRecords.addNode(n, &gridErr)) return fail(error, "bad GRID section: " + gridErr);
+    }
+    for (GridWire w : gridWires) {
+      if (!allRecords.addWire(w, &gridErr)) return fail(error, "bad GRID section: " + gridErr);
+    }
+    for (IdealTransformer t : gridTransformers) {
+      if (!allRecords.addTransformer(t, &gridErr)) return fail(error, "bad GRID section: " + gridErr);
+    }
+    for (GridNode n : allRecords.nodes()) {
+      if (n.body == body && !loadedGrid.addNode(n, &gridErr)) return fail(error, "bad GRID section: " + gridErr);
+    }
+    for (GridWire w : allRecords.wires()) {
+      if (w.body == body && !loadedGrid.addWire(w, &gridErr)) return fail(error, "bad GRID section: " + gridErr);
+    }
+    for (IdealTransformer t : allRecords.transformers()) {
+      if (t.body == body && !loadedGrid.addTransformer(t, &gridErr)) {
+        return fail(error, "bad GRID section: " + gridErr);
+      }
     }
   }
 
@@ -437,7 +603,15 @@ bool loadSandboxFileImpl(const std::string& path, const WorldAdapter& world, Edi
       return fail(error, "bad INVT record");
     }
   }
-  const uint8_t body = static_cast<uint8_t>(world.body());
+  if (gridPresent) {
+    if (stats) {
+      stats->gridLoaded = true;
+      stats->gridNodes = static_cast<uint32_t>(loadedGrid.nodeCount());
+      stats->gridWires = static_cast<uint32_t>(loadedGrid.wireCount());
+      stats->gridTransformers = static_cast<uint32_t>(loadedGrid.transformerCount());
+    }
+    if (grid != nullptr) *grid = std::move(loadedGrid);
+  }
   for (BulkEdit e : bulk) {
     if (e.body != body) continue;
     if (store.addBulk(world, e)) {
@@ -470,22 +644,42 @@ bool loadSandboxFileImpl(const std::string& path, const WorldAdapter& world, Edi
 
 bool saveSandboxFile(const std::string& path, const WorldAdapter& world, const EditStore& store,
                      std::string* error) {
-  return saveSandboxFileImpl(path, world, store, nullptr, error);
+  return saveSandboxFileImpl(path, world, store, nullptr, nullptr, error);
 }
 
 bool saveSandboxFile(const std::string& path, const WorldAdapter& world, const EditStore& store,
                      const Inventory& inventory, std::string* error) {
-  return saveSandboxFileImpl(path, world, store, &inventory, error);
+  return saveSandboxFileImpl(path, world, store, &inventory, nullptr, error);
+}
+
+bool saveSandboxFile(const std::string& path, const WorldAdapter& world, const EditStore& store, const PowerGrid& grid,
+                     std::string* error) {
+  return saveSandboxFileImpl(path, world, store, nullptr, &grid, error);
+}
+
+bool saveSandboxFile(const std::string& path, const WorldAdapter& world, const EditStore& store,
+                     const Inventory& inventory, const PowerGrid& grid, std::string* error) {
+  return saveSandboxFileImpl(path, world, store, &inventory, &grid, error);
 }
 
 bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditStore& store,
                      SandboxSaveStats* stats, std::string* error) {
-  return loadSandboxFileImpl(path, world, store, nullptr, stats, error);
+  return loadSandboxFileImpl(path, world, store, nullptr, nullptr, stats, error);
 }
 
 bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditStore& store, Inventory& inventory,
                      SandboxSaveStats* stats, std::string* error) {
-  return loadSandboxFileImpl(path, world, store, &inventory, stats, error);
+  return loadSandboxFileImpl(path, world, store, &inventory, nullptr, stats, error);
+}
+
+bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditStore& store, PowerGrid& grid,
+                     SandboxSaveStats* stats, std::string* error) {
+  return loadSandboxFileImpl(path, world, store, nullptr, &grid, stats, error);
+}
+
+bool loadSandboxFile(const std::string& path, const WorldAdapter& world, EditStore& store, Inventory& inventory,
+                     PowerGrid& grid, SandboxSaveStats* stats, std::string* error) {
+  return loadSandboxFileImpl(path, world, store, &inventory, &grid, stats, error);
 }
 
 }  // namespace sandbox

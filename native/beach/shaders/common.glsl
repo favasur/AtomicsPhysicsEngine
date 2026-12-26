@@ -179,6 +179,17 @@ layout(buffer_reference, scalar) buffer Globals {
   V4 TUNV;
   U1 PORTAL;
   vec4 tunnelLamp;
+  // sand flow model from sandbox::sandFlowParameters (same order as beach_globals.h):
+  // sandA = dry friction, saturated friction, capillary friction, dry bulk density (kg/m3)
+  // sandB = saturated bulk density (kg/m3), wetting rate, drying rate, soaked drying rate (1/s)
+  // sandC = peak capillary cohesion (Pa), three reserves
+  vec4 sandA, sandB, sandC;
+  // water flow model from sandbox::waterFlowParameters (same order as beach_globals.h):
+  // waterA = viscosity, reference viscosity, density, surface tension
+  // waterB = ice density, ice expansion ratio, melting point, boiling point
+  // waterC = latent heat of fusion, latent heat of vaporization, 4 C density-maximum temperature, maximum density
+  // waterD = density-curve curvature, ambient water temperature, freezing rate, melting rate
+  vec4 waterA, waterB, waterC, waterD;
 };
 
 layout(push_constant, scalar) uniform PC {
@@ -188,6 +199,15 @@ layout(push_constant, scalar) uniform PC {
 }
 
 pc;
+
+// Liquid water density from the two-state model near its 4 C maximum; matches the model at 1..20 C.
+float waterDensityAt(float temperatureK) {
+  float d = temperatureK - pc.g.waterC.z;
+  return max(0.0, pc.g.waterC.w * (1.0 - pc.g.waterD.x * d * d));
+}
+
+// Flow damping and water drag scale with dynamic viscosity against the 20 C reference.
+float waterViscosityRatio() { return pc.g.waterA.x / max(pc.g.waterA.y, 1e-12); }
 
 layout(constant_id = 0) const int NZ = 768;  // cells along the shore
 const int NX = NZ, NP = 65536;  // cells from sea to dunes, flying particles

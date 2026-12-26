@@ -63,10 +63,27 @@ struct Globals {
   VkDeviceAddress GEAR, CAVE;  // things of the survival game, the cave you are in
   VkDeviceAddress TUNV, PORTAL;  // tunnel mesh (three vec4 per vertex) and portal-cell bit mask
   float tunnelLamp[4];           // local player light: local x, y, z and strength
+  // sand flow model from sandbox::sandFlowParameters: A = dry friction, saturated friction, capillary friction,
+  // dry bulk density (kg/m3); B = saturated bulk density (kg/m3), wetting rate, drying rate, soaked drying rate (1/s);
+  // C = peak capillary cohesion (Pa), three reserves
+  float sandA[4], sandB[4], sandC[4];
+  // water flow model from sandbox::waterFlowParameters:
+  // A = viscosity, reference viscosity, density, surface tension
+  // B = ice density, ice expansion ratio, melting point, boiling point
+  // C = latent heat of fusion, latent heat of vaporization, 4 C density-maximum temperature, maximum density
+  // D = density-curve curvature, ambient water temperature, freezing rate, melting rate
+  float waterA[4], waterB[4], waterC[4], waterD[4];
 };
 
-static_assert(sizeof(Globals) == 2576);
+static_assert(sizeof(Globals) == 2688);
 static_assert(offsetof(Globals, TUNV) == offsetof(Globals, CAVE) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, PORTAL) == offsetof(Globals, TUNV) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, tunnelLamp) == offsetof(Globals, PORTAL) + sizeof(VkDeviceAddress));
-static_assert(offsetof(Globals, tunnelLamp) + sizeof(Globals::tunnelLamp) == sizeof(Globals));
+static_assert(offsetof(Globals, tunnelLamp) + sizeof(Globals::tunnelLamp) == offsetof(Globals, sandA));
+static_assert(offsetof(Globals, sandA) + sizeof(Globals::sandA) == offsetof(Globals, sandB));
+static_assert(offsetof(Globals, sandB) + sizeof(Globals::sandB) == offsetof(Globals, sandC));
+static_assert(offsetof(Globals, sandC) + sizeof(Globals::sandC) == offsetof(Globals, waterA));
+static_assert(offsetof(Globals, waterA) + sizeof(Globals::waterA) == offsetof(Globals, waterB));
+static_assert(offsetof(Globals, waterB) + sizeof(Globals::waterB) == offsetof(Globals, waterC));
+static_assert(offsetof(Globals, waterC) + sizeof(Globals::waterC) == offsetof(Globals, waterD));
+static_assert(offsetof(Globals, waterD) + sizeof(Globals::waterD) == sizeof(Globals));

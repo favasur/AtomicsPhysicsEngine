@@ -66,6 +66,9 @@ void kindBounds(int kind, float pose, out vec3 low, out vec3 high) {
   } else if (kind == BK_STOOL) {
     low = vec3(-0.26, 0.0, -0.26);
     high = vec3(0.26, 0.52, 0.26);
+  } else if (kind == BK_GENERATOR) {
+    low = vec3(-0.52, 0.0, -0.38);
+    high = vec3(0.54, 0.86, 0.38);
   }
 }
 
@@ -928,6 +931,25 @@ void table_(vec3 p, float seed) {
   put(cup, abs(c.y - 0.045) < 0.004 ? MT_END : MT_SPLIT, vec3(0.0, 1.0, 0.0), length(c.xz), 6.0);
 }
 
+void generator(vec3 p, float seed) {
+  // a plank bed on short legs, two iron standards, and the copper coil between them
+  beam(p, vec3(0.0, 0.20, 0.0), vec3(0.44, 0.065, 0.30), vec3(1.0, 0.0, 0.0), MT_SPLIT, seed + 1.0);
+  pole(p, vec3(-0.30, 0.12, -0.20), vec3(-0.30, 0.72, -0.20), 0.036, MT_BARK, seed + 2.0);
+  pole(p, vec3(0.30, 0.12, -0.20), vec3(0.30, 0.72, -0.20), 0.036, MT_BARK, seed + 3.0);
+  put(boxTo(p - vec3(-0.12, 0.34, 0.17), vec3(0.16, 0.13, 0.11), 0.012), MT_PLANK, vec3(0.0, 1.0, 0.0), 0.0, 0.0);
+  // the coil, a short iron drum with rings round it
+  vec3 q = p - vec3(0.0, 0.55, 0.05);
+  float coil = max(length(q.xy) - 0.20, abs(q.z) - 0.085) - 0.022;
+  if (coil < 0.02) coil += 0.004 * (n3(p * 34.0) - 0.5);
+  put(coil * 0.85, MT_IRON, vec3(0.0, 0.0, 1.0), length(q.xy), 0.7);
+  // the crank wheel on its axle
+  vec3 h = p - vec3(0.43, 0.55, 0.05);
+  float wheel = length(vec2(length(h.xy) - 0.12, h.z - 0.012)) - 0.014;
+  put(wheel, MT_IRON, vec3(0.0, 0.0, 1.0), length(h.xy), 0.5);
+  put(rodTo(p, vec3(0.30, 0.55, 0.05), vec3(0.44, 0.55, 0.05), 0.012), MT_IRON, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
+  put(rodTo(p, vec3(0.43, 0.57, 0.06), vec3(0.43, 0.67, 0.06), 0.014), MT_IRON, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
+}
+
 void stool(vec3 p, float seed) {
   float rr = length(p.xz);
   float d = max(rr - 0.195 - 0.012 * (n3(vec3(p.x * 9.0, 0.0, p.z * 9.0) + seed) - 0.5) * 2.0, abs(p.y - 0.44) - 0.045);
@@ -973,6 +995,7 @@ float kindDist(int kind, vec3 p, float seed, float pose) {
   else if (kind == BK_RACK) rack(p, seed);
   else if (kind == BK_WALLTORCH) wallTorch(p, seed);
   else if (kind == BK_TABLE) table_(p, seed);
+  else if (kind == BK_GENERATOR) generator(p, seed);
   else stool(p, seed);
   return gearNear;
 }

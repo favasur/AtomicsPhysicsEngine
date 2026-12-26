@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "material.h"
+#include "material_physics.h"
 
 namespace sandbox {
 
@@ -218,6 +219,11 @@ struct SmeltState {
   bool active = false;
   SmeltRecipe recipe;
   double elapsed = 0.0;
+  // The smelt charge is a real thermal body: sensible heat first, then latent heat while it melts.
+  ThermalBody charge;
+  double powerWatts = 0.0;  // furnace power calibrated so a full melt takes recipe.seconds
+  double temperatureK() const { return charge.temperatureK(); }
+  double meltedFraction() const { return charge.meltedFraction(); }
   bool done() const { return active && elapsed + 1e-12 >= recipe.seconds; }
 };
 

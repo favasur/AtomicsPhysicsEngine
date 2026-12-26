@@ -17,6 +17,29 @@ bool validCraftIndex(CraftItem i) {
   return v > 0 && v < static_cast<uint32_t>(CraftItem::Count);
 }
 
+constexpr double SmeltChargeMassKg = 1.0;
+constexpr double SmeltLossWPerK = 2.0;
+
+// Finds the furnace power that melts the whole charge exactly at seconds, using the same ThermalBody step the game
+// uses (sensible heat, latent heat plateau, and heat loss to the room).
+double smeltPowerFor(Substance substance, double massKg, double seconds, double ambientK, double lossWPerK) {
+  const BulkProperties props = bulkProperties(substance, ambientK);
+  const ThermalBody cold(substance, massKg, ambientK);
+  ThermalBody atMelt(substance, massKg, props.meltingPointK);
+  const double sensible = atMelt.enthalpyJ() - cold.enthalpyJ();
+  const double latent = massKg * props.latentHeatFusionJPerKg;
+  const double target = atMelt.enthalpyJ() + latent;
+  const double meanDeltaT = (sensible * 0.5 + latent) * (props.meltingPointK - ambientK) / std::max(sensible + latent, 1e-9);
+  double power = (target - cold.enthalpyJ()) / seconds + lossWPerK * meanDeltaT;
+  // Two corrections with the real ThermalBody step soak up the small error in the average heat loss.
+  for (int i = 0; i < 2; i++) {
+    ThermalBody test(substance, massKg, ambientK);
+    test.step(ambientK, seconds, lossWPerK, std::max(0.0, power));
+    power += (target - test.enthalpyJ()) / seconds;
+  }
+  return std::max(0.0, power * 1.0005);  // tiny margin so the whole charge is liquid at the recipe time
+}
+
 }  // namespace
 
 const char* craftItemName(CraftItem item) {
@@ -232,14 +255,21 @@ SmeltError startSmelting(SmeltMethod method, Material ore, ItemLedger& ledger, S
   if (ledger.count(Material::Wood) < rule->fuelWood) return SmeltError::MissingFuel;
   ledger.remove(rule->ore, rule->oreCount);
   ledger.remove(Material::Wood, rule->fuelWood);
+  Substance substance = Substance::Copper;
+  if (!substanceForMaterial(rule->ore, substance)) substance = Substance::Copper;
+  const double ambientK = RoomTemperatureK;
   state.recipe = *rule;
   state.elapsed = 0.0;
+  state.charge = ThermalBody(substance, SmeltChargeMassKg, ambientK);
+  state.powerWatts = smeltPowerFor(substance, SmeltChargeMassKg, rule->seconds, ambientK, SmeltLossWPerK);
   state.active = true;
   return SmeltError::None;
 }
 
 void advanceSmelting(SmeltState& state, double dt) {
   if (!state.active || !std::isfinite(dt) || !(dt > 0.0)) return;
+  const double step = std::min(state.recipe.seconds - state.elapsed, dt);
+  if (step > 0.0) state.charge.step(RoomTemperatureK, step, SmeltLossWPerK, state.powerWatts);
   state.elapsed = std::min(state.recipe.seconds, state.elapsed + dt);
 }
 
@@ -249,6 +279,8 @@ SmeltError finishSmelting(SmeltState& state, ItemLedger& ledger) {
   ledger.add(state.recipe.output, state.recipe.outputCount);
   state.active = false;
   state.elapsed = 0.0;
+  state.charge = ThermalBody();
+  state.powerWatts = 0.0;
   return SmeltError::None;
 }
 

@@ -843,6 +843,7 @@ void Game::survive(float dt, const Input& mine) {
   }
   flyThings(dt);
   forgeTick(dt);
+  powerTick(dt);
   const Vec3 e = s.inCave ? s.caveEye : eye;
   // lumps of rock you walk over go into the bag
   for (Sv::Lump& o : s.lumps)
@@ -1148,7 +1149,8 @@ void Game::stage(Globals& g) {
     for (const Shown& o : built) {
       if (o.glow <= 0) continue;
       const Vec3 z = o.q.turn({ 0, 0, 1 });
-      if (const Lamp* l = lampOf(o.kind)) burns(add(add(o.p, { 0, l->up, 0 }), z, l->ahead), l->much, 40);
+      if (const Lamp* l = lampOf(o.kind))
+        burns(add(add(o.p, { 0, l->up, 0 }), z, l->ahead), l->much * (o.kind == Sv::B_GENERATOR ? std::max(0.f, o.glow) : 1.f), 40);
       if (o.kind == Sv::H_HEARTH) burns(add(add(o.p, { 0, 0.40f, 0 }), z, 0.48f), 1.9f * o.glow, 50);
     }
     for (const Sv::Fire& f : s.fires)

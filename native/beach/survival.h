@@ -148,7 +148,8 @@ struct Survival {
     B_RACK,     // hides dry on it
     B_WALLTORCH,
     B_TABLE,
-    B_STOOL
+    B_STOOL,
+    B_GENERATOR  // burns charcoal, its hot wire dims the light
   };
 
   // what makes a house a home (shaders/home.glsl)
@@ -778,6 +779,8 @@ struct Survival {
   struct Furnace {
     int ore = -1, ores = 0, fuel = 0, out = -1, outs = 0;
     float burn = 0, heat = 0, done = 0;  // burn: seconds left of the coal in the fire. heat, done: 0 to 1
+    // Thermal state of the charge in the furnace (ThermalBody in forgeTick): kelvin and melting fraction.
+    double chargeT = -1, melted = 0;
   };
 
   struct Rack {
@@ -785,11 +788,24 @@ struct Survival {
     float t = 0;
   };
 
+  struct Generator {
+    float burn = 0;  // seconds left of the charcoal in it
+    bool on = false;
+    float output = 0;  // share of the full load it carries, 0 to 1
+    float wireT = 293.15f;  // copper coil temperature, kelvin
+    float wireHeat = 0;  // heat in the coil, watts
+    // The live grid is not saved: built again from wireT when the game loads
+    bool gridReady = false;
+    uint64_t sourceId = 0, loadId = 0, wireId = 0;
+    sandbox::PowerGrid grid;
+  };
+
   struct Work {  // what lies on the anvil, or waits for its handle
     int shape = -1;  // in FORGE, -1: nothing
     float progress = 0, heat = 0;
     uint64_t anvil = 0, fire = 0;  // fire: the furnace it is heating in
     float fireT = 0, quench = 0;
+    double tempT = -1;  // iron bar temperature in kelvin; -1 follows heat until first tick
   };
 
   struct Spark {
@@ -802,6 +818,7 @@ struct Survival {
 
   std::map<uint64_t, Furnace> furnaces;
   std::map<uint64_t, Rack> racks;
+  std::map<uint64_t, Generator> generators;
   std::map<uint64_t, std::array<int, ITEMS>> chests;
   Work work;
   std::vector<Spark> sparks;
@@ -971,6 +988,12 @@ struct Survival {
       if (const Thing& o = things[i]; o.marked())
         fprintf(h, "home %d %g %d %d %g %d %d %d %d\n", (int)i, o.how, o.a, o.b, o.t, o.hold[0], o.hold[1], o.hold[2], o.hold[3]);
     if (rested > 0) fprintf(h, "rested %g\n", rested);
+    // thermal state follows all older keys
+    for (auto& [id, o] : furnaces)
+      if (o.chargeT >= 0) fprintf(h, "furnaceT %llu %g %g\n", (unsigned long long)id, o.chargeT, o.melted);
+    if (work.shape >= 0 && work.tempT >= 0) fprintf(h, "workT %g\n", work.tempT);
+    for (auto& [id, o] : generators)
+      fprintf(h, "generator %llu %g %d %g %g\n", (unsigned long long)id, o.burn, o.on ? 1 : 0, o.wireT, o.wireHeat);
     if (fclose(h) == 0) MoveFileExW(t.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
   }
 
@@ -1061,7 +1084,23 @@ struct Survival {
         }
       } else if (!strcmp(k, "rested")) good = fscanf(h, "%f", &rested) == 1;
       else if (!strcmp(k, "warm")) good = fscanf(h, "%f", &warmth) == 1;
-      else break;
+      else if (!strcmp(k, "furnaceT")) {
+        double t = 0, m = 0;
+        good = fscanf(h, "%llu %lf %lf", &id, &t, &m) == 3;
+        auto it = furnaces.find(id);
+        if (good && it != furnaces.end()) it->second.chargeT = t, it->second.melted = std::clamp(m, 0.0, 1.0);
+      } else if (!strcmp(k, "workT")) good = fscanf(h, "%lf", &work.tempT) == 1;
+      else if (!strcmp(k, "generator")) {
+        Generator o;
+        int on = 0;
+        good = fscanf(h, "%llu %f %d %f %f", &id, &o.burn, &on, &o.wireT, &o.wireHeat) == 5;
+        if (good) {
+          o.on = on != 0;
+          o.burn = std::clamp(o.burn, 0.f, 90.f);
+          o.wireT = std::clamp(o.wireT, 200.f, 1500.f);
+          generators[id] = o;
+        }
+      } else break;
     }
     fclose(h);
     warmth = std::clamp(warmth, 0.f, 1.f);

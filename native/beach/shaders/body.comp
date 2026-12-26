@@ -27,7 +27,7 @@ Body a;
 mat3 R;
 vec3 invI;
 float invM, touch, hard, crack;
-const float SAND_K = 1.0e6;  // how fast sand pushes back, Pa per metre of depth
+const float SAND_K = 1.0e6;  // sand support stiffness at dry bulk density, Pa per metre of depth
 
 // ---- the planet's rocks: each square of 4.8 m of the chart may hold one, always the same. Those inside the window are bodies 0
 // to 63, those round it are only drawn (bodies NB and up). Rocky stretches of coast and slope have many and large ones
@@ -793,7 +793,9 @@ void step_(int self, float h) {
       wetPart[k] = clamp((y - a.p.y - r.y) / (0.35 * rb) + 0.5, 0.0, 1.0);
       sub += wetPart[k] / 26.0;
     }
-  invM = 1.0 / (a.m + 500.0 * vol * sub);  // a body under water has to move some water along with it
+  // a body under water moves some water along with it; density and viscosity come from the water model
+  float waterRho = waterDensityAt(pc.g.waterD.y), viscRatio = waterViscosityRatio();
+  invM = 1.0 / (a.m + 0.5 * waterRho * vol * sub);
   invI = 1.0 / (bodyInertia(a) * (1.0 + 0.5 * sub));
   bool discFlight = a.type == DISC && self == DISC_SLOT && !held && pc.g.ST.d[8].x == 1.0;
   if (discFlight) {
@@ -829,9 +831,10 @@ void step_(int self, float h) {
     if (!held)
       for (int k = 0; k < 26; k++)
         if (wetPart[k] > 0.0)
-          push(R * pts[k] * 0.7, vec3(-slope.x, 1.0, -slope.y) * (1000.0 * GRAV * vol / 26.0 * wetPart[k] * h));
+          push(R * pts[k] * 0.7, vec3(-slope.x, 1.0, -slope.y) * (waterRho * GRAV * vol / 26.0 * wetPart[k] * h));
     vec3 rel = vec3(flow.x, 0.0, flow.y) - a.v;
-    float area = PI * raised(a.r.x * a.r.y * a.r.z, 2.0 / 3.0), c = (450.0 * area * length(rel) + 60.0 * rb) * sub * h * invM;
+    float area = PI * raised(a.r.x * a.r.y * a.r.z, 2.0 / 3.0),
+          c = (450.0 * area * length(rel) + 60.0 * rb * viscRatio) * sub * h * invM;
     a.v += rel * c / (1.0 + c);
     a.w /= 1.0 + h * 4.0 * sub;
   }
@@ -849,7 +852,9 @@ void step_(int self, float h) {
     float pen = (s.x - a.p.y - r.y) * N.y;
     if (pen <= 0.0) continue;
     vec3 v = a.v + cross(a.w, r);
-    float vn = dot(v, N), w = give(r, N), K = SAND_K * share * (1.0 + 1.5 * s.w),
+    // bulk density from sandProperties: wetter sand carries more mass per cell and pushes back harder
+    float sandRho = mix(pc.g.sandA.w, pc.g.sandB.x, clamp(s.w, 0.0, 1.0));
+    float vn = dot(v, N), w = give(r, N), K = SAND_K * (sandRho / max(pc.g.sandA.w, 1.0)) * share,
           c = 1300.0 * share * abs(vn) + 0.35 * sqrt(K * a.m / 6.0);
     float j = h * (K * min(pen, 0.25) * (vn > 0.0 ? max(0.0, 1.0 - vn / 0.05) : 1.0) - (K * h + c) * vn) /
               (1.0 + h * (K * h + c) * w);
