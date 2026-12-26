@@ -1196,7 +1196,9 @@ void Game::stage(Globals& g) {
   float* c = lamp + 32;
   c[0] = s.inCave ? s.cave_.water : -1e9f;
   c[1] = std::clamp((std::sin(sunAngle) + 0.1f) * 3, 0.03f, 1.f);
-  c[2] = c[3] = 0;
+  beach.roofed += ((beach.indoors ? 1.f : 0.f) - beach.roofed) * 0.08f;
+  c[2] = beach.roofed;
+  c[3] = 0;
   beach.families = 0;
   for (uint32_t i = 0; i < n; i++) beach.families |= 1u << std::min(out[i].kind / 100, 4u);
   beach.things = n;

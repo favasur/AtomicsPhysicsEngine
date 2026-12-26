@@ -1367,7 +1367,7 @@ vec3 bodyLit(Body b, int id, vec3 x, vec3 P, vec3 V, float depth) {
 vec3 finish(vec3 col, vec3 P) {
 #ifdef PACK
   packWay = vec4(packN, packSun);
-  packWet = vec4(packDeep, packKind, packFire, 1.0);
+  packWet = vec4(packDeep, packKind, packFire, packSky);
   return raised(clamp(col, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
 #endif
   vec3 D = P - pc.g.cam;

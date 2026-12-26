@@ -185,10 +185,16 @@ void main() {
     discard;
     return;
   }
+#ifdef PACK
+  // a pack does not blend the grains of one picture with those of the last: clear glass, else it looks like snow
+  const float DIRT = 0.0, MIRROR = 0.25;
+#else
+  const float DIRT = 0.16, MIRROR = 0.84;
+#endif
 #if FAMILY == 4
   // a pane is mostly not there: a little dirt, and what it mirrors where you look along it
   if (made == MT_GLASS && !ghost &&
-      hash3(speckle(gl_FragCoord.xy), 13).x > 0.16 + 0.84 * raised(1.0 - min(abs(dot(n, V)), 1.0), 3.0)) {
+      hash3(speckle(gl_FragCoord.xy), 13).x > DIRT + MIRROR * raised(1.0 - min(abs(dot(n, V)), 1.0), 3.0)) {
     discard;
     return;
   }
@@ -238,6 +244,19 @@ void main() {
     lamps += light * (0.12 + 0.88 * max(dot(N, L), 0.0));
     shine += light * max(dot(N, L), 0.0) * raised(max(dot(N, normalize(L + E)), 0.0), power);
   }
+#ifdef PACK
+  // a pack has its own colour for the light of lamps and wants only how strong it is, on its scale, which falls evenly with the
+  // way from the lamp. What glows is lit in full and keeps its colour
+  if (lamps.x > 0.0) packFire = max(packFire, clamp(0.89 + 0.08 * log2(lamps.x), 0.0, 1.0));
+  lamps = shine = vec3(0.0);
+  // in a house its roof keeps off the sun, and a little of the sky
+  packSun *= 1.0 - pc.g.GEAR.cave.z;
+  packSky = 1.0 - 0.12 * pc.g.GEAR.cave.z;
+  float hot = max(g.glow.x, max(g.glow.y, g.glow.z));
+  packFire = max(packFire, smoothstep(0.05, 0.8, hot));
+  g.glow /= max(hot, 1.0);
+  g.alb *= 1.0 - smoothstep(0.05, 0.8, hot);
+#endif
   shine += sunC * raised(max(dot(N, normalize(pc.g.sun + E)), 0.0), power);
   vec3 F = mix(vec3(0.04), g.alb, g.metal);
   vec3 col = g.alb * (1.0 - 0.7 * g.metal) / PI * (sunC + amb * open * (0.62 + 0.38 * N.y) + ground * open + lamps) + g.glow;

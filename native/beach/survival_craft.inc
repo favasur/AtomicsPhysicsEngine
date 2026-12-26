@@ -348,7 +348,8 @@ struct CraftDraw {
 
 namespace craftlook {
 constexpr UI::Col SAND{ 1.0f, 0.80f, 0.42f }, PALE{ 0.93f, 0.89f, 0.80f }, DIM{ 0.70f, 0.64f, 0.55f }, INK{ 0.125f, 0.075f, 0.040f },
-    GOOD{ 0.70f, 0.92f, 0.42f }, BAD{ 1.0f, 0.55f, 0.42f };
+    GOOD{ 0.70f, 0.92f, 0.42f }, BAD{ 1.0f, 0.55f, 0.42f },
+    OK_INK{ 0.04f, 0.19f, 0.05f }, NO_INK{ 0.28f, 0.07f, 0.04f }, SOFT_INK{ 0.34f, 0.25f, 0.17f };
 }
 
 // the board for this size of window, made anew only when something about it changes. fill: adds the parts
@@ -378,37 +379,6 @@ static void craftBoard(Game& g, UI& ui, float x, float y, float w, float h, int 
   if (!g.beach.boardC) return ui.glass(x, y, w, h, 0.97f);  // the driver is still working on it
   CraftDraw d{ g, ui, ox, oy };
   d.again(x - CraftBoard::EDGE, y - CraftBoard::EDGE, w + 2 * CraftBoard::EDGE, h + 2 * CraftBoard::EDGE, 1, 1, 1);
-}
-
-// what lies in the places of a lattice, from the row `from` on. The place that is pressed, or -1; over: what the mouse is on
-static int craftGrid(CraftDraw& d, int what, float x, float y, float cell, int cols, int rows, const std::vector<std::pair<int, int>>& all,
-                     int& from, int mark, int& over, bool free_) {
-  UI& ui = d.u;
-  const int lines = ((int)all.size() + cols - 1) / cols, most = std::max(0, lines - rows);
-  if (ui.over(x, y, cols * cell, rows * cell)) from -= ui.wheel;
-  from = std::clamp(from, 0, most);
-  int hit = -1;
-  for (int k = 0; k < cols * rows; k++) {
-    const int i = k + from * cols;
-    if (i >= (int)all.size()) break;
-    const float X = x + (k % cols) * cell, Y = y + (k / cols) * cell, in_ = 4.5f, n = cell - 2 * in_;
-    const auto [item, many] = all[i];
-    const CraftPress p = d.press(what, item, X + 2, Y + 2, cell - 4, cell - 4);
-    if (p.here) {
-      over = i;
-      d.again(X + 5, Y + 5, cell - 10, cell - 10, p.down ? 1.5f : 2.3f, p.down ? 1.4f : 2.1f, p.down ? 1.2f : 1.8f);
-    }
-    d.g.drawPicture(d.g.pictureOfItem(item), X + in_, Y + in_ + (p.down ? 1 : 0), n, p.here ? 1.35f : 1.18f);
-    if (item == mark) d.outline(X + 5, Y + 5, cell - 10, cell - 10, craftlook::SAND, 0.95f);
-    if (many > 1 && !(free_ && many > 900)) d.count(X + 3, Y + 1, cell - 6, std::to_string(many), UI::WHITE);
-    if (p.hit) hit = i;
-  }
-  if (most) {  // how far down you are
-    const float X = x + cols * cell + 6, h = rows * cell, bar = std::max(24.f, h * rows / lines);
-    ui.round(X, y, 7, h, craftlook::INK, 0.75f);
-    ui.round(X, y + (h - bar) * from / most, 7, bar, { 0.72f, 0.53f, 0.32f }, 1);
-  }
-  return hit;
 }
 
 // ---- the screen
@@ -447,26 +417,23 @@ void Game::craftScreen(int W, int H) {
     if (any) shelves.push_back(k);
   }
 
-  // ---- how it is laid out: the book on the left, the work on the right, below it what you carry
-  const float bw = std::min(W - 40.f, 1320.f), bh = std::min(H - 40.f, 790.f), bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2);
+  // ---- the surveyor's ledger on the left, the work order on the right, the pouch below
+  const float bw = std::min(W - 40.f, 1360.f), bh = std::min(H - 40.f, 800.f), bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2);
   const float ix = bx + 24, iy = by + 22, iw = bw - 48, ih = bh - 44, headH = 52, ry = iy + headH + 10, rh = ih - headH - 10;
-  const float kw = std::clamp(std::floor(iw * 0.40f), 300.f, 500.f), rx = ix + kw + 22, rw = ix + iw - rx;
-  const float tabS = std::min(46.f, std::floor((kw - 28) / (float)shelves.size())), tabX = ix + 14, tabY = ry + 14;
-  const int cols = std::max(4, int((kw - 40) / 62));
-  const float cell = std::floor((kw - 40) / cols), gridX = ix + 14, gridY = tabY + tabS + 32, footH = 34;
-  const int rows = std::max(1, int((ry + rh - 12 - footH - gridY) / cell));
-  const float bagC = std::clamp(std::floor((rw - 26) / 11), 44.f, 64.f);
-  const int bagCols = int((rw - 26) / bagC), bagRows = rh > 540 ? 4 : rh > 440 ? 3 : 2;
-  const float bagH = bagRows * bagC, bagY = ry + rh - bagH - 10, bagX = rx + std::floor((rw - 14 - bagCols * bagC) / 2);
-  const float workH = bagY - 32 - ry, pad = 16;
-  const float needC = std::clamp(std::floor((workH - 134) / 2), 40.f, 84.f), needX = rx + pad + 9, needY = ry + 70;
-  const float toolX = needX + 2 * needC + 14, toolC = std::min(needC, 60.f), toolY = needY + needC - toolC / 2;
-  const float outS = std::min(2 * needC - 12, 156.f), arrowW = std::clamp(rw - 2 * needC - toolC - outS - 2 * pad - 40, 34.f, 92.f),
-              arrowX = toolX + toolC + 12, outX = arrowX + arrowW + 14, outY = needY + needC - outS / 2;
-  const float sayX = outX + outS + 20, sayW = rx + rw - pad - sayX, btnH = 36, btnY = ry + workH - btnH - 8;
-  const bool side = sayW > 116;  // room for words beside the result
-  const float btnW = 148;
-
+  const float kw = std::clamp(std::floor(iw * 0.38f), 300.f, 480.f), rx = ix + kw + 22, rw = ix + iw - rx;
+  const float tabS = std::min(44.f, std::floor((kw - 28) / (float)shelves.size())), tabX = ix + 14, tabY = ry + 12;
+  const float listY = tabY + tabS + 30, footY = ry + rh - 12 - 28, listH = footY - 8 - listY;
+  const float rowH = 44, rowW = kw - 40;
+  const int rows = std::max(1, int(listH / rowH));
+  const float bagC = std::clamp(std::floor((rw - 28) / 13), 46.f, 68.f), bagX = rx + 14;
+  const int bagN = std::max(1, int((rw - 28) / bagC));
+  const float bagH = bagC + 26, bagY = ry + rh - bagH - 8;
+  const float workH = bagY - 26 - ry, pad = 16, btnH = 36, btnY = ry + workH - btnH - 8, btnW = 148;
+  const float sheetY = ry + 66, sheetH = std::max(150.f, ry + workH - 50 - sheetY);
+  const float matX = rx + pad + 6, matY = sheetY + 38, matW = std::floor((rw - 2 * pad) * 0.56f), matRowH = 40;
+  const float outX = matX + matW + 14, outS = std::clamp(std::min(rx + rw - pad - 10 - outX - 28, sheetH - 70), 90.f, 190.f),
+              outY = sheetY + (sheetH - outS) / 2;
+  const float toolY = std::min(matY + 4 * matRowH + 12, sheetY + sheetH - 52);
   const float titleW = std::min(iw - 210, 480.f);  // of the tray for the words on the upper plate
 
   float ox, oy;
@@ -481,21 +448,19 @@ void Game::craftScreen(int W, int H) {
     const UI::Col black{ 0.020f, 0.014f, 0.010f };
     b.add(K::HOLLOW, ix + 20, iy + 5, titleW, headH - 10, 5, 0, black);
     if (iw - titleW > 240) b.add(K::HOLLOW, ix + iw - 176, iy + 5, 156, headH - 10, 5, 0, black);
-    b.add(K::CANVAS, ix, ry, kw, rh, 0, 0, { 0.400f, 0.310f, 0.195f });
+    b.add(K::CANVAS, ix, ry, kw, rh, 0, 0, { 0.620f, 0.535f, 0.395f });
     b.add(K::PATCHES, tabX, tabY, tabS * shelves.size(), tabS, tabS, tabS - 4);
-    b.add(K::PATCHES, gridX, gridY, cell * cols, cell * rows, cell, cell - 5);
-    b.add(K::HOLLOW, ix + 14, ry + rh - 12 - 25, 26, 26, 6, 0, { 0.11f, 0.075f, 0.05f });
+    b.add(K::HOLLOW, ix + 14, footY, 26, 26, 6, 0, { 0.11f, 0.075f, 0.05f });
     b.add(K::STICK, ix + kw + 4, ry - 6, 14, rh + 10);
     b.tie(ix + kw + 11, ry + 0.5f * rh, 7, 2);
     b.add(K::LEATHER, rx, ry, rw, workH, 0, 0, { 0.070f, 0.043f, 0.027f });
-    b.add(K::LATTICE, needX, needY, 2 * needC, 2 * needC, needC, 4.2f, { 1, 0, 0 });
-    b.add(K::HOLLOW, toolX, toolY, toolC, toolC, 9, 0, { 0.062f, 0.041f, 0.027f });
-    b.add(K::ARROW, arrowX, needY + needC - 24, arrowW, 48, (float)iron);
-    b.add(K::SHEET, outX - 11, outY - 11, outS + 22, outS + 22, (float)iron);
-    b.add(K::HOLLOW, outX + 6, outY + 6, outS - 12, outS - 12, 18, 0, { 0.068f, 0.045f, 0.030f });
+    // the work order: a pale stitched sheet pinned on the leather, with a recess for the finished thing
+    b.add(K::CANVAS, rx + pad, sheetY, rw - 2 * pad, sheetH, 0, 0, { 0.700f, 0.615f, 0.475f });
+    b.add(K::SHEET, outX - 9, outY - 9, outS + 18, outS + 18, (float)iron);
+    b.add(K::HOLLOW, outX, outY, outS, outS, 18, 0, { 0.068f, 0.045f, 0.030f });
     b.add(K::PLATE, rx + rw - pad - btnW, btnY, btnW, btnH, K::PAINTED);
     b.add(K::PLATE, rx + rw - 2 * pad - 2 * btnW + 6, btnY, btnW, btnH, K::PAINTED);
-    b.add(K::LATTICE, bagX, bagY, bagC * bagCols, bagH, bagC, 3.4f);
+    b.add(K::LEATHER, bagX - 6, bagY - 4, rw - 16, bagH, 0, 0, { 0.095f, 0.058f, 0.036f });
   });
   CraftDraw d{ *this, ui, ox, oy };
 
@@ -552,33 +517,32 @@ void Game::craftScreen(int W, int H) {
   d.words(ix + 18, tabY + tabS + 3, SHELF[o.shelf].name, INK, 1.1f, 0);
   d.words(ix + kw - 26 - ui.textW(t), tabY + tabS + 7, t, INK, 1, 0);
 
-  const int lines = ((int)list.size() + cols - 1) / cols, most = std::max(0, lines - rows);
-  if (ui.over(ix, ry, kw, rh)) o.from -= ui.wheel;
+  const int most = std::max(0, (int)list.size() - rows);
+  if (ui.over(ix, listY - 4, kw, listH + 4)) o.from -= ui.wheel;
   o.from = std::clamp(o.from, 0, most);
+  ui.rect(ix + 14, listY - 7, rowW, 1, INK, 0.45f);
   int pointed = -1;
-  for (int k = 0; k < cols * rows; k++) {
-    const float x = gridX + (k % cols) * cell, y = gridY + (k / cols) * cell;
-    const int n = k + o.from * cols;
-    if (n >= (int)list.size()) {
-      // an empty place on the canvas: the patch lies in the dark
-      d.again(x + 1, y + 1, cell - 2, cell - 2, 0.5f, 0.5f, 0.5f, 0.55f);
-      continue;
-    }
+  for (int k = 0; k < rows; k++) {
+    const int n = k + o.from;
+    if (n >= (int)list.size()) break;
     const int i = list[n];
+    const float x = ix + 14, y = listY + k * rowH;
     const State q = stateOf(i);
-    const CraftPress p = d.press('r', i, x + 1, y + 1, cell - 3, cell - 3);
-    const bool fits_ = laying && craftFits(i), off = laying && !fits_, lit = !off && (q == CAN || q == FEED && s.can(Sv::BOOK[i]) || fits_);
-    const float b = (off ? 0.38f : lit ? 1.45f : 0.62f) * (p.down ? 0.85f : p.here ? 1.25f : 1);
-    d.again(x + 1, y + 1, cell - 2, cell - 2, b * (fits_ ? 1.25f : 1), b * (fits_ ? 1.12f : 1), b * (fits_ ? 0.8f : 1), 1, p.down ? 1.f : 0.f);
-    drawPicture(pictureOfRecipe(i), x + 6, y + 5 + (p.down ? 1 : 0), cell - 13, lit ? 1.12f : off ? 0.45f : 0.95f, off ? 0.5f : 1, !lit);
-    if (q == AWAY && !off) {  // which place it wants
-      const float m = std::floor(cell * 0.42f);
-      ui.rect(x + 3, y + 3, m, m, 0.05f, 0.03f, 0.02f, 0.78f);
-      drawPicture(pictureOf(stationOf(Sv::BOOK[i].where)), x + 4, y + 4, m - 2);
-    }
-    if (Sv::BOOK[i].n > 1 && !off) d.count(x, y, cell - 5, "x" + std::to_string(Sv::BOOK[i].n), lit ? UI::WHITE : DIM);
-    if (o.chosen == i) d.outline(x + 1, y + 1, cell - 4, cell - 4, SAND, 1, 2.5f);
-    else if (p.here) d.outline(x + 1, y + 1, cell - 4, cell - 4, PALE, 0.8f, 1);
+    const bool fits_ = laying && craftFits(i), off = laying && !fits_;
+    const bool lit = !off && (q == CAN || q == FEED && s.can(Sv::BOOK[i]) || fits_);
+    const CraftPress p = d.press('r', i, x, y, rowW, rowH - 2);
+    if (p.here) d.again(x + 2, y + 1, rowW - 4, rowH - 4, 1.28f, 1.19f, 1.02f);
+    else if (o.chosen == i) d.again(x + 2, y + 1, rowW - 4, rowH - 4, 1.14f, 1.06f, 0.92f);
+    drawPicture(pictureOfRecipe(i), x + 4, y + 3 + (p.down ? 1 : 0), rowH - 8, lit ? 1.12f : off ? 0.45f : 0.9f, off ? 0.5f : 1, !lit);
+    const char* mark = q == AWAY ? "At a station" : q == FEED ? "In the furnace" : q == CAN || fits_ ? "Can make" : "Lacks materials";
+    const UI::Col markC = q == CAN || fits_ ? OK_INK : q == AWAY || q == FEED ? SOFT_INK : NO_INK;
+    std::string name = craftName(Sv::BOOK[i].makes);
+    if (Sv::BOOK[i].n > 1 && !off) name += " x" + std::to_string(Sv::BOOK[i].n);
+    d.words(x + rowH, y + 11, d.fit(name, rowW - rowH - ui.textW(mark) - 16).c_str(), off ? SOFT_INK : INK, 1, 0);
+    d.words(x + rowW - ui.textW(mark) - 6, y + 11, mark, off ? SOFT_INK : markC, 1, 0);
+    ui.rect(x, y + rowH - 2, rowW, 1, INK, 0.25f);
+    if (o.chosen == i) d.outline(x, y, rowW, rowH - 2, SAND, 1, 2.5f);
+    else if (p.here) d.outline(x, y, rowW, rowH - 2, INK, 0.65f, 1);
     if (p.here) pointed = i;
     if (p.hit) {
       o.chosen = i;
@@ -586,16 +550,16 @@ void Game::craftScreen(int W, int H) {
       sound.creak = 0.06f * loud();
     }
   }
-  if (list.empty()) ui.paragraph(int(ix + 20), int(gridY + 8), int(kw - 50), "Nothing here can be made with what you carry.", PALE);
+  if (list.empty()) ui.paragraph(int(ix + 20), int(listY + 8), int(kw - 50), "Nothing here can be made with what you carry.", INK);
   if (most) {
-    const float x = ix + kw - 21, h = rows * cell - 4, bar = std::max(30.f, h * rows / lines);
-    ui.round(x, gridY, 8, h, INK, 0.55f);
-    ui.round(x, gridY + (h - bar) * o.from / most, 8, bar, { 0.42f, 0.26f, 0.14f }, 1);
-    const CraftPress p = d.press('s', 0, x - 4, gridY, 16, h);
-    if (p.down) o.from = std::clamp((int)std::lround((ui.my - gridY - bar / 2) / (h - bar) * most), 0, most);
+    const float x = ix + kw - 21, h = rows * rowH - 4, bar = std::max(30.f, h / (float)list.size() * rows);
+    ui.round(x, listY, 8, h, INK, 0.55f);
+    ui.round(x, listY + (h - bar) * o.from / most, 8, bar, { 0.42f, 0.26f, 0.14f }, 1);
+    const CraftPress p = d.press('s', 0, x - 4, listY, 16, h);
+    if (p.down) o.from = std::clamp((int)std::lround((ui.my - listY - bar / 2) / std::max(1.f, h - bar) * most), 0, most);
   }
   {  // only what can be made
-    const float y = ry + rh - 12 - 25;
+    const float y = footY;
     const CraftPress p = d.press('o', 0, ix + 12, y - 2, kw - 30, 30);
     if (p.here) d.again(ix + 14, y, 26, 26, 1.8f, 1.7f, 1.5f);
     if (o.only) ui.sign(UI::TICK, ix + 15, y + 1, SAND);
@@ -635,20 +599,21 @@ void Game::craftScreen(int W, int H) {
   else
     for (int k = 0; k < 4; k++)
       if (o.laid[k] >= 0) need[k] = { o.laid[k], 0 };
+  d.words(matX, sheetY + 11, r || laying ? "Materials" : "Choose a thing to make", INK, 1.05f, 0);
+  d.words(outX, sheetY + 11, "Result", INK, 1.05f, 0);
   for (int k = 0; k < 4; k++) {
-    const float x = needX + (k & 1) * needC, y = needY + (k >> 1) * needC, in_ = 8;
-    const CraftPress p = d.press('n', k, x + 3, y + 3, needC - 6, needC - 6);
-    if (p.here || o.dragging && ui.over(x, y, needC, needC)) d.again(x + 5, y + 5, needC - 10, needC - 10, 1.9f, 1.8f, 1.6f);
+    const float x = matX, y = matY + k * matRowH;
+    const CraftPress p = d.press('n', k, x, y, matW - 8, matRowH - 4);
+    if (p.here || o.dragging && ui.over(x, y, matW - 8, matRowH - 4)) d.again(x + 2, y + 1, matW - 12, matRowH - 6, 1.25f, 1.17f, 1.02f);
+    ui.rect(x, y + matRowH - 3, matW - 8, 1, INK, 0.22f);
     if (!r && o.laid[k] < 0) continue;
     if (r && !need[k].n) continue;
     const int item = need[k].item, have = s.have[item];
-    const bool enough = have >= need[k].n;
-    drawPicture(pictureOfItem(item), x + in_, y + in_ - 2, needC - 2 * in_, enough ? 1 : 0.8f, enough ? 1 : 0.42f, !enough);
-    if (s.creative) d.count(x + 2, y, needC - 4, r ? "x" + std::to_string(need[k].n) : "", UI::WHITE);
-    else {
-      const std::string n = std::to_string(have) + (r ? "/" + std::to_string(need[k].n) : "");
-      d.count(x + 2, y, needC - 4, n, !r ? UI::WHITE : enough ? GOOD : BAD);
-    }
+    const bool enough = !r || s.creative || have >= need[k].n;
+    drawPicture(pictureOfItem(item), x + 4, y + 2, matRowH - 8, enough ? 1 : 0.8f, enough ? 1 : 0.45f, !enough);
+    d.words(x + matRowH, y + 10, d.fit(Sv::NAME[item], matW - matRowH - 92).c_str(), INK, 1, 0);
+    std::string qty = r ? s.creative ? "needs " + std::to_string(need[k].n) : std::to_string(have) + " / " + std::to_string(need[k].n) : "laid down";
+    d.words(x + matW - 12 - ui.textW(qty.c_str()), y + 10, qty.c_str(), enough ? OK_INK : NO_INK, 1, 0);
     if (p.here) {
       tipT = Sv::NAME[item];
       if (r && !s.creative) tipL = "You have " + std::to_string(have) + ", it takes " + std::to_string(need[k].n);
@@ -666,11 +631,12 @@ void Game::craftScreen(int W, int H) {
   const int tool = r ? craftTool(s, *r) : -1;
   if (tool >= 0) {
     const bool got = s.have[tool] > 0;
-    drawPicture(pictureOfItem(tool), toolX + 5, toolY + 5, toolC - 10, got ? 1 : 0.8f, got ? 1 : 0.42f, !got);
-    if (d.press('w', 0, toolX, toolY, toolC, toolC).here)
-      tipT = Sv::NAME[tool], tipL = "The tool for it. You keep it", tipM = got ? "" : "You have none yet", tipC = BAD;
-    d.words(toolX + (toolC - ui.textW("Tool")) / 2, toolY - ui.lineH - 1, "Tool", got ? DIM : BAD);
-  } else d.again(toolX, toolY, toolC, toolC, 0.55f, 0.55f, 0.55f, 0.6f);
+    drawPicture(pictureOfItem(tool), matX + 4, toolY, 26, got ? 1 : 0.8f, got ? 1 : 0.45f, !got);
+    const std::string line = "Tool: " + std::string(Sv::NAME[tool]) + (got ? "" : " (you have none)");
+    d.words(matX + 36, toolY + 6, d.fit(line, matW - 44).c_str(), got ? INK : NO_INK, 1, 0);
+    if (d.press('w', 0, matX, toolY, matW - 8, 28).here)
+      tipT = Sv::NAME[tool], tipL = "The tool for it. You keep it", tipM = got ? "" : "You have none yet", tipC = got ? PALE : BAD;
+  }
 
   const State q = r ? stateOf(c) : LACKS;
   const int many = r ? craftMany(c) : 0;
@@ -714,16 +680,14 @@ void Game::craftScreen(int W, int H) {
   if (toldFor > 0 && (!r || q != CAN)) more = told, colour = SAND;
   d.words(rx + pad + 2, ry + 9, d.fit(say, rw - 2 * pad, 1.1f).c_str(), r ? SAND : PALE, 1.1f);
   d.words(rx + pad + 2, ry + 34, d.fit(what, rw - 2 * pad).c_str(), PALE);
-  if (side && r) {
-    // what else there is to know of it
-    float y = needY + 4;
-    auto line = [&](const std::string& a, UI::Col col) {
-      y += ui.paragraph((int)sayX, (int)y, (int)sayW, a.c_str(), col) + 3;
-    };
-    if (!r->carved && r->seconds > 0 && r->where != Sv::FURNACE) line("Takes " + std::to_string((int)r->seconds) + " s", DIM);
-    if (r->makes < Sv::ITEMS && !s.creative) line("You have " + std::to_string(s.have[r->makes]), DIM);
-    if (r->where) line(near_[r->where] ? PLACE[r->where].title : r->where == Sv::BENCH ? "Needs a workbench" : r->where == Sv::ANVIL ? "Needs an anvil" : "Needs a furnace", near_[r->where] ? GOOD : BAD);
-    if (many > 1) line("Enough for " + std::to_string(many), GOOD);
+  if (r) {  // the short notes on the work order itself
+    std::string notes;
+    if (!r->carved && r->seconds > 0 && r->where != Sv::FURNACE) notes += "Takes " + std::to_string((int)r->seconds) + " s. ";
+    if (r->where) notes += std::string(near_[r->where] ? PLACE[r->where].title
+                                      : r->where == Sv::BENCH ? "Needs a workbench"
+                                      : r->where == Sv::ANVIL ? "Needs an anvil" : "Needs a furnace") + ". ";
+    if (many > 1) notes += "Enough for " + std::to_string(many);
+    if (!notes.empty()) d.words(matX, std::min(toolY + 32, sheetY + sheetH - 22), d.fit(notes, matW - 12).c_str(), INK, 1, 0);
   }
   const float b1 = rx + rw - pad - btnW, b0 = rx + rw - 2 * pad - 2 * btnW + 6;
   d.words(rx + pad + 2, btnY + 10, d.fit(more, b0 - rx - pad - 14).c_str(), colour);
@@ -745,13 +709,30 @@ void Game::craftScreen(int W, int H) {
   if (r && o.enter) go = shift ? 999 : 1;
   o.enter = false;
 
-  // ---- what you carry
+  // ---- what you carry: a strap of things, not a grid of slots
   std::vector<std::pair<int, int>> bag;
   for (int i = 0; i < Sv::ITEMS; i++)
     if (s.have[i] > 0) bag.push_back({ i, s.have[i] });
-  d.words(bagX + 2, bagY - 25, bag.empty() ? "You carry nothing yet. Look for flint, sticks and fibre" : "You carry", PALE);
-  int over = -1;
-  const int hit = craftGrid(d, 'i', bagX, bagY, bagC, bagCols, bagRows, bag, o.bagFrom[0], s.hand, over, s.creative);
+  d.words(bagX + 2, bagY - 22, bag.empty() ? "You carry nothing yet. Look for flint, sticks and fibre" : "You carry", PALE);
+  const int mostBag = std::max(0, (int)bag.size() - bagN);
+  if (ui.over(bagX - 6, bagY - 4, rw - 16, bagH)) o.bagFrom[0] = std::clamp(o.bagFrom[0] - ui.wheel, 0, mostBag);
+  int over = -1, hit = -1;
+  for (int k = 0; k < bagN; k++) {
+    const int j = k + o.bagFrom[0];
+    if (j >= (int)bag.size()) break;
+    const auto [item, many] = bag[j];
+    const float x = bagX + k * bagC, y = bagY;
+    const CraftPress p = d.press('i', item, x, y, bagC - 4, bagC + 8);
+    if (p.here) {
+      over = j;
+      d.again(x + 2, y + 2, bagC - 8, bagC + 2, p.down ? 1.5f : 2.1f, p.down ? 1.4f : 1.9f, p.down ? 1.2f : 1.6f);
+    }
+    drawPicture(pictureOfItem(item), x + 5, y + 2, bagC - 14, p.here ? 1.3f : 1.18f);
+    const std::string n = s.creative && many > 900 ? "" : std::to_string(many);
+    if (!n.empty()) d.words(x + 4, y + bagC - ui.lineH + 2, n.c_str(), item == s.hand ? SAND : UI::WHITE, 1, 1);
+    if (item == s.hand) d.outline(x + 1, y + 1, bagC - 6, bagC + 4, SAND, 0.95f);
+    if (p.hit) hit = j;
+  }
   auto isPart = [&](int item) {
     for (int i = 0; i < Sv::RECIPES; i++) {
       Sv::Need n[4];
@@ -806,27 +787,25 @@ void Game::chestScreen(int W, int H) {
   const bool shift = testing ? o.shift : GetKeyState(VK_SHIFT) < 0;
   const float bw = std::min(W - 40.f, 1240.f), bh = std::min(H - 40.f, 730.f), bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2);
   const float ix = bx + 24, iy = by + 22, iw = bw - 48, ih = bh - 44, headH = 52, ry = iy + headH + 10, rh = ih - headH - 10;
-  const float half = std::floor((iw - 24) / 2), space = half - 92;
-  const int cols = std::max(5, int(space / 60));
-  const float cell = std::min(66.f, std::floor(space / cols));
-  const int rows = std::max(2, int((rh - 78) / cell));
-  const float gy = ry + 42 + std::floor((rh - 62 - rows * cell) / 2);
+  const float half = std::floor((iw - 24) / 2), colW = std::floor((half - 36) / 2);
+  const float rowH = 38, gy = ry + 46;
+  const int rows = std::max(2, int((rh - 56) / rowH)), cols = 2;
   auto left = [&](int k) { return ix + k * (half + 24); };
-  auto gx = [&](int k) { return left(k) + std::floor((half - 12 - cols * cell) / 2); };
+  auto gx = [&](int k) { return left(k) + 12 + k * 6; };
   float ox, oy;
   craftBoard(*this, ui, bx, by, bw, bh, 900, ox, oy, [&](CraftBoard& b) {
     using K = CraftBoard;
     b.add(K::SHEET, ix, iy, iw, headH, K::PAINTED);
     b.add(K::HOLLOW, ix + 20, iy + 5, 450, headH - 10, 5, 0, { 0.020f, 0.014f, 0.010f });
-    b.add(K::CANVAS, ix, ry, half, rh, 0, 0, { 0.400f, 0.310f, 0.195f });
+    b.add(K::CANVAS, ix, ry, half, rh, 0, 0, { 0.620f, 0.535f, 0.395f });
     b.add(K::PLANKS, left(1), ry, half, rh, rh / std::round(rh / 74), 1.1f);
+    b.add(K::HOLLOW, left(1) + 10, ry + 10, half - 20, rh - 20, 8, 0, { 0.048f, 0.032f, 0.021f });
     b.add(K::STICK, ix + half + 5, ry - 6, 14, rh + 10);
     b.tie(ix + half + 12, ry + 0.5f * rh, 7, 2);
     for (int i = 0; i < 2; i++) {  // the chest is bound with iron
       const float x = left(1) + (i ? half - 24.f : 0.f);
       b.add(K::PLATE, x, ry, 24, rh, K::SOOTY);
     }
-    for (int k = 0; k < 2; k++) b.add(K::LATTICE, gx(k), gy, cols * cell, rows * cell, cell, 3.6f);
   });
   CraftDraw d{ *this, ui, ox, oy };
   drawPicture(pictureOf(Sv::B_CHEST), ix + 24, iy + 6, headH - 12, 1.15f);
@@ -838,10 +817,29 @@ void Game::chestScreen(int W, int H) {
       if (const int n = side ? box[i] : s.have[i]) all.push_back({ i, n });
     const float x = gx(side);
     const char* name = side ? all.empty() ? "Nothing in it" : "In it" : all.empty() ? "You carry nothing" : "You carry";
-    if (side) d.words(x + 2, ry + 11, name, { 0.07f, 0.04f, 0.02f }, 1.1f, 0);
+    if (side) d.words(x + 2, ry + 11, name, PALE, 1.1f);
     else d.words(x + 2, ry + 11, name, INK, 1.1f, 0);
-    int over = -1;
-    const int hit = craftGrid(d, side ? 'c' : 'i', x, gy, cell, cols, rows, all, o.bagFrom[side], side ? -1 : s.hand, over, s.creative && !side);
+    const int lines = std::max(1, ((int)all.size() + cols - 1) / cols), most = std::max(0, lines - rows);
+    if (ui.over(left(side), ry, half, rh)) o.bagFrom[side] = std::clamp(o.bagFrom[side] - ui.wheel, 0, most);
+    int over = -1, hit = -1;
+    for (int k = 0; k < cols * rows; k++) {
+      const int n = k + o.bagFrom[side] * cols;
+      if (n >= (int)all.size()) break;
+      const float X = x + (k % cols) * colW, Y = gy + (k / cols) * rowH;
+      const auto [item, many] = all[n];
+      const CraftPress p = d.press(side ? 'c' : 'i', item, X, Y, colW - 8, rowH - 2);
+      if (p.here) {
+        over = n;
+        d.again(X + 2, Y + 1, colW - 12, rowH - 4, side ? 1.7f : 1.3f, side ? 1.55f : 1.2f, side ? 1.3f : 1.05f);
+      }
+      drawPicture(pictureOfItem(item), X + 3, Y + 3, rowH - 8);
+      const std::string count = (side || !s.creative || many <= 900) ? std::to_string(many) : "";
+      d.words(X + rowH, Y + 9, d.fit(Sv::NAME[item], colW - rowH - ui.textW(count.c_str()) - 18).c_str(),
+              side ? PALE : INK, 1, side ? 0.85f : 0);
+      if (!count.empty()) d.words(X + colW - 12 - ui.textW(count.c_str()), Y + 9, count.c_str(), side ? SAND : INK, 1, side ? 0.85f : 0);
+      ui.rect(X, Y + rowH - 2, colW - 8, 1, side ? PALE : INK, 0.25f);
+      if (p.hit) hit = n;
+    }
     if (over >= 0) d.hint(Sv::NAME[all[over].first], side ? "Click: take it" : "Click: put it in", "", DIM);
     if (hit < 0) continue;
     for (int k = 0; k < (int)all.size(); k++) {

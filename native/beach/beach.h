@@ -94,6 +94,7 @@ struct Beach {
   vk::Buffer GEAR[FRAMES], CAVE, caveStage[FRAMES];
   VkPipeline gearDraw[5] = {}, caveDraw = nullptr;  // gearDraw: one for every family of formulas (gear_family.glsl)
   bool indoors = false;  // you are in a house: its walls are drawn before the plants, which they hide
+  float roofed = 0;  // follows it in half a second, as eyes do
   uint32_t things = 0, thingsHeld = 0, families = 0;  // in GEAR; the first ones are in your hands
   uint32_t only = ~0u;  // for tests: which of the groups of a picture are drawn, 1 trees, 2 things of the survival game
   bool inCave = false;  // then nothing outside it is worked out or drawn

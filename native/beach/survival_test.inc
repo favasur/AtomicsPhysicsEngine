@@ -1071,12 +1071,27 @@ std::string testSurvival(void (*pump)()) {
       return nullptr;
     };
     auto point = [&](int what, int which) {
-      const auto* h = hot(what, which);
-      if (!h) return false;
-      ui.px = int((h->x + h->w / 2) * ui.scale);
-      ui.py = int((h->y + h->h / 2) * ui.scale);
-      run(1);
-      return true;
+      for (int k = 0; k < 60; k++) {
+        if (const auto* h = hot(what, which)) {
+          ui.px = int((h->x + h->w / 2) * ui.scale);
+          ui.py = int((h->y + h->h / 2) * ui.scale);
+          run(1);
+          return true;
+        }
+        const Game::CraftScreen::Hot* anchor = nullptr;
+        for (auto& q : o.hot)
+          if (q.what == what || what == 'c' && q.what == 'i') {
+            anchor = &q;
+            break;
+          }
+        if (!anchor) return false;
+        ui.px = int((anchor->x + anchor->w / 2) * ui.scale);
+        ui.py = int((anchor->y + anchor->h / 2) * ui.scale);
+        ui.wheel = -1;
+        run(1);
+        ui.wheel = 0;
+      }
+      return false;
     };
     auto click = [&](int what, int which) {
       if (!point(what, which)) return false;

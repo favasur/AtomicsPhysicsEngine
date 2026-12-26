@@ -44,7 +44,7 @@ struct Thing {
 layout(buffer_reference, scalar) buffer Gear {
   uint n, lamps, inCave, spare;
   vec4 lamp[8];  // where, how bright
-  vec4 cave;  // height of the water in the cave; how far the daylight at the way in is bright; two free
+  vec4 cave;  // height of the water in the cave; how far the daylight at the way in is bright; are you in a house; one free
   Thing d[];
 };
 
