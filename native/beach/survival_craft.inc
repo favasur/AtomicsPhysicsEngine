@@ -349,7 +349,7 @@ struct CraftDraw {
 namespace craftlook {
 constexpr UI::Col SAND{ 1.0f, 0.80f, 0.42f }, PALE{ 0.93f, 0.89f, 0.80f }, DIM{ 0.70f, 0.64f, 0.55f }, INK{ 0.125f, 0.075f, 0.040f },
     GOOD{ 0.70f, 0.92f, 0.42f }, BAD{ 1.0f, 0.55f, 0.42f },
-    OK_INK{ 0.04f, 0.19f, 0.05f }, NO_INK{ 0.28f, 0.07f, 0.04f }, SOFT_INK{ 0.34f, 0.25f, 0.17f };
+    OK_INK{ 0.03f, 0.15f, 0.04f }, NO_INK{ 0.28f, 0.07f, 0.04f }, SOFT_INK{ 0.20f, 0.15f, 0.10f };
 }
 
 // the board for this size of window, made anew only when something about it changes. fill: adds the parts
@@ -429,11 +429,14 @@ void Game::craftScreen(int W, int H) {
   const int bagN = std::max(1, int((rw - 28) / bagC));
   const float bagH = bagC + 26, bagY = ry + rh - bagH - 8;
   const float workH = bagY - 26 - ry, pad = 16, btnH = 36, btnY = ry + workH - btnH - 8, btnW = 148;
-  const float sheetY = ry + 66, sheetH = std::max(150.f, ry + workH - 50 - sheetY);
-  const float matX = rx + pad + 6, matY = sheetY + 38, matW = std::floor((rw - 2 * pad) * 0.56f), matRowH = 40;
-  const float outX = matX + matW + 14, outS = std::clamp(std::min(rx + rw - pad - 10 - outX - 28, sheetH - 70), 90.f, 190.f),
-              outY = sheetY + (sheetH - outS) / 2;
-  const float toolY = std::min(matY + 4 * matRowH + 12, sheetY + sheetH - 52);
+  const float sheetY = ry + 66, sheetH = std::max(120.f, ry + workH - 50 - sheetY);
+  const float head = 14 + ui.lineH;
+  const float matX = rx + pad + 6, matY = sheetY + head, matW = std::floor((rw - 2 * pad) * 0.56f),
+              matRowH = std::clamp(std::floor((sheetH - 60 - ui.lineH) / 4), 22.f, 40.f);
+  const float outX = matX + matW + 14,
+              outS = std::clamp(std::min(rx + rw - pad - 10 - outX - 28, sheetH - head - 16), 70.f, 190.f),
+              outY = sheetY + head + std::max(0.f, (sheetH - head - 8 - outS) / 2);
+  const float toolY = matY + 4 * matRowH + 4;
   const float titleW = std::min(iw - 210, 480.f);  // of the tray for the words on the upper plate
 
   float ox, oy;
@@ -599,10 +602,10 @@ void Game::craftScreen(int W, int H) {
   else
     for (int k = 0; k < 4; k++)
       if (o.laid[k] >= 0) need[k] = { o.laid[k], 0 };
-  d.words(matX, sheetY + 11, r || laying ? "Materials" : "Choose a thing to make", INK, 1.05f, 0);
-  d.words(outX, sheetY + 11, "Result", INK, 1.05f, 0);
+  d.words(matX, sheetY + 8, r || laying ? "Materials" : "Choose a thing to make", INK, 1.05f, 0);
+  d.words(outX, sheetY + 8, "Result", INK, 1.05f, 0);
   for (int k = 0; k < 4; k++) {
-    const float x = matX, y = matY + k * matRowH;
+    const float x = matX, y = matY + k * matRowH, ty = y + std::max(0.f, (matRowH - ui.lineH) / 2);
     const CraftPress p = d.press('n', k, x, y, matW - 8, matRowH - 4);
     if (p.here || o.dragging && ui.over(x, y, matW - 8, matRowH - 4)) d.again(x + 2, y + 1, matW - 12, matRowH - 6, 1.25f, 1.17f, 1.02f);
     ui.rect(x, y + matRowH - 3, matW - 8, 1, INK, 0.22f);
@@ -610,10 +613,10 @@ void Game::craftScreen(int W, int H) {
     if (r && !need[k].n) continue;
     const int item = need[k].item, have = s.have[item];
     const bool enough = !r || s.creative || have >= need[k].n;
-    drawPicture(pictureOfItem(item), x + 4, y + 2, matRowH - 8, enough ? 1 : 0.8f, enough ? 1 : 0.45f, !enough);
-    d.words(x + matRowH, y + 10, d.fit(Sv::NAME[item], matW - matRowH - 92).c_str(), INK, 1, 0);
+    drawPicture(pictureOfItem(item), x + 4, y + 2, matRowH - 6, enough ? 1 : 0.8f, enough ? 1 : 0.45f, !enough);
+    d.words(x + matRowH, ty, d.fit(Sv::NAME[item], matW - matRowH - 92).c_str(), INK, 1, 0);
     std::string qty = r ? s.creative ? "needs " + std::to_string(need[k].n) : std::to_string(have) + " / " + std::to_string(need[k].n) : "laid down";
-    d.words(x + matW - 12 - ui.textW(qty.c_str()), y + 10, qty.c_str(), enough ? OK_INK : NO_INK, 1, 0);
+    d.words(x + matW - 12 - ui.textW(qty.c_str()), ty, qty.c_str(), enough ? OK_INK : NO_INK, 1, 0);
     if (p.here) {
       tipT = Sv::NAME[item];
       if (r && !s.creative) tipL = "You have " + std::to_string(have) + ", it takes " + std::to_string(need[k].n);
@@ -629,12 +632,14 @@ void Game::craftScreen(int W, int H) {
     }
   }
   const int tool = r ? craftTool(s, *r) : -1;
-  if (tool >= 0) {
+  const float toolPic = std::min(26.f, sheetY + sheetH - 4 - toolY);
+  if (tool >= 0 && toolPic >= 14) {
     const bool got = s.have[tool] > 0;
-    drawPicture(pictureOfItem(tool), matX + 4, toolY, 26, got ? 1 : 0.8f, got ? 1 : 0.45f, !got);
+    drawPicture(pictureOfItem(tool), matX + 4, toolY, toolPic, got ? 1 : 0.8f, got ? 1 : 0.45f, !got);
     const std::string line = "Tool: " + std::string(Sv::NAME[tool]) + (got ? "" : " (you have none)");
-    d.words(matX + 36, toolY + 6, d.fit(line, matW - 44).c_str(), got ? INK : NO_INK, 1, 0);
-    if (d.press('w', 0, matX, toolY, matW - 8, 28).here)
+    d.words(matX + toolPic + 10, toolY + std::max(0.f, (toolPic - ui.lineH) / 2), d.fit(line, matW - toolPic - 18).c_str(),
+            got ? INK : NO_INK, 1, 0);
+    if (d.press('w', 0, matX, toolY, matW - 8, toolPic).here)
       tipT = Sv::NAME[tool], tipL = "The tool for it. You keep it", tipM = got ? "" : "You have none yet", tipC = got ? PALE : BAD;
   }
 
@@ -680,14 +685,14 @@ void Game::craftScreen(int W, int H) {
   if (toldFor > 0 && (!r || q != CAN)) more = told, colour = SAND;
   d.words(rx + pad + 2, ry + 9, d.fit(say, rw - 2 * pad, 1.1f).c_str(), r ? SAND : PALE, 1.1f);
   d.words(rx + pad + 2, ry + 34, d.fit(what, rw - 2 * pad).c_str(), PALE);
-  if (r) {  // the short notes on the work order itself
+  if (r && tool >= 0 && toolY + toolPic + 8 + ui.lineH <= sheetY + sheetH - 4) {  // the short notes on the work order itself
     std::string notes;
     if (!r->carved && r->seconds > 0 && r->where != Sv::FURNACE) notes += "Takes " + std::to_string((int)r->seconds) + " s. ";
     if (r->where) notes += std::string(near_[r->where] ? PLACE[r->where].title
                                       : r->where == Sv::BENCH ? "Needs a workbench"
                                       : r->where == Sv::ANVIL ? "Needs an anvil" : "Needs a furnace") + ". ";
     if (many > 1) notes += "Enough for " + std::to_string(many);
-    if (!notes.empty()) d.words(matX, std::min(toolY + 32, sheetY + sheetH - 22), d.fit(notes, matW - 12).c_str(), INK, 1, 0);
+    if (!notes.empty()) d.words(matX, toolY + toolPic + 8, d.fit(notes, matW - 12).c_str(), INK, 1, 0);
   }
   const float b1 = rx + rw - pad - btnW, b0 = rx + rw - 2 * pad - 2 * btnW + 6;
   d.words(rx + pad + 2, btnY + 10, d.fit(more, b0 - rx - pad - 14).c_str(), colour);

@@ -2,9 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 // The board of the crafting screen, made of what lies about: weathered planks in a frame of sticks tied with cord, rusty sheet
-// metal with rivets, stitched canvas, leather, and lattices of twigs whose gaps hold your things. Made once for the size it is
-// shown at, then only copied (ui.frag). It is a list of parts laid over one another (survival_craft.inc); every part says how
-// high it is, and the light comes from the upper left.
+// metal with rivets, stitched canvas, leather, recessed trays and lattices of twigs. Made once for the size it is shown at,
+// then only copied (ui.frag). It is a list of parts laid over one another (survival_craft.inc); every part says how high it
+// is, and the light comes from the upper left.
 // Lengths are units of the panels (ui.h); pc.t dots make one. pc.s, pc.f: width and height in dots. pc.k: the first row, pc.b: how
 // many parts there are.
 #include "common.glsl"

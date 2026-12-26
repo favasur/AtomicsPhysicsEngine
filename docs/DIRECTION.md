@@ -269,6 +269,12 @@ What holds the code back, most important first: the land's formulas exist twice,
 - `sqrt`, `pow`, `acos` and the like are made safe for numbers a little out of range: SEUS turned its filters into NaN grain without that.
 - `ATOMICS_PACK=<zip>` and `ATOMICS_PACK_PROFILE` choose one in tests. No pack, and no changed copy of one, belongs in this repository.
 
+## Status (2026-12-26): roofs over houses, a ledger for making things
+
+- `Gear.cave.z` is how much a house roof covers the sky (`beach.roofed`, eased over half a second). `gearwalk.glsl` dims the sun and sky with it in the `PACK` variants, keeps lamp light on its own scale, and lets glass stay clear; `pack.glsl` carries `packSky` to `packWet.w`. All 69 Vulkan shaders, 12 `PACK` variants, 69 DirectX 12 and 68 OpenGL shaders build clean, and `--beach-shot terrain survival home quick` was run unattended on Vulkan, DirectX 12, OpenGL and with `ATOMICS_PACK=ComplementaryReimagined_r5.10.1.zip`.
+- The crafting screen and the chest (`survival_craft.inc`) are a surveyor's field ledger and work order, not a crafting grid: ruled lines of recipes with their needs and status on stitched canvas, a pale sheet with material lines and the finished drawing, and a strap of what you carry. The board has fewer parts than before, so `board.comp` works less for each size. All the `Hot` codes the test uses are kept; `point()` in `survival_test.inc` scrolls the ledger to reach a recipe or carried item.
+- `gear.glsl` uses `bearing()` instead of the two-argument `atan` where a point can lie on the axis, so a card that returns NaN there cannot spoil a pixel. `build.bat` compiles the engine and sandbox with `/arch:AVX`, which the program already requires at startup.
+
 ## Tried and dropped
 
 - Occlusion culling of trees and land with a depth pyramid of the last frame: 0 to 2 % on an RTX 3050, not worth its passes. What Sodium and Distant Horizons are known for (draws made up by the card, culling by view and by hills, rings of detail) the engine already has.

@@ -288,7 +288,7 @@ void gearPack(vec3 p, float seed) {
   gearAdd(loop_ * 0.55, GEAR_STRAP);
   // bedroll tied on top
   vec3 r = p - vec3(0.0, 0.625, -0.01);
-  float roll = length(r.yz) - 0.078 - 0.004 * sin(atan(r.z, r.y) * 3.0 + r.x * 20.0) - 0.006 * fold;
+  float roll = length(r.yz) - 0.078 - 0.004 * sin(bearing(r.z, r.y) * 3.0 + r.x * 20.0) - 0.006 * fold;
   gearAdd(max(roll, abs(r.x) - 0.25) * 0.85, GEAR_CANVAS);
   gearAdd(max(length(r.yz) - 0.090, abs(abs(r.x) - 0.13) - 0.016), GEAR_STRAP);
 }
@@ -561,7 +561,7 @@ GearLook gearLook(int kind, vec3 p, vec3 n, float seed, float foot) {
     float low = 1.0 - smoothstep(0.02, 0.28, p.y);
     float eat = 0.55 * n3(w * 6.0) + 0.30 * n3(w * 23.0) + 0.16 * hoop + 0.28 * low + 4.0 * gearDents(p, seed);
     float rust = smoothstep(0.56, 0.68, eat);
-    float run = smoothstep(0.55, 0.80, n3(vec3(atan(p.z, p.x) * 11.0, p.y * 1.6, seed)));
+    float run = smoothstep(0.55, 0.80, n3(vec3(bearing(p.z, p.x) * 11.0, p.y * 1.6, seed)));
     paint = mix(paint, vec3(0.16, 0.065, 0.022), 0.55 * run * smoothstep(0.1, 0.6, p.y));
     g.alb = mix(paint, mix(vec3(0.07, 0.027, 0.012), vec3(0.24, 0.10, 0.030), line), rust);
     g.rough = mix(0.42, 0.85, rust);
@@ -574,7 +574,7 @@ GearLook gearLook(int kind, vec3 p, vec3 n, float seed, float foot) {
     g.alb = mix(g.alb, vec3(0.13, 0.11, 0.095), 0.8 * scratch);
     float splash = smoothstep(0.62, 0.76, gearFine(w, 55.0, foot) + 0.45 * smoothstep(0.35, 0.0, p.y));
     g.alb = mix(g.alb, vec3(0.085, 0.062, 0.040), 0.85 * splash);
-    float spill = smoothstep(0.5, 0.72, n3(vec3(atan(p.z, p.x) * 7.0, p.y * 0.9, seed + 3.0))) * smoothstep(0.2, 0.85, p.y);
+    float spill = smoothstep(0.5, 0.72, n3(vec3(bearing(p.z, p.x) * 7.0, p.y * 0.9, seed + 3.0))) * smoothstep(0.2, 0.85, p.y);
     g.alb *= 1.0 - 0.6 * spill;
     g.rough = mix(g.rough, 0.9, max(chalk, splash));
   } else if (made == GEAR_BOARD || made == GEAR_SPLIT) {

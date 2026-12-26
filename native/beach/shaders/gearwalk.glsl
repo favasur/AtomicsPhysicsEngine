@@ -16,8 +16,8 @@ layout(depth_less) out float gl_FragDepth;  // see gear.vert
 const int SHADOW_STEPS = 6, NEAR_STEPS = 56;
 const float STRIDE = 0.94;
 #else
-const int SHADOW_STEPS = 14, NEAR_STEPS = 72;
-const float STRIDE = 0.8;
+const int SHADOW_STEPS = 8, NEAR_STEPS = 40;
+const float STRIDE = 0.98;
 #endif
 const int WALK = 0, SLOPE = 1, SHADOW = 2, OPEN = 3, AGAIN = 4, DONE = 5;
 
@@ -73,7 +73,7 @@ void main() {
   vec3 x = vec3(0.0), n = vec3(0.0);
   float sun = 0.0, open = 1.0, shade = 1.0, s = 0.0, e = 0.0;
   bool hit = false;
-  [[dont_unroll]] for (int i = 0; i < 112 && phase != DONE; i++) {
+  [[dont_unroll]] for (int i = 0; i < 80 && phase != DONE; i++) {
     vec3 q = x;
     vec3 way = vec3(0.0);
     if (phase == WALK) q = c + d * t;
