@@ -894,7 +894,7 @@ void Game::survive(float dt, const Input& mine) {
   }
 
   // ---- a mark of your own in the grip of a weapon
-  if (mine.hit['C'] && s.making < 0 && s.hand >= Sv::KNIFE && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.knife()) {
+  if (mine.hit['C'] && s.making < 0 && s.hand >= Sv::KNIFE && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.hand != Sv::LIGHTER && s.knife()) {
     for (int i = 0; i < Sv::RECIPES; i++)
       if (Sv::BOOK[i].makes == Sv::NOTCH) s.making = i, s.makeT = 0, s.building = -1;
     s.notching = s.hand;
@@ -1017,7 +1017,7 @@ void Game::survive(float dt, const Input& mine) {
       }
       s.cast = s.bites = false;
     }
-  } else if (s.hand >= 0 && s.hand != Sv::TORCH && s.hand != Sv::LANTERN) {
+  } else if (s.hand >= 0 && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.hand != Sv::LIGHTER) {
     if (L && s.swing <= 0) {
       s.swing = 1;
       s.struck = false;
@@ -1263,7 +1263,8 @@ void Game::survivalWords(int w, int h) {
                      : s.hand == Sv::ROD   ? s.bites  ? "It bites!  LMB"
                                              : s.cast ? "Wait for the float to dip"
                                                       : "LMB cast"
-                     : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
+                     : s.hand == Sv::LIGHTER ? "It lights the way. Never wears out"
+                      : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
                                            : "";
   std::string line = !prompt.empty() ? prompt : help;
   if (s.hand == Sv::BOW || s.hand == Sv::CROSSBOW) line += "   " + std::to_string(s.have[Sv::ARROW]) + " arrows";

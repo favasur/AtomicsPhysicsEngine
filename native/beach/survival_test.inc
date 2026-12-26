@@ -137,7 +137,7 @@ std::string testSurvival(void (*pump)()) {
       s.hand = i;
       run(30);
       pic(L"t" + std::to_wstring(i) + L"_a");
-      if (i == Survival::TORCH || i == Survival::ROD || i == Survival::BOW || i == Survival::LANTERN) continue;
+      if (i == Survival::TORCH || i == Survival::ROD || i == Survival::BOW || i == Survival::LANTERN || i == Survival::LIGHTER) continue;
       for (int k = 0; k < 2; k++) {
         s.struck = true;
         s.swing = k ? 0.56f : 0.71f;
@@ -1616,6 +1616,11 @@ std::string testSurvival(void (*pump)()) {
     run(20);
     pic(L"f11_lantern");
     say("the lantern burns", s.lantern() && s.have[Sv::CHARCOAL] == 2 && !s.lit());
+    s.have[Sv::LIGHTER] = 1;
+    s.hand = Sv::LIGHTER;
+    run(20);
+    pic(L"f11b_lighter");
+    say("the fire steel lights and costs nothing", s.lighter() && !s.lit() && !s.lantern() && s.have[Sv::CHARCOAL] == 2);
     s.hand = -1;
     run(3);
     press('E');

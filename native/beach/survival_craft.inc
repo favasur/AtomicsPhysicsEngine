@@ -28,7 +28,7 @@ static constexpr struct {
   { Survival::COPPER_PICK, TOOLS },    { Survival::CROSSBOW, TOOLS },    { Survival::IRON_KNIFE, TOOLS },
   { Survival::IRON_AXE, TOOLS },       { Survival::IRON_PICK, TOOLS },   { Survival::SWORD, TOOLS },
   { Survival::IRON_SPEAR, TOOLS },     { Survival::ROD, CAMP },          { Survival::TORCH, LIGHT },
-  { Survival::LANTERN, LIGHT },        { Survival::FIREPLACE, LIGHT },   { Survival::FLOOR, BUILDING },
+  { Survival::LANTERN, LIGHT },        { Survival::LIGHTER, LIGHT },     { Survival::FIREPLACE, LIGHT },   { Survival::FLOOR, BUILDING },
   { Survival::WALL, BUILDING },        { Survival::DOOR, BUILDING },     { Survival::ROOF, BUILDING },
 };
 

@@ -1333,7 +1333,7 @@ void Game::buildTick(float dt) {
   const float was = s.warmth, cold = (night ? dt / 600 * (1 - shelter) : 0) + (rain && !dry ? dt / 480 : 0);
   if (fire) s.warmth += dt / 45;
   else if (dry) s.warmth += dt / 120 * (night && !s.inCave && openWindows() ? 0.25f : 1.f);  // the cold comes in by an open window
-  else if (cold > 0) s.warmth -= (s.lit() ? 0.3f * cold : cold) * (s.rested > 0 ? 0.5f : 1.f);
+  else if (cold > 0) s.warmth -= ((s.lit() || s.lighter()) ? 0.3f * cold : cold) * (s.rested > 0 ? 0.5f : 1.f);
   else s.warmth += dt / 200;
   s.warmth = std::clamp(s.warmth, 0.f, 1.f);
   if (was >= 0.5f && s.warmth < 0.5f) tell("You are getting cold. A fire, a torch or a roof will help.", 5);

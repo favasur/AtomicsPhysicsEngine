@@ -58,10 +58,11 @@ struct Survival {
     SCRAP,
     JERKY,
     HERBS,
+    LIGHTER,  // a fire steel: flint and iron, struck for a light that never goes out
     ITEMS
   };
 
-  static bool held(int item) { return item >= KNIFE && item <= ROD || item >= CLUB && item <= LANTERN; }
+  static bool held(int item) { return item >= KNIFE && item <= ROD || item >= CLUB && item <= LANTERN || item == LIGHTER; }
 
   static constexpr const char* NAME[ITEMS] = { "Stick",      "Stone",         "Flint",       "Fibre",        "Log",
                                                "Feather",    "Coal",          "Iron ore",      "Crystal",      "Raw meat",
@@ -72,7 +73,7 @@ struct Survival {
                                                "Nails",      "Club",          "Hammer",      "Copper axe",   "Copper pickaxe",
                                                "Iron knife", "Iron axe",      "Iron pickaxe", "Iron sword",  "Iron spear",
                                                "Crossbow",   "Lantern",       "Sand",        "Glass",       "Canvas",
-                                               "Scrap metal", "Dried meat",   "Herbs" };
+                                               "Scrap metal", "Dried meat",   "Herbs",       "Fire steel" };
 
   // the numbers of shaders/gear.glsl and life.glsl
   enum Shape {
@@ -321,7 +322,7 @@ struct Survival {
     return shape == B_CHEST || shape == H_SHELF || shape >= H_CRATE && shape <= H_BASKET || shape == S_DRUM || shape == S_CRATE;
   }
 
-  static constexpr int OWN = 34, RECIPES = OWN + HOME_KINDS;
+  static constexpr int OWN = 35, RECIPES = OWN + HOME_KINDS;
   static constexpr Recipe OWN_BOOK[OWN] = {
     { KNIFE, 1, { { FLINT, 1 }, { STICK, 1 }, { FIBRE, 1 } }, false, 3, "Cuts reeds and game, carves wood" },
     { SPEAR, 1, { { STICK, 2 } }, true, 5, "Carved from a stick. LMB thrust, RMB throw" },
@@ -347,6 +348,7 @@ struct Survival {
     { COPPER_AXE, 1, { { COPPER, 2 }, { STICK, 1 }, { ROPE, 1 } }, false, 6, "Fells faster than stone", BENCH },
     { COPPER_PICK, 1, { { COPPER, 2 }, { STICK, 2 }, { ROPE, 1 } }, false, 6, "Hard enough for iron ore", BENCH },
     { CROSSBOW, 1, { { PLANK, 3 }, { IRON_BAR, 1 }, { ROPE, 2 } }, false, 8, "Hold LMB to span, let go to shoot. Arrows", BENCH },
+    { LIGHTER, 1, { { FLINT, 1 }, { IRON_BAR, 1 } }, false, 5, "Strike it for a light that never goes out", BENCH },
     // the furnace: these are not made here, you feed it by hand
     { COPPER, 1, { { COPPER_ORE, 2 }, { CHARCOAL, 1 } }, false, 18, "Green ore of the first chambers", FURNACE },
     { IRON_BAR, 1, { { IRON, 2 }, { CHARCOAL, 2 } }, false, 25, "Ore of the deep", FURNACE },
@@ -433,6 +435,7 @@ struct Survival {
                                             S_MEAT,  S_MEAT, S_ARROW, M_KNIFE, S_SPEAR, S_BOW,   M_AXE,  M_PICK,     S_TORCH,
                                             S_ROD };
     if (item <= ROD) return FIRST[item];
+    if (item == LIGHTER) return S_FLINT;
     if (item >= SAND) {
       static constexpr int LAST[ITEMS - SAND] = { H_SACK, H_GLASS, H_CANVAS, S_DRUM, H_DRYLINE, H_BUNDLE };
       return LAST[item - SAND];
@@ -876,11 +879,14 @@ struct Survival {
 
   // the lantern is taken before the torch: in your hand, or by itself in a cave
   bool lantern() const {
-    return have[LANTERN] > 0 && (lanternLeft > 0 || have[CHARCOAL] > 0) && (hand == LANTERN || freeLeft() && hand != TORCH);
+    return have[LANTERN] > 0 && (lanternLeft > 0 || have[CHARCOAL] > 0) && (hand == LANTERN || freeLeft() && hand != TORCH && hand != LIGHTER);
   }
 
   // a torch burns in your left hand: when you chose it, and in a cave beside any tool that needs only the right one
-  bool lit() const { return !lantern() && have[TORCH] > 0 && (hand == TORCH || freeLeft()); }
+  bool lit() const { return !lantern() && have[TORCH] > 0 && (hand == TORCH || freeLeft() && hand != LIGHTER); }
+
+  // the fire steel: a light that never wears out, taken after the lantern and the torch
+  bool lighter() const { return !lantern() && !lit() && have[LIGHTER] > 0 && (hand == LIGHTER || freeLeft()); }
 
   Vec3 chipAt, chipV;  // where the edge is, and which way it cuts
   int making = -1;  // index in BOOK
