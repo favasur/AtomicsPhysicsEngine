@@ -349,25 +349,28 @@ std::vector<std::vector<int>> connectedClusters(const std::vector<char>& active,
 }
 
 Earthquake buildClusterEvent(const std::vector<FaultPatch>& patches, const std::vector<int>& cluster,
-                             const std::vector<double>& slip, double shearModulusPa, double radius, int id,
-                             int step, double timeSeconds) {
+                             const std::vector<double>& slip, double shearModulusPa, double radius,
+                             double alongStrikeLengthM, double patchLengthM, int id, int step, double timeSeconds) {
   Earthquake e;
   e.id = id;
   e.step = step;
   e.timeSeconds = timeSeconds;
   e.patchCount = static_cast<int>(cluster.size());
-  double area = 0.0, slipArea = 0.0, depthArea = 0.0, maxSlip = 0.0;
+  double area = 0.0, slipArea = 0.0, depthArea = 0.0, maxSlip = 0.0, alongArea = 0.0;
   double minDepth = std::numeric_limits<double>::infinity();
-  double maxDepth = 0.0;
+  double maxDepth = 0.0, minAlong = std::numeric_limits<double>::infinity(), maxAlong = -std::numeric_limits<double>::infinity();
   for (int idx : cluster) {
     const FaultPatch& p = patches[static_cast<std::size_t>(idx)];
     const double s = idx < static_cast<int>(slip.size()) ? slip[static_cast<std::size_t>(idx)] : 0.0;
     area += p.areaM2;
     slipArea += s * p.areaM2;
     depthArea += p.depthM * p.areaM2;
+    alongArea += p.alongStrikeM * p.areaM2;
     maxSlip = std::max(maxSlip, s);
     minDepth = std::min(minDepth, p.depthM);
     maxDepth = std::max(maxDepth, p.depthM);
+    minAlong = std::min(minAlong, p.alongStrikeM);
+    maxAlong = std::max(maxAlong, p.alongStrikeM);
   }
   e.areaM2 = area;
   e.meanSlipM = area > 0.0 ? slipArea / area : 0.0;
@@ -377,6 +380,11 @@ Earthquake buildClusterEvent(const std::vector<FaultPatch>& patches, const std::
   e.minDepthM = std::isfinite(minDepth) ? minDepth : 0.0;
   e.maxDepthM = maxDepth;
   e.centroidDepthFraction = area > 0.0 && radius > 0.0 ? depthArea / area / radius : 0.0;
+  if (alongStrikeLengthM > 0.0 && area > 0.0) {
+    e.alongStrikeFraction = std::clamp(alongArea / area / alongStrikeLengthM, -0.5, 0.5);
+    e.alongStrikeExtentFraction =
+        std::isfinite(minAlong) ? std::clamp((maxAlong - minAlong + patchLengthM) / alongStrikeLengthM, 0.0, 1.0) : 0.0;
+  }
   return e;
 }
 
@@ -631,7 +639,8 @@ void FaultSystem::runStickSlipCascade() {
   const std::vector<std::vector<int>> clusters = connectedClusters(ruptured, nx_, nz_);
   for (const std::vector<int>& cluster : clusters) {
     earthquakes_.push_back(buildClusterEvent(patches_, cluster, eventSlip, params_.shearModulusPa, radius_,
-                                             nextEventId_++, stepCount_, timeSeconds_));
+                                             alongStrikeLengthM(), patchLengthM_, nextEventId_++, stepCount_,
+                                             timeSeconds_));
   }
 }
 
@@ -744,7 +753,8 @@ void FaultSystem::recordRateStateEvents(const std::vector<double>& stepSlip,
   const std::vector<std::vector<int>> clusters = connectedClusters(seismic, nx_, nz_);
   for (const std::vector<int>& cluster : clusters) {
     earthquakes_.push_back(buildClusterEvent(patches_, cluster, stepSlip, params_.shearModulusPa, radius_,
-                                             nextEventId_++, stepCount_, timeSeconds_));
+                                             alongStrikeLengthM(), patchLengthM_, nextEventId_++, stepCount_,
+                                             timeSeconds_));
   }
 }
 
@@ -910,6 +920,13 @@ PlateTectonics::PlateTectonics(const PlanetaryInterior& interior, const PlateWor
   params_.maxBoundaries = std::clamp(params_.maxBoundaries, 1, 32);
   params_.initialStressFraction =
       std::isfinite(params_.initialStressFraction) ? std::clamp(params_.initialStressFraction, 0.0, 0.999) : 0.0;
+  params_.maxPlates = std::clamp(params_.maxPlates, params_.plateCount > 0 ? params_.plateCount : 3, 12);
+  params_.scarpSlipGain = std::isfinite(params_.scarpSlipGain) ? std::max(params_.scarpSlipGain, 0.0) : 0.0;
+  params_.scarpCapFraction = std::isfinite(params_.scarpCapFraction) ? std::clamp(params_.scarpCapFraction, 0.0, 0.05) : 0.0;
+  rng_ = params_.seed ^ 0x51ed270b6c3a9f41ull;
+  nextEpoch_ = params_.evolutionIntervalSeconds > 0.0 && std::isfinite(params_.evolutionIntervalSeconds)
+                   ? params_.evolutionIntervalSeconds
+                   : std::numeric_limits<double>::infinity();
   buildPlates(params_.seed);
   buildBoundaries();
   buildFaultsAndSlabs();
@@ -1016,6 +1033,7 @@ void PlateTectonics::buildBoundaries() {
         arc.normal = scaleVec(nrm, 1.0 / nl);
         arc.lengthRad = len;
         arc.lengthM = len * radius_;
+        arc.carriedLoad = params_.initialStressFraction;
         // Motion of plate B relative to plate A at the middle of the boundary, split into convergence, lateral slip
         // (along the arc) and the total relative speed.
         const D3 along = normalized(crossVec(arc.normal, mid));
@@ -1116,7 +1134,8 @@ void PlateTectonics::buildBoundaries() {
   }
 }
 
-void PlateTectonics::buildFaultsAndSlabs() {
+void PlateTectonics::buildFaultsAndSlabs(const std::vector<PlateBoundaryArc>* old) {
+  std::vector<char> oldMatched(old ? old->size() : 0, 0);
   faults_.clear();
   slabs_.clear();
   slabArc_.clear();
@@ -1124,6 +1143,29 @@ void PlateTectonics::buildFaultsAndSlabs() {
   slabs_.reserve(arcs_.size());
   for (std::size_t i = 0; i < arcs_.size(); i++) {
     PlateBoundaryArc& arc = arcs_[i];
+    // A boundary that continues a previous boundary keeps its scarps and hands its load to the new fault; a boundary
+    // with no old partner is a fault born at this epoch, and an old boundary with no new partner is retired.
+    if (old) {
+      int best = -1;
+      double bestAngle = 0.30;
+      for (std::size_t k = 0; k < old->size(); k++) {
+        if (oldMatched[k]) continue;
+        const double a = std::acos(std::clamp(dot3((*old)[k].mid, arc.mid), -1.0, 1.0));
+        if (a < bestAngle) {
+          bestAngle = a;
+          best = static_cast<int>(k);
+        }
+      }
+      if (best >= 0) {
+        oldMatched[static_cast<std::size_t>(best)] = 1;
+        arc.scarpOffsetM = (*old)[static_cast<std::size_t>(best)].scarpOffsetM;
+        arc.scarpCentre = (*old)[static_cast<std::size_t>(best)].scarpCentre;
+        arc.scarpSpan = (*old)[static_cast<std::size_t>(best)].scarpSpan;
+        arc.carriedLoad = std::clamp((*old)[static_cast<std::size_t>(best)].carriedLoad, 0.10, 0.95);
+      } else {
+        born_++;
+      }
+    }
     D3 strike0, dip0;
     tangentFrame(arc.mid, strike0, dip0);
     const D3 along = normalized(crossVec(arc.normal, arc.mid));
@@ -1141,11 +1183,12 @@ void PlateTectonics::buildFaultsAndSlabs() {
     faults_.emplace_back(*interior_, arc.mid, gp);
     FaultSystem& f = faults_.back();
     const double k = f.stiffnessPaPerM();
-    if (k > 0.0 && params_.initialStressFraction > 0.0) {
+    const double preload = std::clamp(arc.carriedLoad, 0.0, 0.95);
+    if (k > 0.0 && preload > 0.0) {
       for (int j = 0; j < f.downDipPatches(); j++) {
         for (int ii = 0; ii < f.alongStrikePatches(); ii++) {
           const FaultPatch& p = f.patch(ii, j);
-          if (p.seismogenic) f.setPatchSlipDeficit(ii, j, params_.initialStressFraction * p.criticalShearPa / k);
+          if (p.seismogenic) f.setPatchSlipDeficit(ii, j, preload * p.criticalShearPa / k);
         }
       }
     }
@@ -1156,6 +1199,9 @@ void PlateTectonics::buildFaultsAndSlabs() {
       slabs_.emplace_back(*interior_, arc.mid, sp);
     }
   }
+  if (old)
+    for (std::size_t k = 0; k < oldMatched.size(); k++)
+      if (!oldMatched[k]) retired_++;
 }
 
 int PlateTectonics::plateAt(const D3& dir) const {
@@ -1264,14 +1310,217 @@ void PlateTectonics::step(double dt) {
       e.rheology = arc.rheology;
       e.quake = eq[k];
       e.faultIndex = i;
+      e.epicenter = arc.mid;
       fresh.push_back(e);
     }
   }
   // Cross-fault stress transfer happens after every fault has stepped, so the result does not depend on fault order.
+  // Large quakes raise a fresh scarp on their own boundary and feed the moment that drives the next plate epoch.
   for (const TectonicEvent& e : fresh) {
     pending_.push_back(e);
     totalEvents_++;
+    if (e.faultIndex >= 0 && e.faultIndex < static_cast<int>(arcs_.size())) {
+      PlateBoundaryArc& a = arcs_[static_cast<std::size_t>(e.faultIndex)];
+      a.epochMoment += e.quake.momentNm;
+      if (e.quake.magnitude >= params_.scarpMinMagnitude && e.quake.meanSlipM > 0.0) {
+        const bool first = a.scarpOffsetM <= 0.0;
+        const double cap = std::max(0.0, params_.scarpCapFraction * radius_);
+        a.scarpOffsetM = std::min(cap, a.scarpOffsetM + params_.scarpSlipGain * e.quake.meanSlipM);
+        const double extent = e.quake.alongStrikeExtentFraction > 0.0 ? e.quake.alongStrikeExtentFraction : 0.25;
+        const double centre = std::clamp(0.5 + e.quake.alongStrikeFraction, 0.06, 0.94);
+        const double wNew = std::clamp(0.5 * extent + 0.07, 0.08, 0.48);
+        if (first) {
+          a.scarpCentre = centre;
+          a.scarpSpan = wNew;
+        } else {
+          // A later rupture moves the scarp centre a little towards its own centre and widens the affected span.
+          a.scarpCentre = std::clamp(0.6 * a.scarpCentre + 0.4 * centre, 0.06, 0.94);
+          a.scarpSpan = std::clamp(std::max(a.scarpSpan, wNew), 0.08, 0.48);
+        }
+      }
+    }
     transferEventStress(e);
+  }
+  if (time_ >= nextEpoch_) {
+    const double interval = params_.evolutionIntervalSeconds;
+    if (interval > 0.0 && std::isfinite(interval)) {
+      while (nextEpoch_ <= time_) nextEpoch_ += interval;
+    } else {
+      nextEpoch_ = std::numeric_limits<double>::infinity();
+    }
+    evolvePlates();
+  }
+}
+
+// One plate epoch: plate rotation vectors and cell seeds move under the fault activity of the last epoch and the
+// slab pull of convergent edges, the overriding plate grows at the expense of the subducting one, ridges push plates
+// apart, a plate that released enough moment splits, plates that collide too closely merge, and the boundary fault and
+// slab layout is rebuilt from the new mosaic. Boundaries that continue keep their scarps and load; new ones are born
+// and vanished ones are retired.
+void PlateTectonics::evolvePlates() {
+  epoch_++;
+  const int P = plateCount();
+  if (P < 2) return;
+  const double baseOmega = 2.0e-15;
+  const double scale = std::max(params_.momentScaleJ, 1.0);
+  std::vector<D3> tau(static_cast<std::size_t>(P));
+  std::vector<D3> seedDelta(static_cast<std::size_t>(P));
+  std::vector<double> activity(static_cast<std::size_t>(P), 0.0);
+  for (std::size_t i = 0; i < arcs_.size(); i++) {
+    const PlateBoundaryArc& a = arcs_[i];
+    if (a.plateA < 0 || a.plateA >= P || a.plateB < 0 || a.plateB >= P || a.plateA == a.plateB) continue;
+    const int ia = a.plateA, ib = a.plateB;
+    const double w = 0.25 + 0.75 * std::tanh(std::max(a.epochMoment, 0.0) / scale);
+    activity[static_cast<std::size_t>(ia)] += a.epochMoment;
+    activity[static_cast<std::size_t>(ib)] += a.epochMoment;
+    D3 toward = addVec(plates_[static_cast<std::size_t>(ib)].seed, scaleVec(plates_[static_cast<std::size_t>(ia)].seed, -1.0));
+    toward = addVec(toward, scaleVec(a.mid, -dot3(toward, a.mid)));
+    const double tl = std::sqrt(dot3(toward, toward));
+    if (!(tl > 1.0e-9)) continue;
+    toward = scaleVec(toward, 1.0 / tl);
+    const D3 along = normalized(crossVec(a.normal, a.mid));
+    D3 driveA, driveB, seedA, seedB;
+    if (a.style == PlateBoundaryStyle::Convergent && a.slabIndex >= 0 && a.slabIndex < slabCount() && a.subductingPlate >= 0 &&
+        a.overridingPlate >= 0) {
+      const double pullNorm = std::tanh(std::max(slabs_[static_cast<std::size_t>(a.slabIndex)].slabPullForcePerM() / 1.0e9, 0.0));
+      const double ws = w * (0.35 + 0.65 * pullNorm);
+      if (a.subductingPlate == ia) {
+        driveA = addVec(driveA, scaleVec(toward, ws));
+        driveB = addVec(driveB, scaleVec(toward, -0.35 * ws));
+      } else {
+        driveB = addVec(driveB, scaleVec(toward, -ws));
+        driveA = addVec(driveA, scaleVec(toward, 0.35 * ws));
+      }
+      // The overriding plate grows towards the trench (its seed moves away from the boundary) while the subducting
+      // plate loses ground there (its seed moves towards the boundary).
+      const double shift = 0.020 * ws;
+      if (a.overridingPlate == ia) {
+        seedA = addVec(seedA, scaleVec(a.mid, -shift));
+        seedB = addVec(seedB, scaleVec(a.mid, 0.7 * shift));
+      } else {
+        seedB = addVec(seedB, scaleVec(a.mid, -shift));
+        seedA = addVec(seedA, scaleVec(a.mid, 0.7 * shift));
+      }
+    } else if (a.style == PlateBoundaryStyle::Divergent) {
+      driveA = addVec(driveA, scaleVec(toward, -w));
+      driveB = addVec(driveB, scaleVec(toward, w));
+      seedA = addVec(seedA, scaleVec(toward, -0.015 * w));
+      seedB = addVec(seedB, scaleVec(toward, 0.015 * w));
+    } else {
+      const double dir = a.lateralMps >= 0.0 ? 1.0 : -1.0;
+      driveB = addVec(driveB, scaleVec(along, -0.6 * dir * w));
+      driveA = addVec(driveA, scaleVec(along, 0.6 * dir * w));
+    }
+    tau[static_cast<std::size_t>(ia)] = addVec(tau[static_cast<std::size_t>(ia)], crossVec(a.mid, driveA));
+    tau[static_cast<std::size_t>(ib)] = addVec(tau[static_cast<std::size_t>(ib)], crossVec(a.mid, driveB));
+    seedDelta[static_cast<std::size_t>(ia)] = addVec(seedDelta[static_cast<std::size_t>(ia)], seedA);
+    seedDelta[static_cast<std::size_t>(ib)] = addVec(seedDelta[static_cast<std::size_t>(ib)], seedB);
+  }
+  for (int p = 0; p < P; p++) {
+    Plate& q = plates_[static_cast<std::size_t>(p)];
+    D3 w = addVec(scaleVec(q.eulerAxis, q.angularSpeed), scaleVec(tau[static_cast<std::size_t>(p)], baseOmega * 0.20));
+    w = addVec(w, scaleVec(plateRandomUnit(rng_), baseOmega * 0.10));
+    double mag = std::sqrt(dot3(w, w));
+    if (!std::isfinite(mag) || !(mag > 0.0)) {
+      w = q.eulerAxis;
+      mag = q.angularSpeed;
+    }
+    mag = std::clamp(mag, 0.8 * baseOmega, 3.0 * baseOmega);
+    const D3 axis = normalized(w);
+    if (dot3(axis, axis) > 0.5) {
+      q.eulerAxis = axis;
+      q.angularSpeed = mag;
+    }
+    const D3 seed = addVec(q.seed, seedDelta[static_cast<std::size_t>(p)]);
+    const double sl = std::sqrt(dot3(seed, seed));
+    if (sl > 1.0e-9) q.seed = normalized(seed);
+  }
+  // A plate that released enough seismic moment in this epoch splits: a new plate seed appears between its most
+  // active boundary and its own seed, so a new plate outline emerges inside the old cell.
+  if (plateCount() < params_.maxPlates && !arcs_.empty() && params_.splitMomentJ > 0.0) {
+    int hot = -1;
+    double bestAct = 0.0;
+    for (int p = 0; p < plateCount(); p++)
+      if (activity[static_cast<std::size_t>(p)] > bestAct) {
+        bestAct = activity[static_cast<std::size_t>(p)];
+        hot = p;
+      }
+    if (hot >= 0 && bestAct > params_.splitMomentJ) {
+      int bestArc = -1;
+      double bestMom = -1.0;
+      for (int i = 0; i < static_cast<int>(arcs_.size()); i++) {
+        const PlateBoundaryArc& a = arcs_[static_cast<std::size_t>(i)];
+        if ((a.plateA == hot || a.plateB == hot) && a.epochMoment > bestMom) {
+          bestMom = a.epochMoment;
+          bestArc = i;
+        }
+      }
+      if (bestArc >= 0) {
+        const D3 mid = arcs_[static_cast<std::size_t>(bestArc)].mid;
+        D3 inward = addVec(plates_[static_cast<std::size_t>(hot)].seed,
+                           scaleVec(mid, -dot3(plates_[static_cast<std::size_t>(hot)].seed, mid)));
+        const double il = std::sqrt(dot3(inward, inward));
+        if (il > 1.0e-6) {
+          inward = scaleVec(inward, 1.0 / il);
+          Plate np = plates_[static_cast<std::size_t>(hot)];
+          np.seed = normalized(addVec(mid, scaleVec(inward, 0.22)));
+          np.age = np.age * 0.6;
+          const D3 w = addVec(scaleVec(plates_[static_cast<std::size_t>(hot)].eulerAxis,
+                                       plates_[static_cast<std::size_t>(hot)].angularSpeed * 0.65),
+                              scaleVec(plateRandomUnit(rng_), baseOmega * 0.35));
+          double mag = std::sqrt(dot3(w, w));
+          if (!std::isfinite(mag) || !(mag > 0.0)) mag = baseOmega;
+          const D3 axis = normalized(w);
+          np.eulerAxis = dot3(axis, axis) > 0.5 ? axis : np.eulerAxis;
+          np.angularSpeed = std::clamp(mag, 0.8 * baseOmega, 3.0 * baseOmega);
+          plates_.push_back(np);
+          splits_++;
+        }
+      }
+    }
+  }
+  // Cells that drifted too close merge into the faster-rotating plate, so no plate shrinks to nothing.
+  for (bool again = true; again && plates_.size() > 3;) {
+    again = false;
+    for (std::size_t i = 0; i < plates_.size() && !again; i++) {
+      for (std::size_t j = i + 1; j < plates_.size(); j++) {
+        const double ang = std::acos(std::clamp(dot3(plates_[i].seed, plates_[j].seed), -1.0, 1.0));
+        if (ang < 0.10) {
+          const std::size_t drop = plates_[i].angularSpeed <= plates_[j].angularSpeed ? i : j;
+          plates_.erase(plates_.begin() + static_cast<std::ptrdiff_t>(drop));
+          merges_++;
+          again = true;
+          break;
+        }
+      }
+    }
+  }
+  // Carry scarps and load over to the rebuilt boundaries; keep pending event epicentres valid.
+  std::vector<PlateBoundaryArc> old = arcs_;
+  for (std::size_t i = 0; i < old.size() && i < faults_.size(); i++) {
+    double load = 0.0;
+    for (const FaultPatch& p : faults_[i].patches())
+      if (p.seismogenic && p.criticalShearPa > 0.0) load = std::max(load, p.shearStressPa / p.criticalShearPa);
+    old[i].carriedLoad = std::isfinite(load) && load > 0.0 ? load : params_.initialStressFraction;
+  }
+  buildBoundaries();
+  buildFaultsAndSlabs(&old);
+  for (TectonicEvent& e : pending_) {
+    if (e.faultIndex < 0 || e.faultIndex >= static_cast<int>(old.size())) {
+      e.faultIndex = -1;
+      continue;
+    }
+    const D3 epi = old[static_cast<std::size_t>(e.faultIndex)].mid;
+    int best = -1;
+    double bestAngle = 0.30;
+    for (int i = 0; i < static_cast<int>(arcs_.size()); i++) {
+      const double ang = std::acos(std::clamp(dot3(arcs_[static_cast<std::size_t>(i)].mid, epi), -1.0, 1.0));
+      if (ang < bestAngle) {
+        bestAngle = ang;
+        best = i;
+      }
+    }
+    e.faultIndex = best;
   }
 }
 

@@ -7019,6 +7019,7 @@ void testPlateTectonics() {
 
   PlateWorldParams pp;
   pp.seed = 20261227ull;
+  pp.evolutionIntervalSeconds = 0.0;  // this test keeps the mosaic fixed; testPlateEvolution covers the epochs
   PlateTectonics plate(interior, pp);
   const std::vector<PlateBoundaryArc>& arcs = plate.boundaries();
 
@@ -7232,6 +7233,112 @@ void testPlateTectonics() {
   check(repeat, "two plate worlds from the same seed and interior evolve identically");
 }
 
+void testPlateEvolution() {
+  using namespace sandbox;
+  RadiusWorld world(3000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const double R = interior.radiusM();
+  PlateWorldParams pp;
+  pp.seed = 20261227ull;
+  pp.evolutionIntervalSeconds = 2.0e10;  // 200 steps: many epochs inside the test window
+  pp.momentScaleJ = 1.0e14;
+  pp.splitMomentJ = 5.0e14;
+  pp.maxPlates = 9;
+  pp.scarpMinMagnitude = 3.0;
+
+  PlateTectonics a(interior, pp);
+  const int plates0 = a.plateCount(), faults0 = a.faultCount();
+  std::vector<D3> seeds0, omega0;
+  std::vector<D3> mids0;
+  for (int i = 0; i < plates0; i++) {
+    seeds0.push_back(a.plateSeed(i));
+    omega0.push_back(a.plateOmega(i));
+  }
+  for (const PlateBoundaryArc& q : a.boundaries()) mids0.push_back(q.mid);
+
+  const double dt = 1.0e8;
+  const int steps = 3000;
+  int events = 0, scarpEvents = 0, maxPlatesSeen = plates0;
+  bool valid = true, movedBoundary = false, omegaChanged = false;
+  double strongest = 0.0, maxScarp = 0.0;
+  for (int s = 0; s < steps; s++) {
+    a.step(dt);
+    if (a.plateCount() > maxPlatesSeen) maxPlatesSeen = a.plateCount();
+    for (const TectonicEvent& e : a.pendingEvents()) {
+      events++;
+      if (!(std::sqrt(dot3(e.epicenter, e.epicenter)) > 0.99)) valid = false;
+      if (!(e.quake.magnitude > 0.0) || !std::isfinite(e.quake.magnitude)) valid = false;
+      if (e.quake.alongStrikeExtentFraction < 0.0 || e.quake.alongStrikeExtentFraction > 1.0001) valid = false;
+      if (e.quake.magnitude >= pp.scarpMinMagnitude && e.quake.meanSlipM > 0.0) scarpEvents++;
+      strongest = std::max(strongest, e.quake.magnitude);
+    }
+    a.clearPendingEvents();
+    for (const PlateBoundaryArc& q : a.boundaries()) maxScarp = std::max(maxScarp, q.scarpOffsetM);
+    for (int i = 0; i < a.plateCount() && i < plates0; i++) {
+      if (std::sqrt(dot3(a.plateSeed(i), a.plateSeed(i))) < 0.5) valid = false;
+      const D3 d = a.plateOmega(i);
+      const D3 d0 = omega0[std::size_t(i)];
+      if (std::fabs(d.x - d0.x) + std::fabs(d.y - d0.y) + std::fabs(d.z - d0.z) > 1.0e-17) omegaChanged = true;
+      if (!near(dot3(a.plateSeed(i), seeds0[std::size_t(i)]), 1.0, 1.0e-3)) movedBoundary = true;
+    }
+    for (const PlateBoundaryArc& q : a.boundaries()) {
+      if (!(std::abs(std::sqrt(dot3(q.mid, q.mid)) - 1.0) < 1e-9)) valid = false;
+      for (const D3& m0 : mids0)
+        if (!near(dot3(q.mid, m0), 1.0, 1.0e-4)) movedBoundary = true;
+      if (!(q.scarpOffsetM >= 0.0) || q.scarpOffsetM > pp.scarpCapFraction * R * (1.0 + 1e-9)) valid = false;
+      if (q.scarpCentre < 0.0 || q.scarpCentre > 1.0 || !(q.scarpSpan > 0.0)) valid = false;
+    }
+    for (int i = 0; i < a.faultCount(); i++) {
+      if (a.fault(i).params().style != a.boundaries()[std::size_t(i)].faultStyle) valid = false;
+      if (a.boundaries()[std::size_t(i)].faultIndex != i) valid = false;
+    }
+  }
+  check(valid, "the evolving plate world stays valid: unit seeds and midpoints, consistent fault styles and bounded scarps");
+  check(a.epochs() >= 10, "the plate epoch clock advances with geological time");
+  check(omegaChanged && movedBoundary, "plate rotation vectors change and plate cell outlines move over epochs");
+  check(a.faultsBorn() + a.faultsRetired() > 0 || a.plateSplits() > 0 || a.plateMerges() > 0,
+        "boundaries evolve: faults are born or retired, or plates split or merge");
+  check(a.plateSplits() > 0 && maxPlatesSeen > plates0,
+        "an active plate splits and a new plate outline emerges");
+  check(events > 0 && strongest > 0.0 && scarpEvents > 0 && maxScarp > 0.05,
+        "large earthquakes grow fresh scarps on their boundary faults");
+  check(a.faultCount() > 0 && a.faultCount() <= 16 && a.plateCount() >= 3 && a.plateCount() <= pp.maxPlates,
+        "plate and fault counts stay within their limits after many epochs");
+
+  // Same seed and same steps: the whole evolution repeats exactly.
+  PlateTectonics b(interior, pp);
+  for (int s = 0; s < 600; s++) {
+    b.step(dt);
+    b.clearPendingEvents();
+  }
+  PlateTectonics c(interior, pp);
+  for (int s = 0; s < 600; s++) {
+    c.step(dt);
+    c.clearPendingEvents();
+  }
+  bool repeat = b.epochs() == c.epochs() && b.plateCount() == c.plateCount() && b.faultCount() == c.faultCount() &&
+                b.faultsBorn() == c.faultsBorn() && b.faultsRetired() == c.faultsRetired() &&
+                b.plateSplits() == c.plateSplits() && b.plateMerges() == c.plateMerges() &&
+                b.totalEventCount() == c.totalEventCount();
+  for (int i = 0; i < b.plateCount() && repeat; i++)
+    if (!near(dot3(b.plateSeed(i), c.plateSeed(i)), 1.0, 1e-12)) repeat = false;
+  for (int i = 0; i < b.faultCount() && repeat; i++)
+    if (!near(dot3(b.boundaries()[std::size_t(i)].mid, c.boundaries()[std::size_t(i)].mid), 1.0, 1e-12)) repeat = false;
+  check(repeat, "two plate worlds with the same seed evolve identically epoch after epoch");
+
+  // Evolution off: the mosaic never changes.
+  PlateWorldParams fixed = pp;
+  fixed.evolutionIntervalSeconds = 0.0;
+  PlateTectonics f(interior, fixed);
+  for (int s = 0; s < 1000; s++) {
+    f.step(dt);
+    f.clearPendingEvents();
+  }
+  bool still = f.epochs() == 0 && f.plateCount() == plates0 && f.faultCount() == faults0 && f.faultsBorn() == 0 &&
+                f.faultsRetired() == 0 && near(dot3(f.plateSeed(0), seeds0[0]), 1.0, 1e-12);
+  check(still, "with evolution interval 0 the plate mosaic and fault layout stay fixed");
+}
+
 }  // namespace
 
 int main() {
@@ -7302,6 +7409,7 @@ int main() {
   testTectonicsRadiusInvariance();
   testTectonicRegion();
   testPlateTectonics();
+  testPlateEvolution();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
