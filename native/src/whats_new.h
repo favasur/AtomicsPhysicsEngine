@@ -7,6 +7,13 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Release 26.26: seasons, UTC clock, 600 km planet, Ember polish", nullptr },
+  { "Seasons and UTC clock",
+    "A Gregorian UTC calendar drives seasonal sun angle, air temperature, snow cover, freeze and foliage shader effects. Clock sync settings let the clock follow the real world or run on its own. Survival night and sleep now respond to the season and the hour." },
+  { "Home planet at 600 km",
+    "The home planet scales to a 600 km default radius with runtime radius scaling, and the groundwork for a deterministic procedural planet catalog is in place. Ember grass fire and voxel surface lighting are refined." },
+  { "Engine folder rename",
+    "native/beach is now native/engine, and all includes across the engine and sandbox follow the rename." },
   { "Version 1.10: the Construction Update", nullptr },
   { "Furnish your house",
     "33 new things to build in Survival: chairs and beds, shelves and tool racks that show what is on them, rugs, jugs, lanterns, "
