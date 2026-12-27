@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "adapter.h"
@@ -437,9 +438,13 @@ struct PlateWorldParams {
 // A complete tectonic world on the sphere: plate seeds and Euler rotation vectors, Voronoi plate boundaries, boundary
 // motion (convergent / divergent / transform), a fault along each boundary fed by that relative motion, a subducting
 // slab under each convergent boundary, and cross-fault stress transfer between earthquakes.
+class VolcanoWorld;
+struct VolcanoEruption;
+
 class PlateTectonics {
  public:
   PlateTectonics(const PlanetaryInterior& interior, const PlateWorldParams& params = {});
+  ~PlateTectonics();
 
   // Advances the geological clock by dt seconds: slabs sink, faults load and rupture, and each new earthquake
   // hands an elastic stress change to patches of the other faults. Events are queued in pendingEvents().
@@ -482,6 +487,9 @@ class PlateTectonics {
   // Index and angular distance (radians) of the boundary fault (or slab) nearest to a surface direction; -1 if none.
   int nearestFault(const D3& dir, double* angleRad = nullptr) const;
   int nearestSlab(const D3& dir, double* angleRad = nullptr) const;
+  // Volcanoes of this world (magma chambers, eruptions, cones); complete type in volcanoes.h.
+  const VolcanoWorld& volcanoes() const { return *volcanoes_; }
+  VolcanoWorld& volcanoes() { return *volcanoes_; }
 
  private:
   struct Plate {
@@ -512,6 +520,7 @@ class PlateTectonics {
   uint64_t rng_ = 1;          // evolution stream, continued from the world seed
   double nextEpoch_ = 0;      // geological time of the next plate epoch
   int epoch_ = 0, born_ = 0, retired_ = 0, splits_ = 0, merges_ = 0;
+  std::unique_ptr<VolcanoWorld> volcanoes_;
 };
 
 }  // namespace sandbox

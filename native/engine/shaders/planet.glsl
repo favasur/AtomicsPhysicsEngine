@@ -75,4 +75,8 @@ layout(buffer_reference, scalar) buffer Planet {
   // and style; end dir and overriding side; height and width over R; scarp offset, centre and span), and how many are used
   vec4 arc[64];
   ivec4 arcN;
+  // volcanoes of the survival planet (planet.h volcanoes): 12 vents, two vec4 each (centre+kind,
+  // radius+height+crater+depression), and how many are used
+  vec4 volcano[24];
+  ivec4 volcN;
 };

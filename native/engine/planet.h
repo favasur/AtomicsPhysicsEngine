@@ -367,8 +367,18 @@ struct TectonicArc {
 };
 inline int tectonicArcCount = 0;
 inline TectonicArc tectonicArcs[ARCS];
+// Volcanoes of the survival planet (survival_tectonics.inc fills these from the sandbox volcano module): centre
+// direction, kind (0 shield, 1 stratovolcano), cone radius / R, height / R, crater radius / cone radius, summit
+// depression depth / R. planetground.glsl has the same shape function.
+constexpr int VOLCANOES = 12;
+struct Volcano {
+  D3 c;
+  double kind = 0, radius = 0, height = 0, crater = 0.1, depression = 0;
+};
+inline Volcano volcanoes[VOLCANOES];
+inline int volcanoCount = 0;
 inline double tectonicLift(D3 n, D3& og) {
-  if (!wild || tectonicArcCount <= 0) return 0.0;
+  if (!wild || (tectonicArcCount <= 0 && volcanoCount <= 0)) return 0.0;
   double lift = 0.0;
   D3 grad;
   auto bell = [](double x, double c, double s, double& d) {
@@ -448,6 +458,30 @@ inline double tectonicLift(D3 n, D3& og) {
         grad = grad + acrossDir * (AS * wS * dfS / TECTONIC_SCARP_WIDTH) + t0 * (AS * fS * dwS);
       }
     }
+  }
+  // Volcano cones: concave flanks from the angle of repose, a bowl crater at the summit and, after a caldera
+  // collapse, a deep circular basin. planetground.glsl volcanoLift sums the same shape.
+  for (int k = 0; k < volcanoCount && k < VOLCANOES; k++) {
+    const Volcano& v = volcanoes[k];
+    if (!(v.radius > 1e-6) || !(v.height > 0.0)) continue;
+    const double ang = std::acos(std::clamp(dot(n, v.c), -1.0, 1.0)), u = ang / v.radius;
+    if (!(u >= 0.0) || u >= 1.0) continue;
+    const double uc = std::clamp(v.crater, 0.02, 0.65);
+    double f = 0.0, df = 0.0;
+    if (u < uc) {
+      const double q = u / uc, drop = std::min(v.depression / std::max(v.height, 1e-6), 2.5);
+      f = 1.0 - drop * (1.0 - q * q);
+      df = 2.0 * drop * q / uc;
+    } else {
+      const double s = (u - uc) / (1.0 - uc), rem = std::max(0.0, 1.0 - s);
+      f = rem * std::sqrt(rem);
+      df = -1.5 * std::sqrt(rem) / (1.0 - uc);
+    }
+    const double A = v.height * R;
+    lift += A * f;
+    D3 toward = v.c - n * dot(n, v.c);
+    const double tl = std::sqrt(dot(toward, toward));
+    if (tl > 1e-9) grad = grad - toward * (A * df / (v.radius * tl));
   }
   grad = grad - n * dot(grad, n);
   og = og + grad;
@@ -714,10 +748,13 @@ struct Gpu {
   // height+width, scarp offset+centre+span), and how many are used
   float arc[64][4];
   int32_t arcN[4];
+  // volcanoes of the survival planet (volcanoes): 12 vents, two vec4 each (centre+kind, radius+height+crater+depression)
+  float volcano[24][4];
+  int32_t volcN[4];
 };
 
 static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96 +
-                              64 * 16 + 16);
+                              64 * 16 + 16 + 24 * 16 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1637,6 +1674,23 @@ struct World {
       base[13] = (float)a.scarpCentre;
       base[14] = (float)a.scarpSpan;
       base[15] = 0.0f;
+    }
+    const int volCount = wild && !body ? std::min(volcanoCount, VOLCANOES) : 0;
+    g.volcN[0] = volCount;
+    g.volcN[1] = g.volcN[2] = g.volcN[3] = 0;
+    for (int k = 0; k < VOLCANOES * 2; k++)
+      for (int c = 0; c < 4; c++) g.volcano[k][c] = 0.0f;
+    for (int k = 0; k < volCount; k++) {
+      const Volcano& v = volcanoes[k];
+      float* base = g.volcano[2 * k];
+      base[0] = (float)v.c.x;
+      base[1] = (float)v.c.y;
+      base[2] = (float)v.c.z;
+      base[3] = (float)v.kind;
+      base[4] = (float)v.radius;
+      base[5] = (float)v.height;
+      base[6] = (float)v.crater;
+      base[7] = (float)v.depression;
     }
     g.sea = (float)-datum;
     g.alt = (float)alt;
