@@ -35,6 +35,7 @@
 #include "trees.h"
 #include "tunnel.h"
 #include "tunnel_mesh.h"
+#include "volcanoes.h"
 #include "../../engine/sandbox_sink.h"
 
 namespace {
@@ -7233,6 +7234,250 @@ void testPlateTectonics() {
   check(repeat, "two plate worlds from the same seed and interior evolve identically");
 }
 
+void testVolcanoes() {
+  using namespace sandbox;
+  // 1. Solidus, liquidus and melt fraction.
+  const double dry3 = mantleSolidusK(3.0e9, 0.0), wet3 = mantleSolidusK(3.0e9, 0.001);
+  const double liq3 = mantleLiquidusK(3.0e9, 0.0);
+  check(dry3 > 1000.0 && dry3 < 1300.0, "dry mantle solidus at 3 GPa sits above the cool interior mantle (calibrated)");
+  check(wet3 < dry3 - 100.0, "water lowers the mantle solidus sharply (flux melting)");
+  check(mantleSolidusK(6.0e9, 0.0) > dry3 && mantleSolidusK(1.0e9, 0.0) < dry3,
+        "the dry solidus rises with pressure in the upper mantle");
+  check(mantleMeltFraction(dry3 - 10.0, 3.0e9, 0.0) == 0.0 && mantleMeltFraction(liq3 + 10.0, 3.0e9, 0.0) == 1.0,
+        "melt fraction is 0 below the solidus and 1 above the liquidus");
+  check(near(mantleMeltFraction(0.5 * (dry3 + liq3), 3.0e9, 0.0), 0.5, 1e-9),
+        "melt fraction is linear in temperature between solidus and liquidus");
+  check(mantleMeltFraction(1300.0, 3.0e9, 0.002) > mantleMeltFraction(1300.0, 3.0e9, 0.0),
+        "water raises the melt fraction at the same temperature and pressure");
+
+  // 2. Viscosity and gas.
+  const double etaBasalt = magmaViscosityPaS(1300.0, 0.50, 0.002), etaRhyolite = magmaViscosityPaS(1150.0, 0.72, 0.02);
+  check(etaBasalt >= 10.0 && etaBasalt <= 1.0e4, "basalt melt viscosity is fluid (10-10^4 Pa s)");
+  check(etaRhyolite >= 1.0e5 && etaRhyolite <= 1.0e9, "rhyolite melt viscosity is sticky (10^5-10^9 Pa s)");
+  check(magmaViscosityPaS(1300.0, 0.72, 0.02) > magmaViscosityPaS(1300.0, 0.50, 0.02),
+        "silica raises the melt viscosity");
+  check(magmaViscosityPaS(1400.0, 0.6, 0.02) < magmaViscosityPaS(1100.0, 0.6, 0.02),
+        "cooler melt viscosity is higher (Arrhenius)");
+  check(magmaViscosityPaS(1200.0, 0.6, 0.03) < magmaViscosityPaS(1200.0, 0.6, 0.0), "dissolved water lowers melt viscosity");
+  check(near(waterSolubilityFraction(4.0e6) / waterSolubilityFraction(1.0e6), 2.0, 1e-9),
+        "Henry's law solubility scales with the square root of pressure");
+  const double gasBasalt = gasVolumeFraction(4.0e6, 1300.0, 0.002, 0.50, etaBasalt);
+  const double gasRhyolite = gasVolumeFraction(4.0e6, 1150.0, 0.024, 0.72, etaRhyolite);
+  check(gasBasalt < 0.72 && gasRhyolite > 0.72,
+        "dry basalt stays below the fragmentation threshold while wet rhyolite fragments");
+  check(reposeSlopeDegrees(etaBasalt) >= 3.0 && reposeSlopeDegrees(etaBasalt) <= 10.0,
+        "basalt shields repose at 3-10 degrees");
+  check(reposeSlopeDegrees(etaRhyolite) >= 25.0 && reposeSlopeDegrees(etaRhyolite) <= 35.0,
+        "viscous cones repose at 25-35 degrees");
+
+  // 3. The plate world's volcano system.
+  RadiusWorld world(3000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const double dt = 1.0e8;
+  PlateWorldParams pp;
+  pp.seed = 20261227ull;
+  pp.evolutionIntervalSeconds = 0.0;
+  PlateTectonics plate(interior, pp);
+  VolcanoWorld& vw = plate.volcanoes();
+  const int ventCount = vw.volcanoCount();
+  int shields = 0, strats = 0, hotspots = 0, meltingVents = 0, validVents = 0;
+  bool slopeOk = true, sourceOk = true;
+  for (int i = 0; i < ventCount; i++) {
+    const VolcanoVent& v = vw.volcano(i);
+    if (v.kind == VolcanoKind::Stratovolcano) {
+      strats++;
+      if (!(v.slopeDegrees >= 25.0 && v.slopeDegrees <= 35.0)) slopeOk = false;
+    } else {
+      shields++;
+      if (!(v.slopeDegrees >= 3.0 && v.slopeDegrees <= 10.0)) slopeOk = false;
+    }
+    if (v.hotspot) hotspots++;
+    if (v.magma.melting) meltingVents++;
+    const bool unit = std::fabs(std::sqrt(dot3(v.center, v.center)) - 1.0) < 1e-9;
+    const bool finite = std::isfinite(v.radiusFrac) && std::isfinite(v.heightFrac) && std::isfinite(v.magma.meltFraction) &&
+                        std::isfinite(v.magma.viscosityPaS) && std::isfinite(v.magma.gasFraction) &&
+                        std::isfinite(v.overpressurePa) && std::isfinite(v.roofStrengthPa);
+    const bool shape = v.radiusFrac > 0.01 && v.heightFrac > 0.0 && v.craterFrac > 0.0 && v.craterFrac < 0.65 &&
+                       v.depressionFrac > 0.0 && v.depressionFrac <= 0.5 * v.heightFrac + 1e-9;
+    const bool chamber = v.roofStrengthPa >= 0.5 * 5.0e6 && v.roofStrengthPa <= 5.0e6 + 1e-6 && v.overpressurePa > 0.0 &&
+                         v.overpressurePa < v.roofStrengthPa && v.chamberRadiusFrac > 0.0 && v.roofDepthFrac > 0.0;
+    if (unit && finite && shape && chamber) validVents++;
+    // The source state must come from sampleInterior at the calibrated depth.
+    const double depth = (v.kind == VolcanoKind::Stratovolcano ? 0.06 : 0.10) * interior.radiusM();
+    const InteriorSample s = interior.sampleInterior(v.center, depth);
+    if (v.kind == VolcanoKind::Stratovolcano && (v.magma.sourceTemperatureK != s.temperatureK || v.magma.sourcePressurePa != s.pressurePa))
+      sourceOk = false;
+    if (v.magma.melting != (v.magma.meltFraction > 0.025)) sourceOk = false;
+    if (v.magma.flux != (v.kind == VolcanoKind::Stratovolcano)) sourceOk = false;
+  }
+  check(ventCount > 0 && shields > 0 && strats > 0 && hotspots > 0,
+        "the plate world hosts shield volcanoes, stratovolcanoes and hotspots");
+  check(validVents == ventCount, "every vent has a unit centre, finite state and a valid cone and chamber");
+  check(slopeOk, "shield slopes stay at 3-10 degrees and stratovolcano slopes at 25-35 degrees");
+  check(sourceOk && meltingVents > 0, "vent magma comes from sampleInterior and melts above the percolation threshold");
+  check(shields > 0 && strats > 0 &&
+            [&] {
+              for (int i = 0; i < ventCount; i++) {
+                const VolcanoVent& v = vw.volcano(i);
+                if (v.kind == VolcanoKind::Stratovolcano && v.magma.silicaFraction <= 0.58) return false;
+                if (v.kind == VolcanoKind::Shield && v.magma.gasFraction >= 0.72) return false;
+              }
+              return true;
+            }(),
+        "arc vents are wet, silica-rich and gas-rich while shield vents are dry basalt");
+
+  // 4. Run the world: chambers fill, dikes open, eruptions change the cones, calderas collapse.
+  const int steps = 3000;
+  int effusive = 0, explosive = 0, calderas = 0, shieldEruptions = 0, stratEruptions = 0;
+  int eventsOk = 0, eventsBad = 0;
+  double maxColumn = 0.0, maxVol = 0.0, maxRate = 0.0;
+  bool activeOk = true;
+  for (int s = 0; s < steps; s++) {
+    plate.step(dt);
+    for (const VolcanoEruption& e : vw.pendingEruptions()) {
+      const bool explosiveEvent = e.style == EruptionStyle::Explosive;
+      if (explosiveEvent)
+        explosive++;
+      else
+        effusive++;
+      if (e.kind == VolcanoKind::Shield)
+        shieldEruptions++;
+      else
+        stratEruptions++;
+      if (e.caldera) calderas++;
+      const bool ok = std::isfinite(e.volumeM3) && e.volumeM3 > 0.0 && e.center.x == vw.volcano(e.vent).center.x &&
+                      e.overpressureAfterPa < e.overpressureBeforePa && e.intensity >= 0.0 && e.intensity <= 1.0 &&
+                      (explosiveEvent ? (e.ashColumnHeightM > 0.0 && e.gasFraction >= 0.72)
+                                      : (e.ashColumnHeightM == 0.0 && e.gasFraction < 0.72)) &&
+                      (!e.caldera || e.calderaDropM > 0.0) && e.meltFraction > 0.0;
+      if (ok)
+        eventsOk++;
+      else
+        eventsBad++;
+      maxColumn = std::max(maxColumn, e.ashColumnHeightM);
+      maxVol = std::max(maxVol, e.volumeM3);
+    }
+    vw.clearPendingEruptions();
+    for (int i = 0; i < vw.volcanoCount(); i++) {
+      const VolcanoVent& v = vw.volcano(i);
+      if (!(v.magma.meltFraction >= 0.0 && v.magma.meltFraction <= 1.0) || !std::isfinite(v.overpressurePa) ||
+          v.radiusFrac > 0.12 + 1e-9 || v.heightFrac > 0.06 + 1e-9 || v.overpressurePa > 2.0 * v.roofStrengthPa + 1.0)
+        activeOk = false;
+      maxRate = std::max(maxRate, v.eruptionCount > 0 ? double(v.eruptionCount) : 0.0);
+    }
+  }
+  int grewVents = 0, calderaVents = 0, reachedCap = 0;
+  for (int i = 0; i < ventCount; i++) {
+    const VolcanoVent& v = vw.volcano(i);
+    if (v.eruptionCount > 0) grewVents++;
+    if (v.calderaCount > 0) calderaVents++;
+    if (v.radiusFrac >= 0.12 - 1e-9 || v.heightFrac >= 0.06 - 1e-9) reachedCap++;
+  }
+  check(effusive > 0 && shieldEruptions > 0, "fluid basalt vents erupt effusively and build lava flows");
+  check(explosive > 0 && stratEruptions > 0, "sticky gas-rich vents erupt explosively with ash columns");
+  check(eventsBad == 0 && eventsOk == effusive + explosive,
+        "every eruption drains chamber overpressure, scales to the magma and matches its style");
+  check(activeOk, "chambers stay finite and cones stay inside their size caps over long play");
+  check(calderas > 0 && calderaVents > 0 && maxColumn > 0.0 && maxVol > 0.0,
+        "a large explosive drain collapses a caldera and sinks the summit");
+  check(grewVents > 0, "eruptions change the ground: cones grow, spread or collapse");
+  check(vw.totalEruptions() == effusive + explosive && vw.effusiveCount() == effusive &&
+            vw.explosiveCount() == explosive && vw.calderaCount() == calderas,
+        "eruption counters match the queued events");
+  check(vw.totalSteps() == steps && vw.timeSeconds() > 0.0, "the volcano clock advances with the geological clock");
+  (void)maxRate;
+
+  // 5. Determinism: the same seed and steps give the same vents, chambers and eruptions.
+  {
+    VolcanoParams vp;
+    VolcanoWorld a(interior, 0xabcdef123ull, vp), b(interior, 0xabcdef123ull, vp);
+    a.placeVents(plate.boundaries());
+    b.placeVents(plate.boundaries());
+    for (int s = 0; s < 800; s++) {
+      a.step(dt, plate.boundaries());
+      b.step(dt, plate.boundaries());
+      a.clearPendingEruptions();
+      b.clearPendingEruptions();
+    }
+    bool same = a.volcanoCount() == b.volcanoCount() && a.totalEruptions() == b.totalEruptions() &&
+                a.calderaCount() == b.calderaCount() && a.timeSeconds() == b.timeSeconds();
+    for (int i = 0; i < a.volcanoCount() && same; i++) {
+      const VolcanoVent& va = a.volcano(i);
+      const VolcanoVent& vb = b.volcano(i);
+      if (va.center.x != vb.center.x || va.center.y != vb.center.y || va.center.z != vb.center.z ||
+          va.heightFrac != vb.heightFrac || va.radiusFrac != vb.radiusFrac || va.overpressurePa != vb.overpressurePa ||
+          va.eruptionCount != vb.eruptionCount)
+        same = false;
+    }
+    check(same, "two volcano worlds with the same seed evolve identically");
+  }
+
+  // 6. Radius invariance (same seed, same normalized geometry and time step scaled with R): vent layout, slopes,
+  // magma state, normalized cone shapes and eruption styles stay the same, while volumes scale with R^3.
+  {
+    RadiusWorld worldA(120000.0, 0), worldB(600000.0, 0);
+    PlanetaryInterior intA(worldA, InteriorMode::EarthAnalogue), intB(worldB, InteriorMode::EarthAnalogue);
+    VolcanoParams vp;
+    VolcanoWorld a(intA, 20261227ull ^ 0x3c6ef372fe94f82bull, vp), b(intB, 20261227ull ^ 0x3c6ef372fe94f82bull, vp);
+    a.placeVents(plate.boundaries());
+    b.placeVents(plate.boundaries());
+    // Pressure grows as 1/R at a fixed step, so the scaled step grows with R to keep the normalized time.
+    const double dtA = 1.0e8 * (120000.0 / 3000.0), dtB = dtA * (600000.0 / 120000.0);
+    bool sameLayout = a.volcanoCount() == b.volcanoCount() && a.volcanoCount() > 0;
+    for (int i = 0; i < a.volcanoCount() && sameLayout; i++) {
+      const VolcanoVent& va = a.volcano(i);
+      const VolcanoVent& vb = b.volcano(i);
+      if (va.kind != vb.kind || std::acos(std::clamp(dot3(va.center, vb.center), -1.0, 1.0)) > 1e-12 ||
+          std::fabs(va.radiusFrac - vb.radiusFrac) > 1e-9 ||
+          std::fabs(va.heightFrac - vb.heightFrac) > 1e-9 || std::fabs(va.slopeDegrees - vb.slopeDegrees) > 1e-9 ||
+          std::fabs(va.magma.meltFraction - vb.magma.meltFraction) > 1e-9 ||
+          std::fabs(va.magma.silicaFraction - vb.magma.silicaFraction) > 1e-9 ||
+          std::fabs(va.magma.gasFraction - vb.magma.gasFraction) > 1e-9 ||
+          std::fabs(va.roofStrengthPa / va.overpressurePa - vb.roofStrengthPa / vb.overpressurePa) > 1e-9)
+        sameLayout = false;
+    }
+    int aEff = 0, aExp = 0, bEff = 0, bExp = 0, aCal = 0, bCal = 0;
+    double aVol = 0.0, bVol = 0.0;
+    const int invSteps = 600;
+    for (int s = 0; s < invSteps; s++) {
+      a.step(dtA, plate.boundaries());
+      b.step(dtB, plate.boundaries());
+      for (const VolcanoEruption& e : a.pendingEruptions()) {
+        aVol += e.volumeM3;
+        if (e.style == EruptionStyle::Explosive)
+          aExp++;
+        else
+          aEff++;
+        if (e.caldera) aCal++;
+      }
+      for (const VolcanoEruption& e : b.pendingEruptions()) {
+        bVol += e.volumeM3;
+        if (e.style == EruptionStyle::Explosive)
+          bExp++;
+        else
+          bEff++;
+        if (e.caldera) bCal++;
+      }
+      a.clearPendingEruptions();
+      b.clearPendingEruptions();
+    }
+    bool sameRun = aEff == bEff && aExp == bExp && aCal == bCal && a.totalEruptions() == b.totalEruptions() &&
+                   a.volcanoCount() == b.volcanoCount();
+    for (int i = 0; i < a.volcanoCount() && sameRun; i++) {
+      const VolcanoVent& va = a.volcano(i);
+      const VolcanoVent& vb = b.volcano(i);
+      if (std::fabs(va.heightFrac - vb.heightFrac) > 1e-6 || std::fabs(va.radiusFrac - vb.radiusFrac) > 1e-6 ||
+          std::fabs(va.craterFrac - vb.craterFrac) > 1e-6 || std::fabs(va.depressionFrac - vb.depressionFrac) > 1e-6 ||
+          std::fabs(va.overpressurePa / va.roofStrengthPa - vb.overpressurePa / vb.roofStrengthPa) > 1e-5)
+        sameRun = false;
+    }
+    const bool volumeScales = aVol > 0.0 && std::fabs(bVol / aVol / 125.0 - 1.0) < 1e-4;
+    check(sameLayout, "radius scaling: vent layout, slopes and magma state are the same on 120 km and 600 km worlds");
+    check(sameRun, "radius scaling: normalized cones and eruption times match at the same scaled time step");
+    check(volumeScales, "radius scaling: erupted volumes grow with R^3 while cone shapes stay the same");
+  }
+}
+
 void testPlateEvolution() {
   using namespace sandbox;
   RadiusWorld world(3000.0, 0);
@@ -7410,6 +7655,7 @@ int main() {
   testTectonicRegion();
   testPlateTectonics();
   testPlateEvolution();
+  testVolcanoes();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -1,4 +1,5 @@
 #include "tectonics.h"
+#include "volcanoes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -930,7 +931,11 @@ PlateTectonics::PlateTectonics(const PlanetaryInterior& interior, const PlateWor
   buildPlates(params_.seed);
   buildBoundaries();
   buildFaultsAndSlabs();
+  volcanoes_ = std::make_unique<VolcanoWorld>(*interior_, params_.seed ^ 0x3c6ef372fe94f82bull);
+  volcanoes_->placeVents(arcs_);
 }
+
+PlateTectonics::~PlateTectonics() = default;
 
 void PlateTectonics::buildPlates(uint64_t rngSeed) {
   uint64_t s = rngSeed ^ 0x9e3779b97f4a7c15ull;
@@ -1350,6 +1355,7 @@ void PlateTectonics::step(double dt) {
     }
     evolvePlates();
   }
+  if (volcanoes_) volcanoes_->step(dt, arcs_);
 }
 
 // One plate epoch: plate rotation vectors and cell seeds move under the fault activity of the last epoch and the
@@ -1505,6 +1511,7 @@ void PlateTectonics::evolvePlates() {
   }
   buildBoundaries();
   buildFaultsAndSlabs(&old);
+  if (volcanoes_) volcanoes_->placeVents(arcs_);  // new boundaries can gain a nest of vents
   for (TectonicEvent& e : pending_) {
     if (e.faultIndex < 0 || e.faultIndex >= static_cast<int>(old.size())) {
       e.faultIndex = -1;

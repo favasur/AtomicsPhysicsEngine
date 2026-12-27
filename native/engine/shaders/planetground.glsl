@@ -23,7 +23,7 @@ float arcBell(float x, float c, float s, out float d) {
   return e;
 }
 float tectonicLift(vec3 dl, inout vec3 g) {
-  if (PL.arcN.x <= 0) return 0.0;
+  if (PL.arcN.x <= 0 && PL.volcN.x <= 0) return 0.0;
   vec3 n = normalize(PL.N + dl), grad = vec3(0.0);
   float lift = 0.0;
   for (int k = 0; k < 16; k++) {
@@ -99,6 +99,32 @@ float tectonicLift(vec3 dl, inout vec3 g) {
         grad += acrossDir * (AS * wS * dfS / SCARP_WIDTH) + t0 * (AS * fS * dwS);
       }
     }
+  }
+  // Volcano cones: the same shape and slope as planet.h tectonicLift (concave flanks, bowl crater, caldera basin).
+  for (int k = 0; k < 12; k++) {
+    if (k >= PL.volcN.x) break;
+    vec4 C4 = PL.volcano[2 * k], S4 = PL.volcano[2 * k + 1];
+    vec3 c = C4.xyz;
+    float vr = S4.x, vh = S4.y, vcrater = S4.z, vdep = S4.w;
+    if (vr <= 1e-6 || vh <= 0.0) continue;
+    float ang = acos(clamp(dot(n, c), -1.0, 1.0)), u = ang / vr;
+    if (u < 0.0 || u >= 1.0) continue;
+    float uc = clamp(vcrater, 0.02, 0.65);
+    float f = 0.0, df = 0.0;
+    if (u < uc) {
+      float q = u / uc, drop = min(vdep / max(vh, 1e-6), 2.5);
+      f = 1.0 - drop * (1.0 - q * q);
+      df = 2.0 * drop * q / uc;
+    } else {
+      float s = (u - uc) / (1.0 - uc), rem = max(0.0, 1.0 - s);
+      f = rem * sqrt(rem);
+      df = -1.5 * sqrt(rem) / (1.0 - uc);
+    }
+    float A = vh * PL.R;
+    lift += A * f;
+    vec3 toward = c - n * dot(n, c);
+    float tl = length(toward);
+    if (tl > 1e-9) grad -= toward * (A * df / (vr * tl));
   }
   grad -= n * dot(grad, n);
   g += grad;
@@ -693,7 +719,7 @@ Earth earthAt(vec3 dl, float foot) {
     }
   }
   // plate boundaries: mountains over subduction zones, trenches beside them, rift valleys and transform troughs
-  if (WILD && PL.arcN.x > 0) {
+  if (WILD && (PL.arcN.x > 0 || PL.volcN.x > 0)) {
     vec3 gTec = vec3(0.0);
     o.y += tectonicLift(dl, gTec);
     o.g += gTec;  // tectonicLift already removed the radial part against the surface normal

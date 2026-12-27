@@ -708,6 +708,15 @@ struct Game {
   int tectEvents = 0, tectFelt = 0;
   int tectEpochs = 0, tectBorn = 0, tectRetired = 0, tectSplits = 0, tectMerges = 0, tectScarps = 0;
   double tectScarpM = 0;
+  struct VolcanoLogEntry {
+    float age = 0, volumeM3 = 0, columnM = 0, intensity = 0;  // age in real seconds ago
+    int kind = 0, style = 0;                                   // sandbox::VolcanoKind, sandbox::EruptionStyle
+    bool caldera = false;
+  };
+  int tectVolcanoes = 0, tectVolcanoMelting = 0, tectVolcanoNearest = -1;
+  int tectEruptions = 0, tectVolcanoExplosive = 0, tectCalderas = 0, tectVolcanoKind = 0;
+  double tectNearestVolcanoM = 0, tectVolcanoPressureFrac = 0;
+  std::vector<VolcanoLogEntry> tectVolcanoLog;  // newest first
   std::vector<TectonicLogEntry> tectLog;  // newest first
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
@@ -940,6 +949,7 @@ struct Game {
   void tectonicsAdvance(double geologicalSeconds);
   void tectonicsTick(float dt);
   void tectonicsFelt(const sandbox::TectonicEvent& e);
+  void tectonicsEruption(const sandbox::VolcanoEruption& e);
   void syncTectonicLandforms();
   void refreshTectonicSnapshot();
   void tectonicsJournal();

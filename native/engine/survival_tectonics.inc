@@ -36,6 +36,7 @@ constexpr double TectonicMillimetresPerYearPerMps = 3.15576e10;  // 1 m/s in mm 
 void Game::tectonicsClear() {
   tectWorld.reset();
   planet::tectonicArcCount = 0;  // the ground goes back to its own shape
+  planet::volcanoCount = 0;
   tectAccum = tectTime = 0.0;
   tectLastMagnitude = tectLargestMagnitude = 0.0;
   tectSurfaceK = tectSurfaceG = 0.0;
@@ -56,7 +57,12 @@ void Game::tectonicsClear() {
   tectEpochs = tectBorn = tectRetired = tectSplits = tectMerges = 0;
   tectScarps = 0;
   tectScarpM = 0.0;
+  tectVolcanoes = tectVolcanoMelting = tectVolcanoNearest = 0;
+  tectEruptions = tectVolcanoExplosive = tectCalderas = 0;
+  tectNearestVolcanoM = tectVolcanoPressureFrac = 0.0;
+  tectVolcanoKind = 0;
   tectLog.clear();
+  tectVolcanoLog.clear();
 }
 
 // Copies the current plate boundaries (start, end, style, height, width, side, scarp offset, centre and span) into
@@ -82,6 +88,20 @@ void Game::syncTectonicLandforms() {
     out.scarpSpan = in.scarpSpan;
   }
   planet::tectonicArcCount = count;
+  // Volcano cones: centre, kind, radius, height, crater and depression (all lengths as fractions of R).
+  const sandbox::VolcanoWorld& vw = tectWorld->volcanoes();
+  const int vcount = int(std::min(vw.volcanoCount(), planet::VOLCANOES));
+  for (int i = 0; i < vcount; i++) {
+    const sandbox::VolcanoVent& in = vw.volcano(i);
+    planet::Volcano& out = planet::volcanoes[i];
+    out.c = { in.center.x, in.center.y, in.center.z };
+    out.kind = double(int(in.kind));
+    out.radius = in.radiusFrac;
+    out.height = in.heightFrac;
+    out.crater = in.craterFrac;
+    out.depression = in.depressionFrac;
+  }
+  planet::volcanoCount = vcount;
 }
 
 void Game::tectonicsInit() {
@@ -188,6 +208,28 @@ void Game::refreshTectonicSnapshot() {
     tectScarps++;
     tectScarpM = std::max(tectScarpM, a.scarpOffsetM);
   }
+  // Volcanoes: how many are melting, and the nearest vent for the journal.
+  const sandbox::VolcanoWorld& vw = w.volcanoes();
+  tectVolcanoes = vw.volcanoCount();
+  tectVolcanoMelting = 0;
+  tectVolcanoNearest = -1;
+  tectNearestVolcanoM = 0.0;
+  tectVolcanoPressureFrac = 0.0;
+  tectVolcanoKind = 0;
+  double bestVolcano = 1e30;
+  for (int i = 0; i < vw.volcanoCount(); i++) {
+    const sandbox::VolcanoVent& v = vw.volcano(i);
+    if (v.magma.melting) tectVolcanoMelting++;
+    const double angle = std::acos(std::clamp(sandbox::dot3(here, v.center), -1.0, 1.0));
+    const double dist = angle * w.radiusM();
+    if (dist < bestVolcano) {
+      bestVolcano = dist;
+      tectVolcanoNearest = i;
+      tectNearestVolcanoM = dist;
+      tectVolcanoPressureFrac = v.roofStrengthPa > 0.0 ? std::clamp(v.overpressurePa / v.roofStrengthPa, -1.0, 2.0) : 0.0;
+      tectVolcanoKind = int(v.kind);
+    }
+  }
 }
 
 // One new earthquake: how hard it is felt depends on its magnitude, its depth and how far its boundary fault is from
@@ -251,6 +293,51 @@ void Game::tectonicsFelt(const sandbox::TectonicEvent& e) {
   refreshTectonicSnapshot();
 }
 
+// One eruption: shakes the view and booms when it is close, writes a line to the HUD and to the volcano log, and
+// counts toward the journal. A caldera collapse is always announced.
+void Game::tectonicsEruption(const sandbox::VolcanoEruption& e) {
+  if (!surv || !tectWorld) return;
+  tectEruptions++;
+  if (e.style == sandbox::EruptionStyle::Explosive) tectVolcanoExplosive++;
+  if (e.caldera) tectCalderas++;
+  const double R = std::max(tectWorld->radiusM(), 1.0);
+  const planet::D3 n = under();
+  const sandbox::D3 here = sandbox::normalized(sandbox::D3{ n.x, n.y, n.z });
+  const double angle = std::acos(std::clamp(sandbox::dot3(here, e.center), -1.0, 1.0));
+  const double distanceM = R * angle;
+  const float closeness = float(std::clamp(1.0 - distanceM / (0.75 * R), 0.0, 1.0));
+  const bool explosive = e.style == sandbox::EruptionStyle::Explosive;
+  if (explosive && closeness > 0.f) {
+    tectShake = std::max(tectShake, 0.35f + 0.8f * closeness);
+    jerk(0.20f + 0.55f * closeness);
+    if (closeness > 0.35f) sound.boom = 0.5f * closeness * loud();
+  }
+  if ((closeness > 0.08f || e.caldera) && !testing) {
+    char msg[200];
+    if (e.caldera)
+      snprintf(msg, sizeof msg, "A caldera collapses %.0f m away! A %s volcano sinks into its empty chamber.", distanceM,
+               sandbox::volcanoKindName(e.kind));
+    else if (explosive)
+      snprintf(msg, sizeof msg, "A %s volcano erupts %.0f m away: an ash column %.0f m high (%.2f km3 of tephra).",
+               sandbox::volcanoKindName(e.kind), distanceM, e.ashColumnHeightM, e.volumeM3 * 1e-9);
+    else
+      snprintf(msg, sizeof msg, "Lava pours from a %s volcano %.0f m away (%.3f km3 of lava).",
+               sandbox::volcanoKindName(e.kind), distanceM, e.volumeM3 * 1e-9);
+    tell(msg, 5.0f);
+  }
+  VolcanoLogEntry entry;
+  entry.kind = int(e.kind);
+  entry.style = int(e.style);
+  entry.volumeM3 = float(e.volumeM3);
+  entry.columnM = float(e.ashColumnHeightM);
+  entry.intensity = float(e.intensity);
+  entry.caldera = e.caldera;
+  entry.age = 0.f;
+  tectVolcanoLog.insert(tectVolcanoLog.begin(), entry);
+  if (tectVolcanoLog.size() > TectonicLogSize) tectVolcanoLog.resize(TectonicLogSize);
+  refreshTectonicSnapshot();
+}
+
 // Steps the geological clock by geologicalSeconds and feels every earthquake that happened. Non-positive or
 // non-finite times are ignored; the work is bounded by TectonicAdvanceGuard steps.
 void Game::tectonicsAdvance(double geologicalSeconds) {
@@ -266,7 +353,11 @@ void Game::tectonicsAdvance(double geologicalSeconds) {
       tectEvents++;
       tectonicsFelt(e);
     }
-    if (tectWorld) tectWorld->clearPendingEvents();
+    if (tectWorld) {
+      tectWorld->clearPendingEvents();
+      for (const sandbox::VolcanoEruption& e : tectWorld->volcanoes().pendingEruptions()) tectonicsEruption(e);
+      tectWorld->volcanoes().clearPendingEruptions();
+    }
   }
   if (tectWorld) {
     tectTime = tectWorld->timeSeconds();
@@ -292,6 +383,7 @@ void Game::tectonicsTick(float dt) {
 
   tectQuiet += float(realDt);
   for (TectonicLogEntry& l : tectLog) l.age += float(realDt);
+  for (VolcanoLogEntry& l : tectVolcanoLog) l.age += float(realDt);
   if (tectShake > 0.f) {
     jolt = std::max(jolt, std::min(0.9f, 0.30f * tectShake) * set_[Settings::SHAKE]);
     tectShake = std::max(0.f, tectShake - float(realDt) * 1.6f);
@@ -355,6 +447,36 @@ void Game::tectonicsJournal() {
   if (tectEvents > 0) {
     snprintf(b, sizeof b, "The strongest was M %.1f.", tectLargestMagnitude);
     ui.words(b);
+  }
+  if (tectVolcanoes > 0) {
+    snprintf(b, sizeof b,
+             "%d volcanoes stand on the crust (%d with melt below them); %d have erupted since you arrived, %d "
+             "explosively and %d caldera collapses.",
+             tectVolcanoes, tectVolcanoMelting, tectEruptions, tectVolcanoExplosive, tectCalderas);
+    ui.words(b);
+    if (tectVolcanoNearest >= 0 && tectWorld && tectWorld->volcanoes().volcanoCount() > 0) {
+      const sandbox::VolcanoWorld& vw = tectWorld->volcanoes();
+      const sandbox::VolcanoVent& v = vw.volcano(std::clamp(tectVolcanoNearest, 0, vw.volcanoCount() - 1));
+      snprintf(b, sizeof b,
+               "The nearest volcano is a %s %.0f m away; its chamber stands at %.0f %% of its roof strength, its magma "
+               "is %.0f %% silica at %.0f Pa s with %.0f %% gas and %.1f %% melt.",
+               sandbox::volcanoKindName(v.kind), tectNearestVolcanoM, tectVolcanoPressureFrac * 100.0,
+               v.magma.silicaFraction * 100.0, v.magma.viscosityPaS, v.magma.gasFraction * 100.0,
+               v.magma.meltFraction * 100.0);
+      ui.words(b);
+    }
+    for (const VolcanoLogEntry& l : tectVolcanoLog) {
+      const sandbox::VolcanoKind kind = static_cast<sandbox::VolcanoKind>(std::clamp(l.kind, 0, 1));
+      if (l.caldera)
+        snprintf(b, sizeof b, "  caldera collapse at a %s, %.0f s ago", sandbox::volcanoKindName(kind), l.age);
+      else if (l.style == int(sandbox::EruptionStyle::Explosive))
+        snprintf(b, sizeof b, "  explosive eruption at a %s, column %.0f m, %.1f s ago", sandbox::volcanoKindName(kind),
+                 l.columnM, l.age);
+      else
+        snprintf(b, sizeof b, "  effusive eruption at a %s, %.3f km3 of lava, %.1f s ago", sandbox::volcanoKindName(kind),
+                 l.volumeM3 * 1e-9, l.age);
+      ui.words(b);
+    }
   }
   for (const TectonicLogEntry& l : tectLog) {
     const sandbox::TectonicFeature feature = static_cast<sandbox::TectonicFeature>(std::clamp(l.feature, 0, 2));

@@ -20,6 +20,7 @@ add_library(sandbox STATIC
   tunnel.cpp
   tunnel_mesh.cpp
   universe.cpp
+  volcanoes.cpp
 )
 
 target_include_directories(sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
