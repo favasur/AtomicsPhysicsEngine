@@ -71,4 +71,8 @@ layout(buffer_reference, scalar) buffer Planet {
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
   // then seasons: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain, two spare
   float build[24];
+  // tectonic landforms of the survival planet (planet.h tectonicArcs): 16 boundary arcs, three vec4 each (start dir
+  // and style; end dir and overriding side; height and width over R), and how many are used
+  vec4 arc[48];
+  ivec4 arcN;
 };

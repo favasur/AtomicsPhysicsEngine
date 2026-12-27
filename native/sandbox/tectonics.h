@@ -185,6 +185,9 @@ struct FaultGridParams {
   int downDipPatches = 10;
   double patchLengthFraction = 0.025;        // patch size along strike / R
   double downDipWidthFraction = 0.05;        // whole fault width down dip / R
+  // Rotation of the fault's strike axis about its centre direction (radians clockwise from tangentFrame's default
+  // strike). Plate-boundary faults use it to lie along their boundary arc; 0 keeps the unrotated grid.
+  double strikeAzimuth = 0.0;
   // brittle.staticFriction is the static friction (and rate-and-state mu_0) of the fault.
   double dynamicFriction = 0.2;              // dynamic friction after failure (stick-slip)
   double transferFraction = 0.25;            // fraction of a stress drop handed to neighbouring patches
@@ -260,6 +263,9 @@ class FaultSystem {
   void step(double dt);
   void setPatchSlipDeficit(int strikeIndex, int dipIndex, double slipDeficitM);
   void setPatchSlipDeficitFraction(int strikeIndex, int dipIndex, double fractionOfRadius);
+  // Adds an external shear-stress change (Pa, positive loads the patch, negative unloads it) from another fault's
+  // earthquake. Stress stays in [0, 1.2 * critical shear] so one event cannot load a patch without bound.
+  void addPatchShearStress(int strikeIndex, int dipIndex, double deltaPa);
 
   double radiusM() const { return radius_; }
   double timeSeconds() const { return timeSeconds_; }
@@ -307,6 +313,169 @@ class FaultSystem {
   int nextEventId_ = 1;
   std::vector<FaultPatch> patches_;
   std::vector<Earthquake> earthquakes_;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// 4. A tectonic region: active faults of all three Anderson styles (stick-slip and rate-and-state) with a slab.
+// ---------------------------------------------------------------------------------------------------------------
+
+enum class TectonicFeature : uint8_t { ThrustStickSlip = 0, NormalStickSlip, StrikeSlipRateState };
+
+struct TectonicEvent {
+  TectonicFeature feature = TectonicFeature::ThrustStickSlip;
+  FaultStyle style = FaultStyle::Thrust;
+  FaultRheology rheology = FaultRheology::StickSlip;
+  Earthquake quake;
+  int faultIndex = -1;  // source fault in its region or plate world; -1 when unknown
+};
+
+struct TectonicRegionParams {
+  FaultGridParams thrust;      // Thrust, stick-slip
+  FaultGridParams normal;      // Normal, stick-slip
+  FaultGridParams strikeSlip;  // Strike-slip, rate-and-state
+  SubductionParams slab;
+  // Preloads every seismogenic patch to this fraction of its critical shear, so a region starts with stored
+  // elastic strain instead of waiting a full first cycle.
+  double initialStressFraction = 0.0;
+  TectonicRegionParams();
+};
+
+// Parameters fitted to a small, Earth-gravity world (the survival game's 3 km planet): a thick cold lithosphere
+// so slab pull beats bending and stays cold through a play session, and rate-and-state plate rates above the
+// 1e-12 m/s velocity floor. The formulas and radius scaling are the same as on the larger worlds.
+TectonicRegionParams smallWorldTectonicParams(double radiusM);
+
+// A region stepped on one geological clock. Each fault keeps its own history; new earthquakes are queued in
+// pendingEvents() with the fault's style and rheology for gameplay to drain.
+class TectonicRegion {
+ public:
+  TectonicRegion(const PlanetaryInterior& interior, const D3& centerDirection,
+                 const TectonicRegionParams& params = {});
+
+  void step(double dt);
+  const TectonicRegionParams& params() const { return params_; }
+  double radiusM() const { return radius_; }
+  double timeSeconds() const { return time_; }
+  const SubductingSlab& slab() const { return slab_; }
+  int faultCount() const { return 3; }
+  const FaultSystem& fault(int index) const;
+  const FaultSystem& fault(TectonicFeature feature) const { return fault(static_cast<int>(feature)); }
+  // Surface directions of the region and of each fault's epicentre (gameplay uses them for distance and shake).
+  D3 centerDirection() const { return center_; }
+  D3 epicenterDirection(TectonicFeature feature) const;
+  const std::vector<TectonicEvent>& pendingEvents() const { return pending_; }
+  void clearPendingEvents() { pending_.clear(); }
+  std::size_t totalEventCount() const { return totalEvents_; }
+  int deepQuakeNodeCount() const;
+  double deepestBrittleDepthM() const { return slab_.maxBrittleDepthM(); }
+
+ private:
+  void recordNewEvents(TectonicFeature feature, const FaultSystem& fault, std::size_t before);
+
+  const PlanetaryInterior* interior_ = nullptr;
+  TectonicRegionParams params_;
+  D3 center_;
+  double radius_ = 0.0;
+  double time_ = 0.0;
+  SubductingSlab slab_;
+  FaultSystem thrust_;
+  FaultSystem normal_;
+  FaultSystem strikeSlip_;
+  std::vector<TectonicEvent> pending_;
+  std::size_t totalEvents_ = 0;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// 5. Planet-scale plates: rigid plates on the sphere, boundaries from their relative motion, faults, slabs.
+// ---------------------------------------------------------------------------------------------------------------
+
+enum class PlateBoundaryStyle : uint8_t { Convergent = 0, Divergent, Transform };
+
+// One edge of the plate mosaic: a great-circle arc where two Voronoi plates meet, with the motion across it.
+struct PlateBoundaryArc {
+  int plateA = -1, plateB = -1;
+  int subductingPlate = -1, overridingPlate = -1;  // convergent arcs only
+  D3 start, end, mid, normal;  // unit directions; normal = normalize(cross(start, end))
+  double lengthRad = 0, lengthM = 0;
+  double convergenceMps = 0, divergenceMps = 0, lateralMps = 0, relativeSpeedMps = 0;
+  PlateBoundaryStyle style = PlateBoundaryStyle::Transform;
+  FaultStyle faultStyle = FaultStyle::StrikeSlip;
+  FaultRheology rheology = FaultRheology::RateState;
+  double plateVelocityMps = 0;  // relative plate motion that loads the fault (m/s)
+  // +1: the overriding side lies on the positive normal (cross(start, end)) side of the arc; -1: the other side.
+  double sideSign = 1;
+  double amplitudeFrac = 0, widthFrac = 0;  // landform height and width as fractions of the radius
+  int faultIndex = -1, slabIndex = -1;
+};
+
+struct PlateWorldParams {
+  // The whole tectonic world comes from this seed and the radius. It never depends on where the player stands.
+  uint64_t seed = 1;
+  int plateCount = 0;              // 0: chosen from the seed (5 to 7)
+  double initialStressFraction = 0.5;  // preload of seismogenic patches, fraction of critical shear
+  int maxBoundaries = 16;          // most boundary arcs kept (longest first); each becomes one fault and one landform
+};
+
+// A complete tectonic world on the sphere: plate seeds and Euler rotation vectors, Voronoi plate boundaries, boundary
+// motion (convergent / divergent / transform), a fault along each boundary fed by that relative motion, a subducting
+// slab under each convergent boundary, and cross-fault stress transfer between earthquakes.
+class PlateTectonics {
+ public:
+  PlateTectonics(const PlanetaryInterior& interior, const PlateWorldParams& params = {});
+
+  // Advances the geological clock by dt seconds: slabs sink, faults load and rupture, and each new earthquake
+  // hands an elastic stress change to patches of the other faults. Events are queued in pendingEvents().
+  void step(double dt);
+
+  double radiusM() const { return radius_; }
+  double timeSeconds() const { return time_; }
+  uint64_t seed() const { return params_.seed; }
+  int plateCount() const { return static_cast<int>(plates_.size()); }
+  int plateAt(const D3& dir) const;
+  D3 plateVelocityMps(int plate, const D3& at) const;
+  bool oceanic(int plate) const;
+  const std::vector<PlateBoundaryArc>& boundaries() const { return arcs_; }
+
+  int faultCount() const { return static_cast<int>(faults_.size()); }
+  const FaultSystem& fault(int index) const { return faults_[static_cast<std::size_t>(index)]; }
+  int slabCount() const { return static_cast<int>(slabs_.size()); }
+  const SubductingSlab& slab(int index) const { return slabs_[static_cast<std::size_t>(index)]; }
+  int slabBoundary(int slabIndex) const { return slabArc_[static_cast<std::size_t>(slabIndex)]; }
+
+  const std::vector<TectonicEvent>& pendingEvents() const { return pending_; }
+  void clearPendingEvents() { pending_.clear(); }
+  std::size_t totalEventCount() const { return totalEvents_; }
+  std::size_t stressTransfers() const { return transfers_; }
+
+  // Index and angular distance (radians) of the boundary fault (or slab) nearest to a surface direction; -1 if none.
+  int nearestFault(const D3& dir, double* angleRad = nullptr) const;
+  int nearestSlab(const D3& dir, double* angleRad = nullptr) const;
+
+ private:
+  struct Plate {
+    D3 seed, eulerAxis;
+    double angularSpeed = 0;  // rad/s about eulerAxis
+    bool oceanic = false;
+    double age = 0;           // 0 young, 1 old: decides which plate subducts when both are alike
+  };
+
+  void buildPlates(uint64_t rngSeed);
+  void buildBoundaries();
+  void buildFaultsAndSlabs();
+  void transferEventStress(const TectonicEvent& e);
+
+  const PlanetaryInterior* interior_ = nullptr;
+  PlateWorldParams params_;
+  double radius_ = 0.0;
+  double time_ = 0.0;
+  std::vector<Plate> plates_;
+  std::vector<PlateBoundaryArc> arcs_;
+  std::vector<FaultSystem> faults_;
+  std::vector<SubductingSlab> slabs_;
+  std::vector<int> slabArc_;
+  std::vector<TectonicEvent> pending_;
+  std::size_t totalEvents_ = 0;
+  std::size_t transfers_ = 0;
 };
 
 }  // namespace sandbox

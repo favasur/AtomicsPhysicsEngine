@@ -689,6 +689,25 @@ struct Game {
   Survival* surv = nullptr;
   static inline Survival* clearedBy = nullptr;
 
+  // ---- the survival planet's live interior and planet-scale tectonics (survival_tectonics.inc). Runtime only: the
+  // plate world starts again with each visit to the survival world and the survival save stays as it was.
+  std::unique_ptr<sandbox::PlateTectonics> tectWorld;  // null outside the survival game
+  struct TectonicLogEntry {
+    float magnitude = 0, depthM = 0, age = 0;  // age in real seconds ago
+    int feature = 0;                           // sandbox::TectonicFeature
+  };
+  double tectAccum = 0, tectTime = 0;          // real-time accumulator, geological seconds simulated
+  double tectLastMagnitude = 0, tectLargestMagnitude = 0;
+  double tectSurfaceK = 0, tectSurfaceG = 0;   // interior sample at the surface under the player
+  double tectSlabLengthM = 0, tectSlabThicknessM = 0, tectSlabTipDepthM = 0, tectSlabTipCoreK = 0, tectSlabTipAmbientK = 0;
+  double tectSlabSinkMps = 0, tectBrittleDepthM = 0;
+  float tectShake = 0, tectQuiet = 999.f, tectLoad[3] = {};  // decay left, seconds since felt, load of 3 nearest faults
+  int tectPlates = 0, tectFaults = 0, tectSlabs = 0, tectSeismogenic = 0, tectDeepNodes = 0;
+  int tectNearFault[3] = { -1, -1, -1 }, tectNearStyle[3] = {};  // three nearest boundary faults to the player
+  double tectNearDistM[3] = {}, tectNearestFaultM = 0, tectNearestSlabM = 0;
+  int tectEvents = 0, tectFelt = 0;
+  std::vector<TectonicLogEntry> tectLog;  // newest first
+
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
   struct Solid {
     Vec3 c;
@@ -912,6 +931,15 @@ struct Game {
   bool forgeReach(bool doIt, std::string& words);
   void forgeTick(float dt);
   void powerTick(float dt);
+
+  // survival_tectonics.inc: the plate mosaic, boundary faults, slabs, earthquakes and landforms of the survival world
+  void tectonicsInit();
+  void tectonicsClear();
+  void tectonicsAdvance(double geologicalSeconds);
+  void tectonicsTick(float dt);
+  void tectonicsFelt(const sandbox::TectonicEvent& e);
+  void refreshTectonicSnapshot();
+  void tectonicsJournal();
   std::vector<Thing> forgeThings();
   bool goalDone(int i) const;
   const char* goalWords() const;

@@ -9,6 +9,7 @@ void Game::mode(bool survival) {
   if (had && beach.live()) closeWindow();
   W.save();
   saveSurvival();
+  tectonicsClear();
   const planet::D3 sun0 = W.sun0;
   W = planet::World();
   W.sun0 = sun0;
@@ -34,6 +35,9 @@ void Game::mode(bool survival) {
   goTo(0);
   beach.cave_ = surv ? &surv->cave_ : nullptr;
   if (survival && beach.vk) beach.makeSurvival();
+  // The plate world and its landforms are ready before the spawn place is chosen, so the ground under the player
+  // already carries the mountains, trenches and rifts, and trees and plants grow on the finished shape.
+  if (survival) tectonicsInit();
   if (survival) startSurvival();
   else startPlanet();
   beach.world = &W;

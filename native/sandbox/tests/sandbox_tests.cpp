@@ -6873,6 +6873,365 @@ void testTectonicsRadiusInvariance() {
         "s120 and s600 slabs share dip and trench core temperature when thermal age scales with R^2");
 }
 
+void testTectonicRegion() {
+  using namespace sandbox;
+  RadiusWorld world(3000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const double R = interior.radiusM();
+  const D3 center = dir3(0.3, 0.8, -0.5);
+  const TectonicRegionParams params = smallWorldTectonicParams(R);
+  TectonicRegion region(interior, center, params);
+
+  check(region.faultCount() == 3 && near(region.radiusM(), R) && near(region.timeSeconds(), 0.0),
+        "a small-world region starts with three faults on one clock at its own radius");
+  const FaultSystem& thrust = region.fault(TectonicFeature::ThrustStickSlip);
+  const FaultSystem& normal = region.fault(TectonicFeature::NormalStickSlip);
+  const FaultSystem& strikeSlip = region.fault(TectonicFeature::StrikeSlipRateState);
+  check(thrust.params().style == FaultStyle::Thrust && thrust.params().rheology == FaultRheology::StickSlip &&
+            normal.params().style == FaultStyle::Normal && normal.params().rheology == FaultRheology::StickSlip &&
+            strikeSlip.params().style == FaultStyle::StrikeSlip &&
+            strikeSlip.params().rheology == FaultRheology::RateState,
+        "the region carries a thrust and a normal stick-slip fault and a rate-and-state strike-slip fault");
+  check(thrust.seismogenicCount() > 0 && normal.seismogenicCount() > 0 && strikeSlip.seismogenicCount() > 0,
+        "all three faults have seismogenic patches on the small world");
+
+  // Epicentres lie near the player's start: the thrust under it, the others offset along strike and dip.
+  auto angleBetween = [](const D3& a, const D3& b) { return std::acos(std::clamp(dot3(a, b), -1.0, 1.0)); };
+  const D3 eThrust = region.epicenterDirection(TectonicFeature::ThrustStickSlip);
+  const D3 eNormal = region.epicenterDirection(TectonicFeature::NormalStickSlip);
+  const D3 eStrike = region.epicenterDirection(TectonicFeature::StrikeSlipRateState);
+  check(angleBetween(eThrust, center) < 0.01 && angleBetween(eNormal, center) > 0.2 &&
+            angleBetween(eStrike, center) > 0.2 && angleBetween(eNormal, eStrike) > 0.2 &&
+            angleBetween(eThrust, eNormal) < 1.0 && angleBetween(eThrust, eStrike) < 1.0,
+        "fault epicentres lie within the region: thrust under the player, normal and strike-slip offset");
+
+  // Initial preload: seismogenic stick-slip patches start at half their critical shear.
+  bool preloaded = true;
+  int loadedCount = 0;
+  for (int j = 0; j < thrust.downDipPatches(); j++) {
+    for (int i = 0; i < thrust.alongStrikePatches(); i++) {
+      const FaultPatch& p = thrust.patch(i, j);
+      if (!p.seismogenic) continue;
+      loadedCount++;
+      const double shear = thrust.stiffnessPaPerM() * p.slipDeficitM;
+      if (!near(shear, params.initialStressFraction * p.criticalShearPa, 1e-6 * p.criticalShearPa)) preloaded = false;
+    }
+  }
+  check(loadedCount > 0 && preloaded,
+        "initialStressFraction preloads every seismogenic thrust patch to that fraction of critical shear");
+
+  // Small-world tuning: the slab is thick relative to R, its pull beats bending, and the strike-slip plate rate
+  // clears the rate-and-state velocity floor.
+  const SubductingSlab& slab = region.slab();
+  check(slab.slabThicknessM() > R && slab.slabThicknessM() < 3.0 * R && slab.sinkingSpeedMps() > 0.0 &&
+            near(slab.slabThicknessM() / R, 2.4, 1e-6),
+        "the small-world slab is 2.4 R thick and sinks under its own pull");
+  check(strikeSlip.plateVelocityMps() > 1.0e-12 && thrust.plateVelocityMps() > 0.0 &&
+            normal.plateVelocityMps() > 0.0,
+        "every fault moves at a positive plate rate and the rate-state fault clears the 1e-12 m/s floor");
+  check(region.deepQuakeNodeCount() > 0 && region.deepestBrittleDepthM() > 0.0 && region.deepestBrittleDepthM() < R,
+        "the sinking slab has deep-quake nodes and a brittle core inside the planet");
+
+  // Step the clock: the slab tip should deepen while its core stays cold, and events should arrive from the
+  // faults, each tagged with its source fault's style and rheology.
+  const SlabNode tip0 = slab.node(slab.nodeCount() - 1);
+  const double coldGap0 = tip0.ambientTemperatureK - tip0.slabTemperatureK;
+  double meanCold0 = 0.0;
+  for (int k = 0; k < slab.nodeCount(); k++)
+    meanCold0 += slab.node(k).ambientTemperatureK - slab.node(k).slabTemperatureK;
+  meanCold0 /= slab.nodeCount();
+  int perFeature[3] = {};
+  int firstStep[3] = { -1, -1, -1 };
+  bool eventsValid = true;
+  double strongest = 0.0;
+  std::size_t drained = 0;
+  const int regionSteps = 4000;
+  const double dt = 1.0e8;
+  for (int s = 0; s < regionSteps; s++) {
+    region.step(dt);
+    for (const TectonicEvent& e : region.pendingEvents()) {
+      const int f = int(e.feature);
+      if (f < 0 || f > 2) { eventsValid = false; continue; }
+      if (firstStep[f] < 0) firstStep[f] = s;
+      perFeature[f]++;
+      const FaultSystem& src = region.fault(f);
+      if (e.style != src.params().style || e.rheology != src.params().rheology) eventsValid = false;
+      if (!(e.quake.magnitude > 0.0) || !std::isfinite(e.quake.magnitude) || !(e.quake.meanSlipM > 0.0) ||
+          !(e.quake.areaM2 > 0.0) || e.quake.patchCount < 1) {
+        eventsValid = false;
+      }
+      strongest = std::max(strongest, e.quake.magnitude);
+    }
+    drained += region.pendingEvents().size();
+    region.clearPendingEvents();
+  }
+  check(firstStep[0] > 0 && firstStep[1] > 0 && firstStep[2] > 0 && strongest > 0.0,
+        "the first earthquake from each fault arrives within the region's early loading window");
+  check(eventsValid && drained > 0 && drained == region.totalEventCount(),
+        "region events are drained once, totalEventCount matches, and every quake has valid geometry and magnitude");
+  check(perFeature[0] > 0 && perFeature[1] > 0 && perFeature[2] > 0,
+        "thrust, normal and rate-state strike-slip faults all produce earthquakes on the small world");
+  bool tagsOk = true;
+  for (int f = 0; f < 3; f++) {
+    const FaultSystem& src = region.fault(f);
+    if (src.earthquakes().size() != std::size_t(perFeature[f])) tagsOk = false;
+  }
+  check(tagsOk, "drained event counts match each fault's own earthquake history");
+  check(near(region.timeSeconds(), regionSteps * dt, 1e-6),
+        "the region clock advances by exactly the sum of its steps");
+
+  double meanCold1 = 0.0;
+  for (int k = 0; k < slab.nodeCount(); k++)
+    meanCold1 += slab.node(k).ambientTemperatureK - slab.node(k).slabTemperatureK;
+  meanCold1 /= slab.nodeCount();
+  const SlabNode tip1 = slab.node(slab.nodeCount() - 1);
+  const double coldGap1 = tip1.ambientTemperatureK - tip1.slabTemperatureK;
+  check(tip1.depthM > tip0.depthM && coldGap1 > 0.5 * coldGap0 && meanCold1 > 0.5 * meanCold0 &&
+            tip1.slabTemperatureK < tip1.ambientTemperatureK - 500.0,
+        "the slab tip deepens and the slab core stays far colder than the mantle around it through a session");
+  check(tip1.depthM < R && tip1.slabTemperatureK < tip1.ambientTemperatureK && tip1.pressurePa > 0.0,
+        "the slab core stays inside the planet and under positive pressure");
+
+  // Bad steps do nothing; a fresh region is reproducible.
+  const double tBefore = region.timeSeconds();
+  region.step(0.0);
+  region.step(-1.0);
+  region.step(std::numeric_limits<double>::quiet_NaN());
+  region.step(std::numeric_limits<double>::infinity());
+  check(region.timeSeconds() == tBefore, "zero, negative and non-finite steps leave the region clock unchanged");
+  TectonicRegion again(interior, center, params);
+  TectonicRegion againToo(interior, center, params);
+  for (int s = 0; s < 8; s++) {
+    again.step(dt);
+    againToo.step(dt);
+  }
+  check(again.pendingEvents().size() == againToo.pendingEvents().size() &&
+            again.slab().nodeCount() == againToo.slab().nodeCount() &&
+            near(again.slab().sinkingSpeedMps(), againToo.slab().sinkingSpeedMps(), 1e-12),
+        "two regions built from the same interior and parameters evolve identically");
+}
+
+void testPlateTectonics() {
+  using namespace sandbox;
+  RadiusWorld world(3000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const double R = interior.radiusM();
+
+  PlateWorldParams pp;
+  pp.seed = 20261227ull;
+  PlateTectonics plate(interior, pp);
+  const std::vector<PlateBoundaryArc>& arcs = plate.boundaries();
+
+  check(plate.plateCount() >= 5 && plate.plateCount() <= 7,
+        "the plate count is picked from the world seed (five to seven plates)");
+  check(!arcs.empty() && plate.faultCount() == int(arcs.size()) && plate.faultCount() >= 4,
+        "every plate boundary edge becomes one fault, so the number of faults follows the mosaic");
+  check(plate.slabCount() >= 1, "a convergent boundary exists and carries a subducting slab");
+
+  bool arcsValid = true, stylesOk = true, slabsOk = true;
+  for (int i = 0; i < plate.faultCount(); i++) {
+    const PlateBoundaryArc& a = arcs[std::size_t(i)];
+    const FaultSystem& f = plate.fault(i);
+    if (a.plateA < 0 || a.plateB < 0 || a.plateA == a.plateB || a.faultIndex != i) arcsValid = false;
+    if (!(a.lengthRad > 0.0) || !(a.lengthM > 0.0) || !near(std::sqrt(dot3(a.mid, a.mid)), 1.0, 1e-9)) arcsValid = false;
+    if (!(a.plateVelocityMps > 0.0) || !std::isfinite(a.plateVelocityMps)) arcsValid = false;
+    if (a.style == PlateBoundaryStyle::Convergent) {
+      if (a.faultStyle != FaultStyle::Thrust || a.rheology != FaultRheology::StickSlip) stylesOk = false;
+      if (a.slabIndex < 0 || a.slabIndex >= plate.slabCount() || a.subductingPlate < 0 || a.overridingPlate < 0 ||
+          a.subductingPlate == a.overridingPlate || !(a.convergenceMps > 0.0)) {
+        slabsOk = false;
+      } else {
+        const SubductingSlab& s = plate.slab(a.slabIndex);
+        if (!(s.sinkingSpeedMps() > 0.0) || !(s.slabThicknessM() > R) || s.nodeCount() <= 0) slabsOk = false;
+        if (plate.slabBoundary(a.slabIndex) != i) slabsOk = false;
+      }
+    } else if (a.style == PlateBoundaryStyle::Divergent) {
+      if (a.faultStyle != FaultStyle::Normal || a.rheology != FaultRheology::StickSlip || a.slabIndex >= 0) stylesOk = false;
+    } else {
+      if (a.faultStyle != FaultStyle::StrikeSlip || a.rheology != FaultRheology::RateState || a.slabIndex >= 0) stylesOk = false;
+      if (!(f.plateVelocityMps() > 1.0e-12)) stylesOk = false;
+    }
+    if (!near(f.plateVelocityMps(), a.plateVelocityMps, 1e-12 * std::max(1.0, a.plateVelocityMps))) stylesOk = false;
+    if (f.params().style != a.faultStyle || f.params().rheology != a.rheology) stylesOk = false;
+  }
+  check(arcsValid, "every boundary arc has two plates, a unit midpoint, positive length and positive loading rate");
+  check(stylesOk, "boundary motion sets the fault style and rheology: thrust, normal and rate-state strike-slip");
+  check(slabsOk, "each convergent boundary has a thick sinking slab with a brittle core beneath it");
+
+  // Kinematics: the fault loading rate is the plate relative velocity across that boundary.
+  bool kinematicsOk = true;
+  for (int i = 0; i < plate.faultCount(); i++) {
+    const PlateBoundaryArc& a = arcs[std::size_t(i)];
+    const D3 vA = plate.plateVelocityMps(a.plateA, a.mid), vB = plate.plateVelocityMps(a.plateB, a.mid);
+    const D3 vRel{ vB.x - vA.x, vB.y - vA.y, vB.z - vA.z };
+    const double speed = std::sqrt(dot3(vRel, vRel));
+    if (!near(speed, a.relativeSpeedMps, 1e-9 * std::max(1.0, speed))) kinematicsOk = false;
+    if (a.style == PlateBoundaryStyle::Convergent && !(a.convergenceMps > 0.3 * speed - 1e-18)) kinematicsOk = false;
+    if (a.style == PlateBoundaryStyle::Divergent && !(-a.convergenceMps > 0.3 * speed - 1e-18)) kinematicsOk = false;
+    // The overriding plate lies on the side of the arc the landform sideSign names.
+    if (a.style == PlateBoundaryStyle::Convergent) {
+      D3 probe{ a.mid.x + a.normal.x * 0.02 * a.sideSign, a.mid.y + a.normal.y * 0.02 * a.sideSign,
+                a.mid.z + a.normal.z * 0.02 * a.sideSign };
+      probe = normalized(probe);
+      if (plate.plateAt(probe) != a.overridingPlate) kinematicsOk = false;
+    }
+  }
+  check(kinematicsOk,
+        "fault rates equal the relative plate velocity, convergence signs match the style, and the overriding side matches sideSign");
+
+  // The player can stand far from every fault: the mosaic is global, not centred on anyone.
+  double farthest = 0.0;
+  for (int i = 0; i < 600; i++) {
+    const double z = 1.0 - 2.0 * (i + 0.5) / 600.0, rr = std::sqrt(std::max(0.0, 1.0 - z * z));
+    const double th = 2.399963229728653 * i;
+    double angle = 0.0;
+    plate.nearestFault(D3{ rr * std::cos(th), z, rr * std::sin(th) }, &angle);
+    farthest = std::max(farthest, angle);
+  }
+  check(farthest > 0.25, "some places on the planet lie more than a quarter radian from every boundary fault");
+
+  // Determinism and seed dependence: same seed = same world, another seed = another mosaic.
+  PlateTectonics same(interior, pp), other(interior, PlateWorldParams{ pp.seed + 1 });
+  bool sameWorld = same.plateCount() == plate.plateCount() && same.faultCount() == plate.faultCount() &&
+                   same.slabCount() == plate.slabCount();
+  if (sameWorld) {
+    for (int i = 0; i < plate.faultCount(); i++) {
+      if (!near(dot3(same.boundaries()[std::size_t(i)].mid, arcs[std::size_t(i)].mid), 1.0, 1e-12)) sameWorld = false;
+      if (same.boundaries()[std::size_t(i)].style != arcs[std::size_t(i)].style) sameWorld = false;
+      if (same.fault(i).params().style != plate.fault(i).params().style) sameWorld = false;
+    }
+  }
+  check(sameWorld, "the same seed builds the identical plates, boundaries and faults");
+  bool differs = other.plateCount() != plate.plateCount() || other.faultCount() != plate.faultCount() ||
+                 (other.faultCount() > 0 && !near(dot3(other.boundaries()[0].mid, arcs[0].mid), 1.0, 1e-6));
+  check(differs, "a different seed builds a different plate mosaic");
+
+  // The count of faults and plates is not hard-coded: several seeds give different mosaics and fault counts.
+  bool countVaries = false, styleVaries = false;
+  const int baseFaults = plate.faultCount(), basePlates = plate.plateCount();
+  for (uint64_t s = 1; s <= 12; s++) {
+    PlateTectonics q(interior, PlateWorldParams{ 9000ull + s });
+    if (q.faultCount() != baseFaults || q.plateCount() != basePlates) countVaries = true;
+    bool con = false, div = false, trans = false;
+    for (const PlateBoundaryArc& a : q.boundaries()) {
+      con = con || a.style == PlateBoundaryStyle::Convergent;
+      div = div || a.style == PlateBoundaryStyle::Divergent;
+      trans = trans || a.style == PlateBoundaryStyle::Transform;
+    }
+    if (con && div && trans) styleVaries = true;
+  }
+  check(countVaries, "the number of plates and faults changes with the seed, so it is not fixed");
+  check(styleVaries, "seeds produce convergent, divergent and transform boundaries together");
+
+  // Geometry scales with radius: same seed on a twice-as-large world repeats the mosaic and doubles rates.
+  RadiusWorld bigWorld(6000.0, 0);
+  PlanetaryInterior bigInterior(bigWorld, InteriorMode::EarthAnalogue);
+  PlateTectonics big(bigInterior, pp);
+  bool scaled = big.plateCount() == plate.plateCount() && big.faultCount() == plate.faultCount() &&
+                big.slabCount() == plate.slabCount();
+  if (scaled) {
+    for (int i = 0; i < plate.faultCount(); i++) {
+      const PlateBoundaryArc& a = arcs[std::size_t(i)];
+      const PlateBoundaryArc& b = big.boundaries()[std::size_t(i)];
+      if (!near(dot3(a.mid, b.mid), 1.0, 1e-12) || a.style != b.style) scaled = false;
+      if (big.fault(i).alongStrikePatches() != plate.fault(i).alongStrikePatches()) scaled = false;
+      if (!near(b.plateVelocityMps / a.plateVelocityMps, 2.0, 1e-6)) scaled = false;
+    }
+    for (int i = 0; i < plate.slabCount(); i++)
+      if (!near(big.slab(i).slabThicknessM() / plate.slab(i).slabThicknessM(), 2.0, 1e-9)) scaled = false;
+  }
+  check(scaled, "same seed at double radius repeats the mosaic, patch layout and doubles plate rates and slab size");
+
+  // Interaction: one fault's stress change loads a neighbour's patch, with a bounded ceiling.
+  FaultSystem probeDst(interior, arcs[0].mid);
+  bool patchFound = false;
+  for (int j = 0; j < probeDst.downDipPatches() && !patchFound; j++) {
+    for (int i = 0; i < probeDst.alongStrikePatches() && !patchFound; i++) {
+      const FaultPatch p0 = probeDst.patch(i, j);
+      if (!p0.seismogenic) continue;
+      patchFound = true;
+      probeDst.addPatchShearStress(i, j, 1.0e5);
+      const FaultPatch p1 = probeDst.patch(i, j);
+      check(near(p1.shearStressPa - p0.shearStressPa, 1.0e5, 1e-3 * std::max(1.0, p0.shearStressPa)),
+            "addPatchShearStress raises a patch stress by the requested amount");
+      check(near(p1.shearStressPa, probeDst.stiffnessPaPerM() * p1.slipDeficitM, 1e-6 * std::max(1.0, p1.shearStressPa)),
+            "the stress change is stored as a slip-deficit change");
+      probeDst.addPatchShearStress(i, j, 1.0e14);
+      check(probeDst.patch(i, j).shearStressPa <= 1.2 * p1.criticalShearPa * (1.0 + 1e-9),
+            "external loading of a patch is capped at 1.2 times its critical shear");
+      probeDst.addPatchShearStress(i, j, -1.0e14);
+      check(probeDst.patch(i, j).shearStressPa >= 0.0, "external unloading never makes a patch stress negative");
+    }
+  }
+  check(patchFound, "the second boundary fault has a seismogenic patch to load");
+
+  // Run the geological clock: earthquakes must arrive, be drained once, and trigger stress hand-overs.
+  const double dt = 1.0e8;
+  const int steps = 4000;
+  int eventsByStyle[3] = {};
+  int faultsWithEvents = 0;
+  bool evOk = true;
+  double strongest = 0.0;
+  std::size_t drained = 0;
+  PlateTectonics clockA(interior, pp);
+  std::vector<int> perFault(std::size_t(clockA.faultCount()), 0);
+  for (int s = 0; s < steps; s++) {
+    clockA.step(dt);
+    for (const TectonicEvent& e : clockA.pendingEvents()) {
+      if (e.faultIndex < 0 || e.faultIndex >= clockA.faultCount()) { evOk = false; continue; }
+      const PlateBoundaryArc& a = clockA.boundaries()[std::size_t(e.faultIndex)];
+      if (e.style != a.faultStyle || e.rheology != a.rheology) evOk = false;
+      if (!(e.quake.magnitude > 0.0) || !std::isfinite(e.quake.magnitude) || !(e.quake.meanSlipM > 0.0) ||
+          !(e.quake.areaM2 > 0.0) || e.quake.patchCount < 1) {
+        evOk = false;
+      }
+      eventsByStyle[int(a.style)]++;
+      perFault[std::size_t(e.faultIndex)]++;
+      strongest = std::max(strongest, e.quake.magnitude);
+    }
+    drained += clockA.pendingEvents().size();
+    clockA.clearPendingEvents();
+  }
+  for (int c : perFault) faultsWithEvents += c > 0 ? 1 : 0;
+  check(evOk && drained > 0 && drained == clockA.totalEventCount(),
+        "plate-world events are drained once, totalEventCount matches, and every quake is valid and tagged by its fault");
+  check(faultsWithEvents >= 2 && strongest > 0.0,
+        "earthquakes arrive on several boundary faults, not only one, within the early loading window");
+  check(clockA.stressTransfers() > 0, "new earthquakes hand an elastic stress change to other boundary faults");
+  check(near(clockA.timeSeconds(), steps * dt, 1e-6), "the plate world clock advances by the sum of its steps");
+
+  bool slabOk = true;
+  for (int i = 0; i < clockA.slabCount(); i++) {
+    const SubductingSlab& s = clockA.slab(i);
+    if (!(s.sinkingSpeedMps() > 0.0) || s.nodeCount() < 2) slabOk = false;
+    if (s.nodeCount() > 0) {
+      const SlabNode& tip = s.node(s.nodeCount() - 1);
+      if (!(tip.slabTemperatureK < tip.ambientTemperatureK - 500.0) || !(tip.depthM > 0.0) || !(tip.depthM <= R)) slabOk = false;
+    }
+  }
+  check(slabOk, "every subducting slab keeps sinking and holds a cold core far below mantle temperature through a session");
+
+  PlateTectonics clockB(interior, pp);
+  clockB.step(0.0);
+  clockB.step(-5.0);
+  clockB.step(std::numeric_limits<double>::quiet_NaN());
+  check(clockB.timeSeconds() == 0.0, "zero, negative and non-finite steps leave the plate world clock unchanged");
+  for (int s = 0; s < 300; s++) {
+    clockB.step(dt);
+    clockB.clearPendingEvents();
+  }
+  PlateTectonics clockC(interior, pp);
+  for (int s = 0; s < 300; s++) {
+    clockC.step(dt);
+    clockC.clearPendingEvents();
+  }
+  bool repeat = clockB.totalEventCount() == clockC.totalEventCount() && clockB.stressTransfers() == clockC.stressTransfers() &&
+                clockB.faultCount() == clockC.faultCount();
+  for (int i = 0; i < clockB.slabCount() && repeat; i++)
+    if (!near(clockB.slab(i).sinkingSpeedMps(), clockC.slab(i).sinkingSpeedMps(), 1e-15)) repeat = false;
+  check(repeat, "two plate worlds from the same seed and interior evolve identically");
+}
+
 }  // namespace
 
 int main() {
@@ -6941,6 +7300,8 @@ int main() {
   testEarthquakeCycle();
   testRateStateFriction();
   testTectonicsRadiusInvariance();
+  testTectonicRegion();
+  testPlateTectonics();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

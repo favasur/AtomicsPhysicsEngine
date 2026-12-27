@@ -420,9 +420,16 @@ FaultSystem::FaultSystem(const PlanetaryInterior& interior, const D3& centerDire
   params_.seismicVelocityThresholdMps = std::max(finiteNonNegative(params_.seismicVelocityThresholdMps), 1.0e-15);
   params_.maxSubstepsPerStep = std::clamp(params_.maxSubstepsPerStep, 1, 100000);
 
+  params_.strikeAzimuth = std::isfinite(params_.strikeAzimuth) ? params_.strikeAzimuth : 0.0;
   center_ = normalized(centerDirection);
   if (dot3(center_, center_) < 0.5) center_ = D3{ 1.0, 0.0, 0.0 };
   tangentFrame(center_, strikeAxis_, dipAxis_);
+  if (params_.strikeAzimuth != 0.0) {
+    const double ca = std::cos(params_.strikeAzimuth), sa = std::sin(params_.strikeAzimuth);
+    const D3 s0 = strikeAxis_, d0 = dipAxis_;
+    strikeAxis_ = normalized(addVec(scaleVec(s0, ca), scaleVec(d0, sa)));
+    dipAxis_ = normalized(addVec(scaleVec(d0, ca), scaleVec(s0, -sa)));
+  }
   dipRadians_ = andersonDipRadians(params_.style, params_.brittle.staticFriction);
   patchLengthM_ = params_.patchLengthFraction * radius_;
   patchWidthDownDipM_ = params_.downDipWidthFraction * radius_ / static_cast<double>(nz_);
@@ -483,6 +490,16 @@ void FaultSystem::setPatchSlipDeficit(int strikeIndex, int dipIndex, double slip
 
 void FaultSystem::setPatchSlipDeficitFraction(int strikeIndex, int dipIndex, double fractionOfRadius) {
   setPatchSlipDeficit(strikeIndex, dipIndex, finiteNonNegative(fractionOfRadius) * radius_);
+}
+
+void FaultSystem::addPatchShearStress(int strikeIndex, int dipIndex, double deltaPa) {
+  if (strikeIndex < 0 || strikeIndex >= nx_ || dipIndex < 0 || dipIndex >= nz_) return;
+  if (!std::isfinite(deltaPa) || deltaPa == 0.0 || !(stiffnessPaPerM_ > 0.0)) return;
+  FaultPatch& p = patches_[static_cast<std::size_t>(indexOf(strikeIndex, dipIndex))];
+  const double ceiling = std::max(0.0, p.criticalShearPa) * 1.20;
+  const double tau = std::clamp(p.shearStressPa + deltaPa, 0.0, std::max(ceiling, p.shearStressPa));
+  p.slipDeficitM = tau / stiffnessPaPerM_;
+  p.shearStressPa = stiffnessPaPerM_ * p.slipDeficitM;
 }
 
 int FaultSystem::seismogenicCount() const {
@@ -728,6 +745,533 @@ void FaultSystem::recordRateStateEvents(const std::vector<double>& stepSlip,
   for (const std::vector<int>& cluster : clusters) {
     earthquakes_.push_back(buildClusterEvent(patches_, cluster, stepSlip, params_.shearModulusPa, radius_,
                                              nextEventId_++, stepCount_, timeSeconds_));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 4. A tectonic region
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+D3 regionCenter(const D3& direction) {
+  const D3 c = normalized(direction);
+  return dot3(c, c) < 0.5 ? D3{ 1.0, 0.0, 0.0 } : c;
+}
+
+D3 offsetDirection(const D3& center, double alongStrike, double alongDip) {
+  D3 strike, dip;
+  tangentFrame(center, strike, dip);
+  return normalized(addVec(center, addVec(scaleVec(strike, alongStrike), scaleVec(dip, alongDip))));
+}
+
+}  // namespace
+
+TectonicRegionParams::TectonicRegionParams() {
+  thrust.style = FaultStyle::Thrust;
+  thrust.rheology = FaultRheology::StickSlip;
+  normal.style = FaultStyle::Normal;
+  normal.rheology = FaultRheology::StickSlip;
+  strikeSlip.style = FaultStyle::StrikeSlip;
+  strikeSlip.rheology = FaultRheology::RateState;
+  strikeSlip.alongStrikePatches = 3;
+  strikeSlip.downDipPatches = 4;
+}
+
+TectonicRegionParams smallWorldTectonicParams(double radiusM) {
+  TectonicRegionParams p;
+  const double radius = std::isfinite(radiusM) && radiusM > 0.0 ? radiusM : 3000.0;
+  // Two and a half times the radius of cold lithosphere: thick enough that slab pull beats bending and the
+  // slab's thermal time constant lasts a play session, while its thickness stays a fixed fraction of R.
+  const double thickness = 2.4 * radius;
+  const double alpha = 2.32;
+  p.slab.thermalAgeSeconds = (thickness / alpha) * (thickness / alpha) / MantleThermalDiffusivity;
+  p.slab.thermalAgingScaleSeconds = p.slab.thermalAgeSeconds / 3.0;
+  p.slab.bendRadiusFraction = 1.0;
+  p.slab.bendingCoefficient = 1.0e-4;
+  p.slab.mantleViscosityPaS = 1.0e19;
+  // Rate-and-state friction has a hard 1e-12 m/s slip floor; the survival plate rate must clear it.
+  p.strikeSlip.plateVelocityFractionPerSecond = std::max(2.0e-15, 4.0e-12 / radius);
+  // Bound the work of one rate-state step during a seismic event so a live frame does not stall.
+  p.strikeSlip.maxSubstepsPerStep = 1024;
+  p.initialStressFraction = 0.5;
+  return p;
+}
+
+TectonicRegion::TectonicRegion(const PlanetaryInterior& interior, const D3& centerDirection,
+                               const TectonicRegionParams& params)
+    : interior_(&interior),
+      params_(params),
+      center_(regionCenter(centerDirection)),
+      radius_(std::max(interior.radiusM(), 1.0)),
+      slab_(interior, centerDirection, params.slab),
+      thrust_(interior, center_, params.thrust),
+      normal_(interior, offsetDirection(center_, 0.38, 0.12), params.normal),
+      strikeSlip_(interior, offsetDirection(center_, -0.32, -0.24), params.strikeSlip) {
+  const double fraction = clampFinite(params_.initialStressFraction, 0.0, 0.999, 0.0);
+  if (fraction <= 0.0) return;
+  auto preload = [&](FaultSystem& f) {
+    const double stiffness = f.stiffnessPaPerM();
+    if (!(stiffness > 0.0)) return;
+    for (int j = 0; j < f.downDipPatches(); j++) {
+      for (int i = 0; i < f.alongStrikePatches(); i++) {
+        const FaultPatch& patch = f.patch(i, j);
+        if (patch.seismogenic) f.setPatchSlipDeficit(i, j, fraction * patch.criticalShearPa / stiffness);
+      }
+    }
+  };
+  preload(thrust_);
+  preload(normal_);
+  preload(strikeSlip_);
+}
+
+void TectonicRegion::recordNewEvents(TectonicFeature feature, const FaultSystem& fault, std::size_t before) {
+  const std::vector<Earthquake>& events = fault.earthquakes();
+  for (std::size_t i = before; i < events.size(); i++) {
+    TectonicEvent e;
+    e.feature = feature;
+    e.style = fault.params().style;
+    e.rheology = fault.params().rheology;
+    e.quake = events[i];
+    pending_.push_back(e);
+    totalEvents_++;
+  }
+}
+
+const FaultSystem& TectonicRegion::fault(int index) const {
+  switch (index) {
+    case 0: return thrust_;
+    case 1: return normal_;
+    default: return strikeSlip_;
+  }
+}
+
+D3 TectonicRegion::epicenterDirection(TectonicFeature feature) const {
+  switch (feature) {
+    case TectonicFeature::ThrustStickSlip: return center_;
+    case TectonicFeature::NormalStickSlip: return offsetDirection(center_, 0.38, 0.12);
+    case TectonicFeature::StrikeSlipRateState: return offsetDirection(center_, -0.32, -0.24);
+  }
+  return center_;
+}
+
+int TectonicRegion::deepQuakeNodeCount() const {
+  int count = 0;
+  for (const SlabNode& node : slab_.nodes()) {
+    if (node.deepQuake) count++;
+  }
+  return count;
+}
+
+void TectonicRegion::step(double dt) {
+  if (!(dt > 0.0) || !std::isfinite(dt)) return;
+  time_ += dt;
+  slab_.step(dt);
+
+  std::size_t before = thrust_.earthquakes().size();
+  thrust_.step(dt);
+  recordNewEvents(TectonicFeature::ThrustStickSlip, thrust_, before);
+
+  before = normal_.earthquakes().size();
+  normal_.step(dt);
+  recordNewEvents(TectonicFeature::NormalStickSlip, normal_, before);
+
+  before = strikeSlip_.earthquakes().size();
+  strikeSlip_.step(dt);
+  recordNewEvents(TectonicFeature::StrikeSlipRateState, strikeSlip_, before);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 5. Planet-scale plates
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+uint64_t plateRngNext(uint64_t& s) {
+  s += 0x9e3779b97f4a7c15ull;
+  uint64_t z = s;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  return z ^ (z >> 31);
+}
+
+double plateRng01(uint64_t& s) { return (plateRngNext(s) >> 11) * (1.0 / 9007199254740992.0); }
+
+D3 plateRandomUnit(uint64_t& s) {
+  const double z = 2.0 * plateRng01(s) - 1.0, a = 2.0 * Pi * plateRng01(s), r = std::sqrt(std::max(0.0, 1.0 - z * z));
+  return D3{ r * std::cos(a), r * std::sin(a), z };
+}
+
+}  // namespace
+
+PlateTectonics::PlateTectonics(const PlanetaryInterior& interior, const PlateWorldParams& params)
+    : interior_(&interior), params_(params) {
+  radius_ = std::max(interior.radiusM(), 1.0);
+  params_.maxBoundaries = std::clamp(params_.maxBoundaries, 1, 32);
+  params_.initialStressFraction =
+      std::isfinite(params_.initialStressFraction) ? std::clamp(params_.initialStressFraction, 0.0, 0.999) : 0.0;
+  buildPlates(params_.seed);
+  buildBoundaries();
+  buildFaultsAndSlabs();
+}
+
+void PlateTectonics::buildPlates(uint64_t rngSeed) {
+  uint64_t s = rngSeed ^ 0x9e3779b97f4a7c15ull;
+  int count = params_.plateCount;
+  if (count <= 0) count = 5 + static_cast<int>(plateRngNext(s) % 3ull);
+  count = std::clamp(count, 3, 10);
+  params_.plateCount = count;
+  plates_.reserve(static_cast<std::size_t>(count));
+  const double golden = Pi * (3.0 - std::sqrt(5.0));
+  for (int i = 0; i < count; i++) {
+    Plate p;
+    const double z = 1.0 - 2.0 * (i + 0.5) / count, rad = std::sqrt(std::max(0.0, 1.0 - z * z));
+    const double theta = golden * i + 0.8 * (plateRng01(s) - 0.5);
+    const D3 jitter{ plateRng01(s) - 0.5, plateRng01(s) - 0.5, plateRng01(s) - 0.5 };
+    p.seed = normalized(D3{ rad * std::cos(theta) + 0.22 * jitter.x, z + 0.22 * jitter.y, rad * std::sin(theta) + 0.22 * jitter.z });
+    p.eulerAxis = plateRandomUnit(s);
+    p.angularSpeed = 2.0e-15 * (0.7 + 0.9 * plateRng01(s));
+    p.oceanic = plateRng01(s) < 0.6;
+    p.age = plateRng01(s);
+    plates_.push_back(p);
+  }
+}
+
+void PlateTectonics::buildBoundaries() {
+  arcs_.clear();
+  const int P = plateCount();
+  if (P < 2) return;
+  const int samples = 96;
+  std::vector<int> own(static_cast<std::size_t>(samples));
+  std::vector<D3> dirs(static_cast<std::size_t>(samples));
+  auto owner = [&](const D3& n) {
+    int best = 0;
+    double bd = dot3(n, plates_[0].seed);
+    for (int k = 1; k < P; k++) {
+      const double d = dot3(n, plates_[static_cast<std::size_t>(k)].seed);
+      if (d > bd) {
+        bd = d;
+        best = k;
+      }
+    }
+    return best;
+  };
+  for (int a = 0; a < P; a++) {
+    for (int b = a + 1; b < P; b++) {
+      const D3 sa = plates_[static_cast<std::size_t>(a)].seed, sb = plates_[static_cast<std::size_t>(b)].seed;
+      D3 d = addVec(sa, scaleVec(sb, -1.0));
+      const double dl = std::sqrt(dot3(d, d));
+      if (dl < 1.0e-6) continue;
+      d = scaleVec(d, 1.0 / dl);
+      const D3 ref = std::fabs(d.y) < 0.9 ? D3{ 0.0, 1.0, 0.0 } : D3{ 1.0, 0.0, 0.0 };
+      const D3 e1 = normalized(crossVec(d, ref)), e2 = crossVec(d, e1);
+      for (int j = 0; j < samples; j++) {
+        const double phi = 2.0 * Pi * j / samples;
+        dirs[static_cast<std::size_t>(j)] = normalized(addVec(scaleVec(e1, std::cos(phi)), scaleVec(e2, std::sin(phi))));
+        own[static_cast<std::size_t>(j)] = owner(dirs[static_cast<std::size_t>(j)]);
+      }
+      // On the bisector of a and b those two seeds are equally near. A sample belongs to their shared edge
+      // when no third plate is nearer, so the edge is a contiguous run of samples owned by a or b.
+      int anchor = -1;
+      for (int j = 0; j < samples; j++) {
+        const int o = own[static_cast<std::size_t>(j)];
+        if (o != a && o != b) {
+          anchor = j;
+          break;
+        }
+      }
+      if (anchor < 0) continue;
+      for (int k = 0; k < samples;) {
+        const int j = (anchor + 1 + k) % samples;
+        const int oj = own[static_cast<std::size_t>(j)];
+        if (oj != a && oj != b) {
+          k++;
+          continue;
+        }
+        const int runStart = k;
+        while (k < samples) {
+          const int ok = own[static_cast<std::size_t>((anchor + 1 + k) % samples)];
+          if (ok != a && ok != b) break;
+          k++;
+        }
+        if (k - runStart < 2) continue;
+        const int j0 = (anchor + 1 + runStart) % samples, j1 = (anchor + k) % samples;
+        const int before = (j0 - 1 + samples) % samples, after = (j1 + 1) % samples;
+        const D3 s0 = normalized(addVec(dirs[static_cast<std::size_t>(before)], dirs[static_cast<std::size_t>(j0)]));
+        const D3 s1 = normalized(addVec(dirs[static_cast<std::size_t>(j1)], dirs[static_cast<std::size_t>(after)]));
+        const double len = std::acos(std::clamp(dot3(s0, s1), -1.0, 1.0));
+        if (!(len > 0.08)) continue;
+        const D3 mid = normalized(addVec(s0, s1));
+        const int mo = owner(mid);
+        if (mo != a && mo != b) continue;
+        const D3 nrm = crossVec(s0, s1);
+      const double nl = std::sqrt(dot3(nrm, nrm));
+      if (nl < 1.0e-9) continue;
+        PlateBoundaryArc arc;
+        arc.plateA = a;
+        arc.plateB = b;
+        arc.start = s0;
+        arc.end = s1;
+        arc.mid = mid;
+        arc.normal = scaleVec(nrm, 1.0 / nl);
+        arc.lengthRad = len;
+        arc.lengthM = len * radius_;
+        // Motion of plate B relative to plate A at the middle of the boundary, split into convergence, lateral slip
+        // (along the arc) and the total relative speed.
+        const D3 along = normalized(crossVec(arc.normal, mid));
+        D3 toward = addVec(sb, scaleVec(sa, -1.0));
+        toward = addVec(toward, scaleVec(mid, -dot3(toward, mid)));
+        const double tl = std::sqrt(dot3(toward, toward));
+        const D3 nrmDir = tl > 1.0e-9 ? scaleVec(toward, 1.0 / tl) : normalized(crossVec(mid, along));
+        const D3 vA = scaleVec(crossVec(plates_[static_cast<std::size_t>(a)].eulerAxis, mid), plates_[static_cast<std::size_t>(a)].angularSpeed * radius_);
+        const D3 vB = scaleVec(crossVec(plates_[static_cast<std::size_t>(b)].eulerAxis, mid), plates_[static_cast<std::size_t>(b)].angularSpeed * radius_);
+        const D3 vRel = addVec(vB, scaleVec(vA, -1.0));
+        const double speed = std::sqrt(dot3(vRel, vRel));
+        if (!(speed > 1.0e-16)) continue;
+        arc.relativeSpeedMps = speed;
+        const double conv = -dot3(vRel, nrmDir);
+        const double lat = dot3(vRel, along);
+        arc.convergenceMps = conv;
+        arc.divergenceMps = std::max(0.0, -conv);
+        arc.lateralMps = lat;
+        if (conv > 0.30 * speed) arc.style = PlateBoundaryStyle::Convergent;
+        else if (conv < -0.30 * speed) arc.style = PlateBoundaryStyle::Divergent;
+        else arc.style = PlateBoundaryStyle::Transform;
+        if (arc.style == PlateBoundaryStyle::Convergent) {
+          arc.faultStyle = FaultStyle::Thrust;
+          arc.rheology = FaultRheology::StickSlip;
+          arc.amplitudeFrac = 0.012;
+          arc.widthFrac = 0.050;
+        } else if (arc.style == PlateBoundaryStyle::Divergent) {
+          arc.faultStyle = FaultStyle::Normal;
+          arc.rheology = FaultRheology::StickSlip;
+          arc.amplitudeFrac = 0.008;
+          arc.widthFrac = 0.045;
+        } else {
+          arc.faultStyle = FaultStyle::StrikeSlip;
+          arc.rheology = FaultRheology::RateState;
+          arc.amplitudeFrac = 0.005;
+          arc.widthFrac = 0.035;
+        }
+        if (arc.style == PlateBoundaryStyle::Convergent) {
+          const bool oa = plates_[static_cast<std::size_t>(a)].oceanic, ob = plates_[static_cast<std::size_t>(b)].oceanic;
+          int sub, over;
+          if (oa != ob) {
+            sub = oa ? a : b;
+            over = oa ? b : a;
+          } else {
+            sub = plates_[static_cast<std::size_t>(a)].age >= plates_[static_cast<std::size_t>(b)].age ? a : b;
+            over = sub == a ? b : a;
+          }
+          arc.subductingPlate = sub;
+          arc.overridingPlate = over;
+          D3 op = addVec(plates_[static_cast<std::size_t>(over)].seed, scaleVec(mid, -dot3(plates_[static_cast<std::size_t>(over)].seed, mid)));
+          const double ol = std::sqrt(dot3(op, op));
+          arc.sideSign = ol > 1.0e-9 && dot3(op, arc.normal) < 0.0 ? -1.0 : 1.0;
+        }
+        double rate = 0.0;
+        if (arc.style == PlateBoundaryStyle::Convergent) rate = std::max(conv, 0.40 * speed);
+        else if (arc.style == PlateBoundaryStyle::Divergent) rate = std::max(-conv, 0.40 * speed);
+        else rate = std::max(std::fabs(lat), 0.50 * speed);
+        const double floor = arc.rheology == FaultRheology::RateState ? std::max(2.0e-15, 4.0e-12 / radius_) : 1.0e-15;
+        arc.plateVelocityMps = std::max(rate / radius_, floor) * radius_;
+        arcs_.push_back(arc);
+      }
+    }
+  }
+  std::sort(arcs_.begin(), arcs_.end(), [](const PlateBoundaryArc& x, const PlateBoundaryArc& y) {
+    if (x.lengthM != y.lengthM) return x.lengthM > y.lengthM;
+    if (x.plateA != y.plateA) return x.plateA < y.plateA;
+    return x.plateB < y.plateB;
+  });
+  if (static_cast<int>(arcs_.size()) > params_.maxBoundaries) arcs_.resize(static_cast<std::size_t>(params_.maxBoundaries));
+  // A world with no convergent edge would have no slab: turn the edge that is closest to convergence into one.
+  bool anyConvergent = false;
+  for (const PlateBoundaryArc& q : arcs_) anyConvergent = anyConvergent || q.style == PlateBoundaryStyle::Convergent;
+  if (!anyConvergent && !arcs_.empty()) {
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < arcs_.size(); i++)
+      if (arcs_[i].convergenceMps > arcs_[best].convergenceMps) best = i;
+    PlateBoundaryArc& q = arcs_[best];
+    q.style = PlateBoundaryStyle::Convergent;
+    q.faultStyle = FaultStyle::Thrust;
+    q.rheology = FaultRheology::StickSlip;
+    q.amplitudeFrac = 0.012;
+    q.widthFrac = 0.050;
+    const bool oa = plates_[static_cast<std::size_t>(q.plateA)].oceanic, ob = plates_[static_cast<std::size_t>(q.plateB)].oceanic;
+    int sub, over;
+    if (oa != ob) {
+      sub = oa ? q.plateA : q.plateB;
+      over = oa ? q.plateB : q.plateA;
+    } else {
+      sub = plates_[static_cast<std::size_t>(q.plateA)].age >= plates_[static_cast<std::size_t>(q.plateB)].age ? q.plateA : q.plateB;
+      over = sub == q.plateA ? q.plateB : q.plateA;
+    }
+    q.subductingPlate = sub;
+    q.overridingPlate = over;
+    D3 op = addVec(plates_[static_cast<std::size_t>(over)].seed, scaleVec(q.mid, -dot3(plates_[static_cast<std::size_t>(over)].seed, q.mid)));
+    const double ol = std::sqrt(dot3(op, op));
+    q.sideSign = ol > 1.0e-9 && dot3(op, q.normal) < 0.0 ? -1.0 : 1.0;
+    q.plateVelocityMps = std::max(q.plateVelocityMps, 1.0e-15 * radius_);
+  }
+}
+
+void PlateTectonics::buildFaultsAndSlabs() {
+  faults_.clear();
+  slabs_.clear();
+  slabArc_.clear();
+  faults_.reserve(arcs_.size());
+  slabs_.reserve(arcs_.size());
+  for (std::size_t i = 0; i < arcs_.size(); i++) {
+    PlateBoundaryArc& arc = arcs_[i];
+    D3 strike0, dip0;
+    tangentFrame(arc.mid, strike0, dip0);
+    const D3 along = normalized(crossVec(arc.normal, arc.mid));
+    FaultGridParams gp;
+    gp.style = arc.faultStyle;
+    gp.rheology = arc.rheology;
+    gp.alongStrikePatches = std::clamp(static_cast<int>(std::lround(arc.lengthRad / 0.07)), 3, 10);
+    gp.patchLengthFraction = arc.lengthRad / gp.alongStrikePatches;
+    gp.downDipPatches = 5;
+    gp.downDipWidthFraction = 0.05;
+    gp.strikeAzimuth = std::atan2(dot3(along, dip0), dot3(along, strike0));
+    gp.plateVelocityFractionPerSecond = arc.plateVelocityMps / radius_;
+    gp.maxSubstepsPerStep = 1024;
+    arc.faultIndex = static_cast<int>(faults_.size());
+    faults_.emplace_back(*interior_, arc.mid, gp);
+    FaultSystem& f = faults_.back();
+    const double k = f.stiffnessPaPerM();
+    if (k > 0.0 && params_.initialStressFraction > 0.0) {
+      for (int j = 0; j < f.downDipPatches(); j++) {
+        for (int ii = 0; ii < f.alongStrikePatches(); ii++) {
+          const FaultPatch& p = f.patch(ii, j);
+          if (p.seismogenic) f.setPatchSlipDeficit(ii, j, params_.initialStressFraction * p.criticalShearPa / k);
+        }
+      }
+    }
+    if (arc.style == PlateBoundaryStyle::Convergent) {
+      const SubductionParams sp = smallWorldTectonicParams(radius_).slab;
+      arc.slabIndex = static_cast<int>(slabs_.size());
+      slabArc_.push_back(static_cast<int>(i));
+      slabs_.emplace_back(*interior_, arc.mid, sp);
+    }
+  }
+}
+
+int PlateTectonics::plateAt(const D3& dir) const {
+  if (plates_.empty()) return -1;
+  const D3 n = normalized(dir);
+  int best = 0;
+  double bd = dot3(n, plates_[0].seed);
+  for (std::size_t k = 1; k < plates_.size(); k++) {
+    const double d = dot3(n, plates_[k].seed);
+    if (d > bd) {
+      bd = d;
+      best = static_cast<int>(k);
+    }
+  }
+  return best;
+}
+
+D3 PlateTectonics::plateVelocityMps(int plate, const D3& at) const {
+  if (plate < 0 || plate >= plateCount()) return D3{};
+  const Plate& p = plates_[static_cast<std::size_t>(plate)];
+  return scaleVec(crossVec(p.eulerAxis, normalized(at)), p.angularSpeed * radius_);
+}
+
+bool PlateTectonics::oceanic(int plate) const {
+  return plate >= 0 && plate < plateCount() && plates_[static_cast<std::size_t>(plate)].oceanic;
+}
+
+int PlateTectonics::nearestFault(const D3& dir, double* angleRad) const {
+  int best = -1;
+  double ba = 0.0;
+  const D3 n = normalized(dir);
+  for (int i = 0; i < faultCount(); i++) {
+    const double a = std::acos(std::clamp(dot3(n, arcs_[static_cast<std::size_t>(i)].mid), -1.0, 1.0));
+    if (best < 0 || a < ba) {
+      best = i;
+      ba = a;
+    }
+  }
+  if (angleRad) *angleRad = ba;
+  return best;
+}
+
+int PlateTectonics::nearestSlab(const D3& dir, double* angleRad) const {
+  int best = -1;
+  double ba = 0.0;
+  const D3 n = normalized(dir);
+  for (int i = 0; i < slabCount(); i++) {
+    const double a = std::acos(std::clamp(dot3(n, arcs_[static_cast<std::size_t>(slabArc_[static_cast<std::size_t>(i)])].mid), -1.0, 1.0));
+    if (best < 0 || a < ba) {
+      best = i;
+      ba = a;
+    }
+  }
+  if (angleRad) *angleRad = ba;
+  return best;
+}
+
+void PlateTectonics::transferEventStress(const TectonicEvent& e) {
+  if (e.faultIndex < 0 || e.faultIndex >= faultCount()) return;
+  const FaultSystem& src = faults_[static_cast<std::size_t>(e.faultIndex)];
+  const PlateBoundaryArc& srcArc = arcs_[static_cast<std::size_t>(e.faultIndex)];
+  const double drop = std::clamp(src.stiffnessPaPerM() * e.quake.meanSlipM, 0.0, 2.0e9);
+  const double area = std::max(e.quake.areaM2, 1.0);
+  if (!(drop > 0.0)) return;
+  const double reach = 1.25 * radius_;
+  for (int j = 0; j < faultCount(); j++) {
+    if (j == e.faultIndex) continue;
+    FaultSystem& dst = faults_[static_cast<std::size_t>(j)];
+    bool touched = false;
+    for (int jj = 0; jj < dst.downDipPatches(); jj++) {
+      for (int ii = 0; ii < dst.alongStrikePatches(); ii++) {
+        const FaultPatch& p = dst.patch(ii, jj);
+        if (!p.seismogenic) continue;
+        const double angle = std::acos(std::clamp(dot3(srcArc.mid, p.direction), -1.0, 1.0));
+        const double r = angle * radius_;
+        if (r > reach) continue;
+        // Elastic stress change falls off as area / r^2 from the ruptured patch; a small structural factor keeps
+        // the hand-over modest so one quake nudges a neighbour's clock instead of breaking it instantly.
+        const double dtau = 0.05 * drop * area / (Pi * r * r + area);
+        if (!(dtau > 1.0e-6)) continue;
+        dst.addPatchShearStress(ii, jj, dtau);
+        touched = true;
+      }
+    }
+    if (touched) transfers_++;
+  }
+}
+
+void PlateTectonics::step(double dt) {
+  if (!(dt > 0.0) || !std::isfinite(dt)) return;
+  time_ += dt;
+  for (SubductingSlab& s : slabs_) s.step(dt);
+  std::vector<TectonicEvent> fresh;
+  for (int i = 0; i < faultCount(); i++) {
+    FaultSystem& f = faults_[static_cast<std::size_t>(i)];
+    const PlateBoundaryArc& arc = arcs_[static_cast<std::size_t>(i)];
+    const std::size_t before = f.earthquakes().size();
+    f.step(dt);
+    const std::vector<Earthquake>& eq = f.earthquakes();
+    for (std::size_t k = before; k < eq.size(); k++) {
+      TectonicEvent e;
+      e.feature = arc.style == PlateBoundaryStyle::Convergent ? TectonicFeature::ThrustStickSlip
+                  : arc.style == PlateBoundaryStyle::Divergent ? TectonicFeature::NormalStickSlip
+                                                              : TectonicFeature::StrikeSlipRateState;
+      e.style = arc.faultStyle;
+      e.rheology = arc.rheology;
+      e.quake = eq[k];
+      e.faultIndex = i;
+      fresh.push_back(e);
+    }
+  }
+  // Cross-fault stress transfer happens after every fault has stepped, so the result does not depend on fault order.
+  for (const TectonicEvent& e : fresh) {
+    pending_.push_back(e);
+    totalEvents_++;
+    transferEventStress(e);
   }
 }
 

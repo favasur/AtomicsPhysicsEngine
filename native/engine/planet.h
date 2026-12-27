@@ -352,6 +352,69 @@ inline Clime clime(D3 n) {
 // how far the top of the ice stands over the sea. Frozen water is ground to everything: you walk on it (earthAt)
 constexpr double ICE = 0.06;
 
+// Tectonic landforms on the survival planet (survival_tectonics.inc fills these from the sandbox plate model). Each
+// arc is a plate boundary on the unit sphere: start and end directions, style 0 convergent / 1 divergent / 2
+// transform, height and width as fractions of R, and the side (+1/-1) of the overriding plate for convergent arcs.
+// planetground.glsl has the same function (tectonicLift).
+constexpr int ARCS = 16;
+struct TectonicArc {
+  D3 a, b;
+  double style = 0, amp = 0, width = 0, side = 1;
+};
+inline int tectonicArcCount = 0;
+inline TectonicArc tectonicArcs[ARCS];
+inline double tectonicLift(D3 n, D3& og) {
+  if (!wild || tectonicArcCount <= 0) return 0.0;
+  double lift = 0.0;
+  D3 grad;
+  auto bell = [](double x, double c, double s, double& d) {
+    const double q = (x - c) / s, e = std::exp(-q * q);
+    d = -2.0 * q / s * e;
+    return e;
+  };
+  for (int k = 0; k < tectonicArcCount && k < ARCS; k++) {
+    const TectonicArc& t = tectonicArcs[k];
+    const D3 cr = cross(t.a, t.b);
+    const double cl = std::sqrt(dot(cr, cr));
+    if (!(cl > 1e-9)) continue;
+    const D3 v = cr * (1.0 / cl), t0 = cross(v, t.a);
+    const double L = std::atan2(dot(t.b, t0), dot(t.b, t.a));
+    if (!(L > 1e-6)) continue;
+    const double al = std::atan2(dot(n, t0), dot(n, t.a));
+    if (!(al > 0.0) || !(al < L)) continue;
+    const double margin = std::min(0.12 * L, 0.45), wa = step(0.0, margin, al), wb = step(0.0, margin, L - al), wIn = wa * wb;
+    if (!(wIn > 0.0) || !(t.width > 1e-6)) continue;
+    const double across = std::asin(std::clamp(dot(n, v), -1.0, 1.0)), u = across / t.width;
+    double f = 0.0, df = 0.0, d1, d2, d3;
+    if (t.style < 0.5) {
+      const double x = u * t.side;
+      const double ridge = bell(x, 0.55, 0.50, d1), foot = bell(x, 1.45, 0.80, d2), trench = bell(x, -0.40, 0.38, d3);
+      f = ridge + 0.30 * foot - 0.50 * trench;
+      df = (d1 + 0.30 * d2 - 0.50 * d3) * t.side;
+    } else if (t.style < 1.5) {
+      const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+      const double rift = bell(u, 0.0, 0.38, d1), sh = bell(au, 0.95, 0.50, d2);
+      f = -0.55 * rift + 0.35 * sh;
+      df = -0.55 * d1 + 0.35 * d2 * su;
+    } else {
+      const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+      const double tr = bell(u, 0.0, 0.28, d1), sh = bell(au, 0.70, 0.45, d2);
+      f = -0.15 * tr + 0.10 * sh;
+      df = -0.15 * d1 + 0.10 * d2 * su;
+    }
+    const double A = t.amp * R;
+    lift += A * wIn * f;
+    const double cosA = std::max(std::sqrt(std::max(0.0, 1.0 - dot(n, v) * dot(n, v))), 1e-3);
+    const D3 acrossDir = v * (1.0 / cosA);
+    const double tIn = std::clamp(al / margin, 0.0, 1.0), tOut = std::clamp((L - al) / margin, 0.0, 1.0);
+    const double dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
+    grad = grad + acrossDir * (A * wIn * df / t.width) + t0 * (A * f * dwIn);
+  }
+  grad = grad - n * dot(grad, n);
+  og = og + grad;
+  return lift;
+}
+
 // height of the untouched ground over the sea (m). broad: without the small bumps. bare: without waterfalls
 inline double height(D3 n, bool broad = false, bool bare = false) {
   if (columnWorld()) {
@@ -510,6 +573,8 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
       y += w * (3.6 * r * r - 1.1);
     }
   }
+  // plate boundaries: mountains over subduction zones, trenches beside them, rift valleys and transform troughs
+  y += tectonicLift(n, og);
   if (!bare)
     for (const Fall& q : falls) {
       double u, v;
@@ -606,9 +671,13 @@ struct Gpu {
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
   // then seasons: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain, two spare
   float build[24];
+  // tectonic landforms of the survival planet (tectonicArcs): 16 arcs, three vec4 each, and how many are used
+  float arc[48][4];
+  int32_t arcN[4];
 };
 
-static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96);
+static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96 +
+                              48 * 16 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1504,6 +1573,27 @@ struct World {
     for (int k = 0; k < 7; k++) g.build[4 + k] = (float)FPLANET[k];
     for (int k = 0; k < 3; k++) g.build[11 + k] = (float)FPLANET[15 + k];
     for (int k = 14; k < 24; k++) g.build[k] = 0.0f;
+    const int arcCount = wild && !body ? std::min(tectonicArcCount, ARCS) : 0;
+    g.arcN[0] = arcCount;
+    g.arcN[1] = g.arcN[2] = g.arcN[3] = 0;
+    for (int k = 0; k < ARCS * 3; k++)
+      for (int c = 0; c < 4; c++) g.arc[k][c] = 0.0f;
+    for (int k = 0; k < arcCount; k++) {
+      const TectonicArc& a = tectonicArcs[k];
+      float* base = g.arc[3 * k];
+      base[0] = (float)a.a.x;
+      base[1] = (float)a.a.y;
+      base[2] = (float)a.a.z;
+      base[3] = (float)a.style;
+      base[4] = (float)a.b.x;
+      base[5] = (float)a.b.y;
+      base[6] = (float)a.b.z;
+      base[7] = (float)a.side;
+      base[8] = (float)a.amp;
+      base[9] = (float)a.width;
+      base[10] = 0.0f;
+      base[11] = 0.0f;
+    }
     g.sea = (float)-datum;
     g.alt = (float)alt;
     g.y0 = -(float)std::sqrt(std::max(0.0, 1 - std::pow(R / (R + std::max(alt, 0.0)), 2)));
