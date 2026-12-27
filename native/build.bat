@@ -11,23 +11,23 @@ if not defined VCVARS ( echo Visual Studio 2022 C++ build tools not found. & exi
 call %VCVARS% >nul
 if not exist bin mkdir bin
 if not exist obj mkdir obj
-rem The planet (beach\): its shaders are compiled with the Vulkan SDK and put inside the program. -O0: the driver does the real
+rem The planet (engine\): its shaders are compiled with the Vulkan SDK and put inside the program. -O0: the driver does the real
 rem optimizing when the game starts; -O here only took minutes.
 if not defined VULKAN_SDK ( echo Vulkan SDK not found. & exit /b 1 )
 > obj\shaders.h echo #pragma once
 >> obj\shaders.h echo #include ^<cstdint^>
 >> obj\shaders.h echo namespace spv {
-for %%F in (beach\shaders\*.comp beach\shaders\*.vert beach\shaders\*.frag) do (
-  "%VULKAN_SDK%\Bin\glslc.exe" --target-env=vulkan1.3 -O0 -I beach\shaders -mfmt=c "%%F" -o "obj\%%~nxF.inc" || set BAD=1
+for %%F in (engine\shaders\*.comp engine\shaders\*.vert engine\shaders\*.frag) do (
+  "%VULKAN_SDK%\Bin\glslc.exe" --target-env=vulkan1.3 -O0 -I engine\shaders -mfmt=c "%%F" -o "obj\%%~nxF.inc" || set BAD=1
   set N=%%~nF_%%~xF
   set N=!N:_.=_!
   >> obj\shaders.h echo inline constexpr uint32_t !N![] =
   >> obj\shaders.h echo #include "%%~nxF.inc"
   >> obj\shaders.h echo ;
 )
-rem what draws the world, once more for shader packs: without light (beach\shaders\pack.glsl)
+rem what draws the world, once more for shader packs: without light (engine\shaders\pack.glsl)
 for %%F in (surface surffar body tree prop gear gear_build gear_metal gear_beast gear_home vox voxfar) do (
-  "%VULKAN_SDK%\Bin\glslc.exe" --target-env=vulkan1.3 -O0 -DPACK -I beach\shaders -mfmt=c beach\shaders\%%F.frag -o "obj\pack_%%F.frag.inc" || set BAD=1
+  "%VULKAN_SDK%\Bin\glslc.exe" --target-env=vulkan1.3 -O0 -DPACK -I engine\shaders -mfmt=c engine\shaders\%%F.frag -o "obj\pack_%%F.frag.inc" || set BAD=1
   >> obj\shaders.h echo inline constexpr uint32_t pack_%%F_frag[] =
   >> obj\shaders.h echo #include "pack_%%F.frag.inc"
   >> obj\shaders.h echo ;
@@ -38,13 +38,13 @@ rem the same shaders for DirectX 12 (some minutes the first time, later only wha
 where python >nul 2>nul || ( echo Python 3 is needed for the DirectX 12 and OpenGL shaders. & exit /b 1 )
 python ..\tools\dx12\translate.py obj || exit /b 1
 python ..\tools\opengl\translate.py obj || exit /b 1
-cl /nologo /c /O2 /std:c++20 /EHsc /W3 /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I "%VULKAN_SDK%\Include" /Foobj\ beach\dx12.cpp beach\gl.cpp || exit /b 1
-cl /nologo /c /O2 /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I sandbox /I dlss /I "%VULKAN_SDK%\Include" /Foobj\ beach\app.cpp || exit /b 1
+cl /nologo /c /O2 /std:c++20 /EHsc /W3 /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I "%VULKAN_SDK%\Include" /Foobj\ engine\dx12.cpp engine\gl.cpp || exit /b 1
+cl /nologo /c /O2 /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I sandbox /I dlss /I "%VULKAN_SDK%\Include" /Foobj\ engine\app.cpp || exit /b 1
 rem the pictures behind the start menu, and the recorded sounds (tools\pack_sounds.py)
 set REAL=
 if exist sound\real.pack set REAL=/dREAL_SOUNDS
 rc /nologo %REAL% /fo obj\menu.res menu\menu.rc || exit /b 1
-rem The headless sandbox module: pure C++ (no Vulkan or window dependency), used by the bridge in beach\sandbox.inc
+rem The headless sandbox module: pure C++ (no Vulkan or window dependency), used by the bridge in engine\sandbox.inc
 for %%F in (sandbox\adapter.cpp sandbox\cave_gen.cpp sandbox\crafting.cpp sandbox\edit_store.cpp sandbox\ephemeris.cpp sandbox\geology.cpp sandbox\interior.cpp sandbox\interaction.cpp sandbox\inventory.cpp sandbox\material_physics.cpp sandbox\power_grid.cpp sandbox\prospect.cpp sandbox\raycast.cpp sandbox\recipes.cpp sandbox\sandbox_file.cpp sandbox\trees.cpp sandbox\tunnel.cpp sandbox\tunnel_mesh.cpp sandbox\universe.cpp) do (
   cl /nologo /c /O2 /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I sandbox /Foobj\ "%%F" || exit /b 1
 )
