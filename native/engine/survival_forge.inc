@@ -604,6 +604,8 @@ const char* Game::goalWords() const {
 void Game::journalPage() {
   Sv& s = *surv;
   if (mapOpen) return mapPage();
+  tectonicsJournal();
+  ui.cy += 10;
   if (!s.pages) {
     ui.words("No pages yet. The Hollow Survey left them at their camps, in their ruins and by the ways into the caves.");
     return;

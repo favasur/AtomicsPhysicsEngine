@@ -3,7 +3,7 @@
 // composite, final. The pictures inside the pack lie as in OpenGL, the first row at the bottom.
 #pragma once
 // Part of the game's own namespace, as beach.h is; the reader (pack.h) is not.
-#include "../beach_globals.h"
+#include "../engine_globals.h"
 #include "../vk.h"
 
 namespace pack {

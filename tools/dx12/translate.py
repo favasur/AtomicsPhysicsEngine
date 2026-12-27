@@ -8,7 +8,7 @@ Usage: python translate.py OBJ    writes OBJ/dxil.pack and OBJ/shader_names.inc;
 """
 import concurrent.futures as cf, glob, hashlib, os, re, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', '..', 'native', 'beach', 'shaders')
+SRC = os.path.join(HERE, '..', '..', 'native', 'engine', 'shaders')
 BIN = os.path.join(os.environ['VULKAN_SDK'], 'Bin')
 KINDS = {'V4': 'v4_', 'U1': 'u1_', 'Store': 'store_'}
 

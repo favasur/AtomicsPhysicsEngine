@@ -12,6 +12,8 @@ sys.path.insert(0, os.path.join(HERE, '..', 'dx12'))
 sys.dont_write_bytecode = True
 import translate as dx  # noqa: E402
 
+# native/beach was renamed to native/engine; dx.SRC now points to native/engine/shaders
+
 STEP = {'v4_': '', 'u1_': ' * 4u', 'pairs_': ' * 2u'}  # how many of each fit into 16 bytes
 HOST = {'g_.UIV.x': 'ui_', 'g_.ST.x': 'st_'}
 BIND = {'V4_': 0, 'U1_': 1, 'Pairs_': 2, 'Store_': 3, 'Gear_': 4}

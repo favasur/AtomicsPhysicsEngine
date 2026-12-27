@@ -844,6 +844,7 @@ void Game::survive(float dt, const Input& mine) {
   flyThings(dt);
   forgeTick(dt);
   powerTick(dt);
+  tectonicsTick(dt);  // the geological clock: slab sinking, faults loading and snapping, felt earthquakes
   const Vec3 e = s.inCave ? s.caveEye : eye;
   // lumps of rock you walk over go into the bag
   for (Sv::Lump& o : s.lumps)
