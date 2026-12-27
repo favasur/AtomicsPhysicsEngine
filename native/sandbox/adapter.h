@@ -5,8 +5,14 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace sandbox {
+
+// Headless home-planet radius for world creation (metres); the future start-menu slider uses the same engine setter.
+double homePlanetRadius();
+void setHomePlanetRadius(double meters);
+std::string homePlanetSaveName();
 
 // A point in planet space: unit direction from the globe middle and height over the sea (metres).
 struct PlanetAnchor {
@@ -36,6 +42,8 @@ class WorldAdapter {
 
   virtual int body() const = 0;                  // 0 planet, 1 moon
   virtual double radius() const = 0;             // metres
+  // 0 means the legacy default planet seed; a nonzero seed selects a catalog planet.
+  virtual uint64_t planetSeed() const { return 0; }
   virtual ChartFrame chartOf(const PlanetAnchor& a) const = 0;
   virtual PlanetAnchor anchorAt(const ChartFrame& chart, double x, double z, double height) const = 0;
   virtual LocalPoint toLocal(const PlanetAnchor& a) const = 0;
@@ -52,6 +60,7 @@ class AnalyticAdapter final : public WorldAdapter {
   explicit AnalyticAdapter(int body = 0);
   int body() const override;
   double radius() const override;
+  uint64_t planetSeed() const override;
   ChartFrame chartOf(const PlanetAnchor& a) const override;
   PlanetAnchor anchorAt(const ChartFrame& chart, double x, double z, double height) const override;
   LocalPoint toLocal(const PlanetAnchor& a) const override;
@@ -64,5 +73,9 @@ class AnalyticAdapter final : public WorldAdapter {
   void use() const;
   int body_ = 0;
 };
+
+// Switch the active procedural planet to a catalog specification. This changes the terrain seed and home radius.
+void activatePlanet(uint64_t planetSeed, double radius, double surfaceGravity);
+uint64_t activePlanetSeed();
 
 }  // namespace sandbox

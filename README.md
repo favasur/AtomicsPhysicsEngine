@@ -2,11 +2,15 @@
 
 A physics sandbox on a whole planet, written from scratch in C++ with its own Vulkan renderer. Walk on the beach, dig the sand, pick up the sea and throw it, blow things up, then take off, fly through the clouds and out into space, and land anywhere else on the globe.
 
+The game is infinite at both ends of scale. On the micro side, dive into anything you look at, from stone and water down through cells, molecules and atoms to grains one Planck length across. On the macro side, leave the planet and fly on into open space, with the moon, Rime and Ember hanging in the same sky. Nothing is stored as a fixed map or a fixed grid: the land, the sky and the dive scenes are worked out by formulas wherever you go.
+
 No game engine and no physics library: the renderer, the water, sand and rigid body physics, the clouds and the planet are all in `native/`.
 
 ![The planet from space](docs/images/space.jpg)
 
 ## What you can do
+
+- **Infinite on both micro and macro scales.** The scale never stops at a map wall or a fixed zoom level. Look at a stone, a leaf, a drop of sea or a crate, choose the Planck dive power and press Y: the game keeps going down through grains, cells, molecules, atoms and nuclei until you reach one Planck length (10⁻³⁵ m). W or the left mouse button goes deeper, S or the right mouse button goes back, and Y takes you out. Fly the other way, up out of the air, and space is open without a far wall: the home planet, the moon, Rime and Ember all hang in one sky, and you can fly between them yourself or pick one from the Worlds page.
 
 - **Water you can hold.** The sea near you is simulated on the GPU. Hold the left mouse button to lift a ball of water out of it, stretch it, drop it or throw it. Waves break on the shore and push things around.
 
@@ -26,7 +30,7 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![Dragging a cloud over the sea](docs/images/cloud_drag.jpg)
   ![The curve of the planet under the clouds](docs/images/clouds.jpg)
 
-- **A whole globe.** Beaches, dunes, coves, fields, mountains with snow, and waterfalls, on a planet of 120 km radius. Fly up and watch the horizon curve.
+- **A whole globe.** Beaches, dunes, coves, fields, mountains with snow, and waterfalls, on a home planet of 600 km radius by default. Continents and the seas between them grow wider in proportion with the radius. The land is a smooth form, not blocks: hills roll into beaches and mountain slopes. Fly up and watch the horizon curve.
 
   ![The beach where you start](docs/images/beach.jpg)
   ![In the wood](docs/images/wood.jpg)
@@ -44,7 +48,7 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![The planet in the moon's sky](docs/images/moon_planet.jpg)
   ![A beach ball and tools on the moon](docs/images/moon_ball.jpg)
 
-- **43 powers.** Black hole, tornado, volcano, flood, earthquake, meteors, a nuke, zero gravity, frozen time. Tab lists them all, Y uses the one you have.
+- **43 powers.** Black hole, tornado, volcano, flood, earthquake, meteors, a nuke, zero gravity, frozen time, and the Planck dive. Tab lists them all, Y uses the one you have.
 
   ![A black hole over the sand](docs/images/power_blackhole.jpg)
   ![A volcano on the beach](docs/images/power_volcano.jpg)
@@ -65,7 +69,7 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![Carving a spear](docs/images/survival_carving.jpg)
   ![A ruin in the wood](docs/images/survival_ruin.jpg)
 
-- **Two voxel planets.** Rime, a world of ice, and Ember, a hot one. You reach them through space like the moon.
+- **Rime and Ember.** Two more worlds in the same sky. Rime is a frozen world of smooth ice, snow, pines and floating land. Ember is a hot world of smooth basalt and ash, with lava lakes and volcanoes. On Ember, lava sets grass, wood and trees alight, turns them to charred ground and crust, and makes steam where it meets water. You reach both through space, like the moon.
 
 ## Play it
 

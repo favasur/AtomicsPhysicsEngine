@@ -7,6 +7,13 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Release 26.26: seasons, UTC clock, 600 km planet, Ember polish", nullptr },
+  { "Seasons and UTC clock",
+    "A Gregorian UTC calendar drives seasonal sun angle, air temperature, snow cover, freeze and foliage shader effects. Clock sync settings let the clock follow the real world or run on its own. Survival night and sleep now respond to the season and the hour." },
+  { "Home planet at 600 km",
+    "The home planet scales to a 600 km default radius with runtime radius scaling, and the groundwork for a deterministic procedural planet catalog is in place. Ember grass fire and voxel surface lighting are refined." },
+  { "Engine folder rename",
+    "native/beach is now native/engine, and all includes across the engine and sandbox follow the rename." },
   { "Version 1.10: the Construction Update", nullptr },
   { "Furnish your house",
     "33 new things to build in Survival: chairs and beds, shelves and tool racks that show what is on them, rugs, jugs, lanterns, "
@@ -20,7 +27,7 @@ static constexpr News NEWS[] = {
   { "Crash repaired", "Changing the interface size or the size of the window could end the game." },
   { "Version 1.9.2", nullptr },
   { "The Sandbox planet is back to its old size",
-    "120 km in radius, as before 1.9, with everything nearer. The world you had before 1.9 is there again." },
+    "600 km in radius, with continents and their gaps scaled in proportion. The world you had before 1.9 is there again." },
   { "Version 1.9.1", nullptr },
   { "Window or full screen", "Under Settings, Picture: play in a window, in a borderless window or in full screen." },
   { "Version 1.9: Survival grows up", nullptr },

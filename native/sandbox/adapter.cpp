@@ -24,7 +24,7 @@
 
 // Reuse the engine's double-precision planet formulas. planet.h is not self-contained, so the standard headers above come
 // first. planet.h is read here only; nothing in native/beach is changed.
-#include "../beach/planet.h"
+#include "../engine/planet.h"
 
 namespace sandbox {
 namespace {
@@ -51,6 +51,15 @@ void put(double to[3], planet::D3 v) {
 
 }  // namespace
 
+double homePlanetRadius() { return planet::worldRadius; }
+
+void setHomePlanetRadius(double meters) { planet::setWorldRadius(meters); }
+
+std::string homePlanetSaveName() {
+  const std::wstring wide = planet::saveFile();
+  return std::string(wide.begin(), wide.end());
+}
+
 AnalyticAdapter::AnalyticAdapter(int body) : body_(body) {}
 
 void AnalyticAdapter::use() const {
@@ -63,6 +72,16 @@ double AnalyticAdapter::radius() const {
   use();
   return planet::R;
 }
+
+uint64_t AnalyticAdapter::planetSeed() const { return planet::worldSeed; }
+
+void activatePlanet(uint64_t planetSeed, double radius, double surfaceGravity) {
+  planet::setWorldSeed(planetSeed);
+  if (std::isfinite(radius) && radius > 0.0) planet::setWorldRadius(radius);
+  if (std::isfinite(surfaceGravity) && surfaceGravity > 0.0) planet::RB[0] = radius;
+}
+
+uint64_t activePlanetSeed() { return planet::worldSeed; }
 
 ChartFrame AnalyticAdapter::chartOf(const PlanetAnchor& a) const {
   use();
