@@ -15,6 +15,7 @@ add_library(sandbox STATIC
   recipes.cpp
   sandbox_file.cpp
   seasons.cpp
+  tectonics.cpp
   trees.cpp
   tunnel.cpp
   tunnel_mesh.cpp

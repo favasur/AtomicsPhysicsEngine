@@ -22,6 +22,7 @@
 #include "ephemeris.h"
 #include "geology.h"
 #include "interaction.h"
+#include "interior.h"
 #include "inventory.h"
 #include "material.h"
 #include "power_grid.h"
@@ -30,6 +31,7 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "seasons.h"
+#include "tectonics.h"
 #include "trees.h"
 #include "tunnel.h"
 #include "tunnel_mesh.h"
@@ -6219,6 +6221,658 @@ void testSeasons() {
         "high latitude winter is below freezing");
 }
 
+void testFaultBrittleFailure() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  constexpr double Deg = Pi / 180.0;
+
+  // Mohr-Coulomb: tau_crit = C + mu_s * max(0, sigma_n - P_f).
+  check(near(coulombCriticalShearPa(10.0e6, 0.6, 100.0e6, 20.0e6), 58.0e6, 1e-6),
+        "Mohr-Coulomb critical shear is cohesion plus friction times effective normal stress");
+  check(near(coulombCriticalShearPa(5.0e6, 0.85, 40.0e6, 50.0e6), 5.0e6, 1e-6),
+        "pore pressure above the normal stress clamps the friction term to zero");
+  check(near(coulombCriticalShearPa(0.0, 0.0, 100.0e6, 0.0), 0.0, 1e-9),
+        "a frictionless cohesionless fault has no shear strength");
+
+  // Anderson classification from the ordered principal compressive stresses.
+  check(andersonFaultStyle(90.0e6, 60.0e6, 30.0e6) == FaultStyle::Normal,
+        "vertical sigma_1 gives a normal fault");
+  check(andersonFaultStyle(10.0e6, 60.0e6, 30.0e6) == FaultStyle::Thrust,
+        "vertical sigma_3 gives a thrust fault");
+  check(andersonFaultStyle(45.0e6, 60.0e6, 30.0e6) == FaultStyle::StrikeSlip,
+        "vertical sigma_2 gives a strike-slip fault");
+  check(andersonFaultStyle(60.0e6, 60.0e6, 30.0e6) == FaultStyle::Normal &&
+            andersonFaultStyle(30.0e6, 60.0e6, 30.0e6) == FaultStyle::Thrust,
+        "Anderson boundaries follow the ordered principal stresses");
+  check(std::string(faultStyleName(FaultStyle::Normal)) == "normal" &&
+            std::string(faultStyleName(FaultStyle::Thrust)) == "thrust" &&
+            std::string(faultStyleName(FaultStyle::StrikeSlip)) == "strike-slip" &&
+            std::string(faultRheologyName(FaultRheology::StickSlip)) == "stick-slip" &&
+            std::string(faultRheologyName(FaultRheology::RateState)) == "rate-and-state",
+        "fault style and rheology names are stable");
+
+  const double theta = andersonThetaRadians(0.6);
+  check(near(theta, 0.5 * std::atan(1.0 / 0.6), 1e-12), "theta = 0.5 atan(1/mu_s)");
+  check(near(theta / Deg, 29.518, 0.01), "theta is about 30 degrees for mu_s = 0.6");
+  check(near(andersonDipRadians(FaultStyle::Normal, 0.6), 90.0 * Deg - theta, 1e-12) &&
+            andersonDipRadians(FaultStyle::Normal, 0.6) > 59.0 * Deg &&
+            andersonDipRadians(FaultStyle::Normal, 0.6) < 61.0 * Deg,
+        "normal faults dip steeply, about 60 degrees from horizontal");
+  check(near(andersonDipRadians(FaultStyle::Thrust, 0.6), theta, 1e-12) &&
+            andersonDipRadians(FaultStyle::Thrust, 0.6) > 29.0 * Deg &&
+            andersonDipRadians(FaultStyle::Thrust, 0.6) < 31.0 * Deg,
+        "thrust faults dip shallowly, about 30 degrees from horizontal");
+  check(near(andersonDipRadians(FaultStyle::StrikeSlip, 0.6), 90.0 * Deg, 1e-12),
+        "strike-slip faults are vertical");
+  check(near(andersonThetaRadians(0.0), 0.5 * std::atan(1.0 / 1e-4), 1e-12) &&
+            near(andersonThetaRadians(1e-9), 0.5 * std::atan(1.0 / 1e-4), 1e-12),
+        "theta clamps tiny friction to 1e-4");
+  check(andersonThetaRadians(0.85) < andersonThetaRadians(0.6), "higher friction makes theta smaller");
+
+  // Ductile dislocation creep and the brittle-ductile cap.
+  check(near(ductileShearStrengthPa(DuctileReferenceTemperatureK), DuctileReferenceStrengthPa, 1e-6),
+        "ductile reference strength is 50 MPa at 450 C and 1e-15 /s");
+  check(ductileShearStrengthPa(573.15) > 200.0e6 && ductileShearStrengthPa(723.15) < 200.0e6,
+        "a 200 MPa crustal fault is brittle at 300 C and ductile-creeping at 450 C");
+  check(ductileShearStrengthPa(1073.15) < 1.0e5, "hot rock is much weaker in ductile creep");
+  check(near(ductileShearStrengthPa(723.15, 1.0e-13) / ductileShearStrengthPa(723.15, 1.0e-15),
+             std::pow(100.0, 1.0 / DuctileStressExponent), 1e-9),
+        "ductile strength follows the power-law strain-rate exponent 1/n");
+  double loT = 573.15, hiT = 723.15;
+  for (int i = 0; i < 80; i++) {
+    const double mid = 0.5 * (loT + hiT);
+    if (ductileShearStrengthPa(mid) > 200.0e6) {
+      loT = mid;
+    } else {
+      hiT = mid;
+    }
+  }
+  check(0.5 * (loT + hiT) > 573.15 + 50.0 && 0.5 * (loT + hiT) < 723.15 - 10.0,
+        "the 200 MPa brittle-ductile crossover sits inside the 300-450 C band");
+  check(near(brittleDuctileShearStrengthPa(200.0e6, 573.15), 200.0e6, 1e-6) &&
+            near(brittleDuctileShearStrengthPa(200.0e6, 1000.0), ductileShearStrengthPa(1000.0), 1e-6),
+        "tau_max is the smaller of Coulomb and ductile strength");
+
+  check(near(effectiveNormalStressPa(100.0e6, 0.4), 60.0e6, 1e-6) &&
+            near(effectiveNormalStressPa(-5.0e6, 0.4), 0.0, 1e-9) &&
+            near(effectiveNormalStressPa(100.0e6, 5.0), 0.0, 1e-9),
+        "effective normal stress clamps the pore pressure ratio and negative stress");
+
+  // Depth-dependent cutoff from the interior temperature profile T(x).
+  RadiusWorld world(600000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  check(near(interior.radiusM(), 600000.0, 1e-9), "the interior reports the 600 km test radius");
+  const D3 center = dir3(0.94, 0.25, -0.2);
+  double bdtDepthM = -1.0, bdtTempK = 0.0;
+  bool previouslyBrittle = true, capOk = true;
+  for (int k = 0; k <= 200; k++) {
+    const double depthM = (0.0005 + 0.02 * (static_cast<double>(k) / 200.0)) * interior.radiusM();
+    const InteriorSample s = interior.sampleInterior(center, depthM);
+    const double crit = coulombCriticalShearPa(10.0e6, 0.6, s.pressurePa, 0.4 * s.pressurePa);
+    const double duct = ductileShearStrengthPa(s.temperatureK);
+    const double cap = brittleDuctileShearStrengthPa(crit, s.temperatureK);
+    if (std::fabs(cap - std::min(crit, duct)) > 1e-6 * std::max(1.0, cap)) capOk = false;
+    const bool brittle = crit <= duct;
+    if (previouslyBrittle && !brittle) {
+      bdtDepthM = depthM;
+      bdtTempK = s.temperatureK;
+    }
+    previouslyBrittle = brittle;
+  }
+  check(capOk, "tau_max is continuous and equals min(tau_crit, tau_ductile) at every sampled depth");
+  check(bdtDepthM > 0.0 && bdtDepthM < 0.02 * interior.radiusM(),
+        "the crust crosses from brittle to ductile inside the top 2% of the radius");
+  check(bdtTempK >= 573.15 && bdtTempK <= 723.15 + 5.0,
+        "the brittle-ductile transition sits near the 300-450 C window");
+  const InteriorSample deep = interior.sampleInterior(center, 0.03 * interior.radiusM());
+  const double deepCrit = coulombCriticalShearPa(10.0e6, 0.6, deep.pressurePa, 0.4 * deep.pressurePa);
+  check(deep.temperatureK > 1000.0 && deepCrit > ductileShearStrengthPa(deep.temperatureK),
+        "hot mantle rock is capped by ductile flow, not brittle friction");
+}
+
+void testSubductionPhysics() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  constexpr double YearS = 365.25 * 86400.0;
+
+  check(lithosphereThicknessM(0.0) == 0.0 && lithosphereThicknessM(-1.0e12) == 0.0,
+        "zero or negative lithosphere age has no cooled thickness");
+  const double age = 80.0e6 * YearS;
+  const double hExpected = 2.32 * std::sqrt(1.0e-6 * age);
+  check(near(lithosphereThicknessM(age), hExpected, 1e-6), "half-space cooling h = 2.32 sqrt(kappa t)");
+  check(near(lithosphereThicknessM(4.0 * age), 2.0 * lithosphereThicknessM(age), 1e-3),
+        "four times the age doubles the lithosphere thickness");
+  check(near(lithosphereThicknessM(age, 4.0e-6), 2.0 * lithosphereThicknessM(age, 1.0e-6), 1e-3),
+        "four times the diffusivity doubles the lithosphere thickness");
+
+  // Slab pull: delta_rho = rho_m alpha delta_T; F_sp = delta_rho g h L sin(dip).
+  const double deltaRho = 3300.0 * 3.0e-5 * 900.0;
+  const double pull = slabPullForcePerM(3300.0, 3.0e-5, 900.0, 9.8, 1.0e5, 2.0e5, 0.5 * Pi);
+  check(near(pull / (deltaRho * 9.8 * 1.0e5 * 2.0e5), 1.0, 1e-12), "slab pull follows delta_rho g h L sin(dip)");
+  check(slabPullForcePerM(3300.0, 3.0e-5, 900.0, 9.8, 1.0e5, 2.0e5, 0.0) == 0.0,
+        "a horizontal slab has no slab pull");
+  check(slabPullForcePerM(3300.0, 3.0e-5, 900.0, 9.8, 1.0e5, 2.0e5, 0.25 * Pi) < pull,
+        "slab pull grows with the dip sine");
+  check(slabPullForcePerM(3300.0, 3.0e-5, 1800.0, 9.8, 1.0e5, 2.0e5, 0.5 * Pi) == 2.0 * pull,
+        "slab pull is linear in the temperature contrast");
+  check(slabPullForcePerM(0.0, 3.0e-5, 900.0, 9.8, 1e5, 2e5, 0.5 * Pi) == 0.0 &&
+            slabPullForcePerM(3300.0, 3.0e-5, -5.0, 9.8, 1e5, 2e5, 0.5 * Pi) == 0.0,
+        "a slab with no negative buoyancy has no pull");
+
+  // Bending resistance ~ E h^3 / R_b^3 and viscous sinking speed.
+  const double bend = bendingResistancePerM(70.0e9, 1.0e5, 1.0e6, 0.01);
+  check(near(bend / (0.01 * 70.0e9 * std::pow(1.0e5, 3) / std::pow(1.0e6, 3)), 1.0, 1e-12),
+        "bending resistance follows E h^3 / R_b^3");
+  check(near(bendingResistancePerM(70.0e9, 2.0e5, 1.0e6, 0.01) / bend, 8.0, 1e-9) &&
+            near(bendingResistancePerM(70.0e9, 1.0e5, 2.0e6, 0.01) / bend, 0.125, 1e-9) &&
+            bendingResistancePerM(70.0e9, 0.0, 1.0e6, 0.01) == 0.0,
+        "bending resistance is cubic in thickness and inverse cubic in bend radius");
+  check(sinkingSpeedMps(1.0e12, 2.0e12, 1.0e21) == 0.0,
+        "a slab whose pull cannot beat bending does not sink");
+  check(near(sinkingSpeedMps(5.0e12, 1.0e12, 1.0e21), 4.0e-9, 1e-20) &&
+            near(sinkingSpeedMps(5.0e12, 1.0e12, 1.0e21, 2.0), 2.0e-9, 1e-20),
+        "sinking speed balances pull minus bending against c_d eta");
+  check(near(sinkingSpeedMps(1.0e12, 0.0, 0.0) / (1.0e12 / 1.0e-6), 1.0, 1e-12),
+        "slab drag denominator never drops below 1e-6 Pa s");
+
+  RadiusWorld world(600000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const D3 trench = dir3(0.2, 0.9, -0.3);
+
+  SubductionParams oldParams;  // defaults: 80 Myr old lithosphere, 45 degree dip, 600 km world
+  SubductingSlab oldSlab(interior, trench, oldParams);
+  check(near(oldSlab.radiusM(), 600000.0, 1e-9), "the slab uses the interior radius");
+  check(near(oldSlab.dipRadians(), 0.25 * Pi, 1e-12), "the slab dip is the requested 45 degrees");
+  check(near(oldSlab.slabThicknessM(), lithosphereThicknessM(oldParams.thermalAgeSeconds), 1e-6),
+        "the slab thickness comes from the thermal age");
+  check(oldSlab.nodeCount() > 0 && oldSlab.slabLengthM() > 0.0, "the slab starts with tracked nodes");
+  check(oldSlab.node(0).downDipM < oldSlab.node(oldSlab.nodeCount() - 1).downDipM &&
+            oldSlab.node(0).depthM < oldSlab.node(oldSlab.nodeCount() - 1).depthM,
+        "slab nodes run down-dip from the trench and get deeper");
+
+  const double deepLimit = oldSlab.deepQuakeDepthLimitM();
+  check(near(deepLimit / oldSlab.radiusM(), SlabDeepQuakeDepthFraction, 1e-12) &&
+            near(deepLimit, SlabDeepQuakeDepthFraction * 600000.0, 1e-6),
+        "the Wadati-Benioff depth limit is the 660 km Earth fraction of the planet radius");
+  bool nodeOk = true, anyDeep = false, anyDeepMantle = false;
+  double lastPressure = -1.0;
+  for (const SlabNode& n : oldSlab.nodes()) {
+    if (!near(n.normalizedDepth, n.depthM / oldSlab.radiusM(), 1e-12)) nodeOk = false;
+    if (!near(n.depthM, n.downDipM * std::sin(oldSlab.dipRadians()), 1e-6)) nodeOk = false;
+    if (!near(n.criticalShearPa, coulombCriticalShearPa(10.0e6, 0.6, n.pressurePa, 0.4 * n.pressurePa), 1e-6)) {
+      nodeOk = false;
+    }
+    const double ductileSlab = ductileShearStrengthPa(n.slabTemperatureK, DuctileReferenceStrainRatePerS);
+    if (!near(n.shearStrengthPa, std::min(n.criticalShearPa, ductileSlab), 1e-6)) nodeOk = false;
+    const bool insideLimit = n.depthM <= deepLimit;
+    if (n.brittle != (insideLimit && ductileSlab >= n.criticalShearPa)) nodeOk = false;
+    if (n.surroundingBrittle !=
+        (ductileShearStrengthPa(n.ambientTemperatureK, DuctileReferenceStrainRatePerS) >= n.criticalShearPa)) {
+      nodeOk = false;
+    }
+    if (n.deepQuake != (n.brittle && !n.surroundingBrittle)) nodeOk = false;
+    if (n.deepQuake) {
+      anyDeep = true;
+      if (n.depthM > 0.05 * oldSlab.radiusM()) anyDeepMantle = true;
+      if (!n.brittle || n.surroundingBrittle || !(n.slabTemperatureK < n.ambientTemperatureK)) nodeOk = false;
+      if (n.depthM > deepLimit) nodeOk = false;
+    }
+    if (n.depthM > 0.02 * oldSlab.radiusM() && n.pressurePa <= lastPressure) nodeOk = false;
+    lastPressure = n.pressurePa;
+  }
+  check(nodeOk, "slab node strengths, temperatures and deep-quake flags follow the interior profile");
+  check(anyDeep && anyDeepMantle,
+        "the cold slab core stays brittle in ductile mantle: Wadati-Benioff deep-focus earthquakes");
+  check(oldSlab.maxBrittleDepthM() > 0.5 * deepLimit && oldSlab.maxBrittleDepthM() <= deepLimit + 1e-6,
+        "cold-slab seismicity reaches down to the 660 km-equivalent depth limit");
+  check(oldSlab.trenchCoreTemperatureK() < interior.sampleInterior(trench, oldParams.mantleReferenceDepthFraction * 600000.0).temperatureK,
+        "the slab enters the trench colder than the surrounding mantle");
+
+  // Old oceanic lithosphere is thick, cold and heavy; young lithosphere is thin, warm and resists sinking.
+  SubductionParams youngParams = oldParams;
+  youngParams.thermalAgeSeconds = 2.0e6 * YearS;
+  SubductingSlab youngSlab(interior, trench, youngParams);
+  check(youngSlab.slabThicknessM() < 0.25 * oldSlab.slabThicknessM(), "young lithosphere is much thinner");
+  const double mantleRefK =
+      interior.sampleInterior(trench, oldParams.mantleReferenceDepthFraction * 600000.0).temperatureK;
+  check(oldSlab.trenchCoreTemperatureK() < 0.5 * mantleRefK && youngSlab.trenchCoreTemperatureK() > 0.9 * mantleRefK &&
+            oldSlab.trenchCoreTemperatureK() < youngSlab.trenchCoreTemperatureK(),
+        "old slab enters cold while the young slab enters close to ambient mantle temperature");
+  check(oldSlab.slabPullForcePerM() > 20.0 * youngSlab.slabPullForcePerM(), "the old dense slab pulls much harder");
+  check(oldSlab.sinkingSpeedMps() > 0.0 && oldSlab.sinkingSpeedMps() > 20.0 * youngSlab.sinkingSpeedMps(),
+        "old lithosphere sinks readily while young crust resists subduction");
+  check(oldSlab.bendingResistancePerM() < oldSlab.slabPullForcePerM(),
+        "slab pull beats bending for an old slab");
+
+  // Stepping moves the slab down dip, feeds the trench and respects the length cap.
+  const double dt = 3.0e11;  // ~9500 years, about one node spacing of advance
+  const double startSink = oldSlab.sinkingSpeedMps();
+  const int startNodes = oldSlab.nodeCount();
+  const double frontDepthBefore = oldSlab.node(0).depthM;
+  const double expectedBack = oldSlab.node(oldSlab.nodeCount() - 1).downDipM + startSink * dt;
+  oldSlab.step(dt);
+  check(near(oldSlab.slabLengthM(), expectedBack, 1e-2),
+        "stepping the slab advances its down-dip length at the sinking speed");
+  check(oldSlab.nodeCount() >= startNodes && oldSlab.node(0).depthM > frontDepthBefore,
+        "stepping feeds the trench with new cold nodes ahead of the old front");
+  bool ordered = true;
+  for (int i = 1; i < oldSlab.nodeCount(); i++) {
+    if (!(oldSlab.node(i).downDipM > oldSlab.node(i - 1).downDipM)) ordered = false;
+  }
+  check(ordered, "slab nodes stay ordered after stepping");
+  const double lengthBefore = oldSlab.slabLengthM();
+  oldSlab.step(0.0);
+  oldSlab.step(-1.0e10);
+  oldSlab.step(std::numeric_limits<double>::quiet_NaN());
+  check(oldSlab.slabLengthM() == lengthBefore, "zero, negative or NaN slab steps are ignored");
+  const SlabNode mid = oldSlab.node(oldSlab.nodeCount() / 2);
+  const SlabNode found = oldSlab.stateAtDepth(mid.depthM);
+  check(found.brittle == mid.brittle && near(found.downDipM, mid.downDipM, 1e-9) &&
+            near(found.slabTemperatureK, mid.slabTemperatureK, 1e-9),
+        "stateAtDepth returns the tracked node nearest that depth");
+  const SlabNode none = oldSlab.stateAtDepth(-5.0);
+  check(!none.brittle && !none.deepQuake, "stateAtDepth returns a non-brittle default outside the slab");
+
+  // A single enormous step must not empty the slab; it re-seeds nodes at the trench.
+  SubductionParams fastParams = oldParams;
+  fastParams.mantleViscosityPaS = 1.0e19;
+  SubductingSlab fastSlab(interior, trench, fastParams);
+  fastSlab.step(1.0e14);
+  ordered = true;
+  for (int i = 1; i < fastSlab.nodeCount(); i++) {
+    if (!(fastSlab.node(i).downDipM > fastSlab.node(i - 1).downDipM)) ordered = false;
+  }
+  check(fastSlab.nodeCount() > 0 && ordered &&
+            fastSlab.slabLengthM() <= fastParams.maxLengthFraction * 600000.0 + 1.0,
+        "one huge slab step keeps ordered nodes between the trench and the maximum length");
+  fastSlab.step(1.0e10);
+  check(fastSlab.nodeCount() > 0, "the slab keeps evolving after a huge step");
+
+  // Dip clamping and the explicit-dip overload.
+  SubductingSlab steep(interior, trench, 3.0);
+  SubductingSlab flat(interior, trench, -1.0);
+  SubductionParams gentleParams = oldParams;
+  gentleParams.dipRadians = 0.5;
+  SubductingSlab gentle(interior, trench, gentleParams);
+  check(near(steep.dipRadians(), 0.5 * Pi, 1e-12) && flat.dipRadians() > 0.0 &&
+            flat.dipRadians() < 0.01 && near(gentle.dipRadians(), 0.5, 1e-12),
+        "slab dip is clamped to (0, pi/2] and the constructor dip is respected");
+}
+
+void testEarthquakeCycle() {
+  using namespace sandbox;
+
+  // Seismic moment and moment magnitude.
+  check(near(seismicMomentNm(30.0e9, 2.0e6, 1.5), 9.0e16, 1.0), "seismic moment M0 = G A D");
+  check(seismicMomentNm(-1.0, 1.0, 1.0) == 0.0 && seismicMomentNm(30.0e9, 0.0, 1.0) == 0.0,
+        "seismic moment clamps non-physical negative or zero inputs");
+  check(near(momentMagnitude(1.0e16), (2.0 / 3.0) * 16.0 - 6.07, 1e-12),
+        "moment magnitude Mw = 2/3 log10(M0) - 6.07");
+  check(near(momentMagnitude(0.0), -6.07, 1e-12) && near(momentMagnitude(-5.0), -6.07, 1e-12),
+        "Mw floors M0 at 1 N m so log10 stays finite");
+
+  RadiusWorld world(600000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const D3 center = dir3(0.95, 0.22, -0.18);
+  const double R = interior.radiusM();
+
+  // Fault grid layout and patch properties come from normalized lengths and sampleInterior.
+  FaultGridParams gp;
+  gp.initialSlipDeficitFraction = 1.0e-6;
+  FaultSystem fs(interior, center, gp);
+  check(fs.patchCount() == 70 && fs.alongStrikePatches() == 7 && fs.downDipPatches() == 10,
+        "the default fault is a 7 by 10 patch grid");
+  check(near(fs.dipRadians(), andersonDipRadians(FaultStyle::Thrust, 0.6), 1e-12),
+        "the thrust fault system uses the Anderson dip");
+  check(near(fs.alongStrikeLengthM(), 7 * 0.025 * R, 1e-6) && near(fs.downDipWidthM(), 0.05 * R, 1e-6) &&
+            near(fs.plateVelocityMps(), 2.5e-16 * R, 1e-20) &&
+            near(fs.stiffnessPaPerM() * 0.025 * R, 30.0e9, 1e-2),
+        "along-strike length, down-dip width, plate rate and stiffness are normalized by the radius");
+  const FaultPatch& p0 = fs.patch(3, 0);
+  const FaultPatch& p9 = fs.patch(3, 9);
+  const InteriorSample s0 = interior.sampleInterior(p0.direction, p0.depthM);
+  check(near(p0.normalStressPa, s0.pressurePa, 1e-6) && near(p0.temperatureK, s0.temperatureK, 1e-9) &&
+            near(p0.gravityMps2, s0.gravityMps2, 1e-9) && near(p0.densityKgM3, s0.densityKgM3, 1e-9),
+        "patch pressure, temperature, gravity and density come from sampleInterior at its depth/R");
+  check(near(p0.depthM, 0.5 * (0.05 * R / 10.0) * std::sin(fs.dipRadians()), 1e-6) &&
+            near(p0.normalizedDepth, p0.depthM / R, 1e-12),
+        "patch depth follows the dip and down-dip offset and scales with the radius");
+  check(near(p0.porePressurePa, 0.4 * p0.normalStressPa, 1e-6) &&
+            near(p0.effectiveNormalStressPa, 0.6 * p0.normalStressPa, 1e-6) &&
+            near(p0.shearStressPa, fs.stiffnessPaPerM() * 1.0e-6 * R, 1e-3),
+        "pore pressure, effective normal stress and elastic loading stress follow the fault model");
+  check(p0.normalStressPa < p9.normalStressPa && p0.temperatureK < p9.temperatureK,
+        "deeper patches see higher pressure and temperature");
+
+  bool capOk = true;
+  for (const FaultPatch& p : fs.patches()) {
+    if (std::fabs(p.criticalShearPa - std::min(p.coulombStrengthPa, p.ductileStrengthPa)) > 1e-6) capOk = false;
+    if (p.seismogenic != (p.coulombStrengthPa <= p.ductileStrengthPa)) capOk = false;
+    if (p.velocityWeakening != p.seismogenic) capOk = false;
+    if (!(p.normalizedDepth > 0.0 && p.normalizedDepth < 0.03)) capOk = false;
+  }
+  check(capOk, "every patch uses tau_max = min(coulomb, ductile) and is velocity weakening only above the BDT");
+  check(fs.seismogenicCount() == 28 && p0.seismogenic && !p9.seismogenic,
+        "the thrust fault has 28 brittle patches over 4 rows and ductile patches below the BDT");
+
+  fs.setPatchSlipDeficitFraction(2, 1, 0.002);
+  check(near(fs.patch(2, 1).slipDeficitM, 0.002 * R, 1e-6) &&
+            near(fs.patch(2, 1).shearStressPa, fs.stiffnessPaPerM() * 0.002 * R, 1e-3) &&
+            near(fs.patch(0, 0).slipDeficitM, 1.0e-6 * R, 1e-9),
+        "setPatchSlipDeficitFraction stores u = fraction * R and updates elastic stress");
+  fs.setPatchSlipDeficit(2, 1, -10.0);
+  check(fs.patch(2, 1).slipDeficitM == 0.0, "negative slip deficit is clamped to zero");
+  check(fs.patch(-3, 99).strikeIndex == 0 && fs.patch(-3, 99).dipIndex == 9,
+        "out-of-range patch indices clamp to the grid");
+
+  // Full fault evolution: stick-slip cycles, connected clusters and moment scaling.
+  FaultSystem cycle(interior, center, gp);
+  const double dt = 1.0e10;
+  const double dtZero = 0.0;
+  cycle.step(dtZero);
+  cycle.step(-dt);
+  cycle.step(std::numeric_limits<double>::quiet_NaN());
+  check(cycle.stepCount() == 0 && cycle.timeSeconds() == 0.0,
+        "zero, negative or NaN fault steps are ignored");
+  for (int s = 0; s < 1200; s++) cycle.step(dt);
+  const std::vector<Earthquake>& events = cycle.earthquakes();
+  check(!events.empty() && cycle.stepCount() == 1200 && near(cycle.timeSeconds(), 1200.0 * dt, 1.0),
+        "stick-slip loading triggers earthquakes over thousands of years");
+  check(cycle.largestMagnitude() > 6.5 && cycle.largestMagnitude() < 9.0,
+        "the largest simulated earthquake has a plausible crustal moment magnitude");
+  double minSeismoDepth = std::numeric_limits<double>::infinity(), maxSeismoDepth = 0.0;
+  for (const FaultPatch& p : cycle.patches()) {
+    if (!p.seismogenic) continue;
+    minSeismoDepth = std::min(minSeismoDepth, p.depthM);
+    maxSeismoDepth = std::max(maxSeismoDepth, p.depthM);
+  }
+  int multiPatch = 0, multiRow = 0;
+  bool eventOk = true;
+  for (std::size_t e = 0; e < events.size(); e++) {
+    const Earthquake& q = events[e];
+    if (q.id != static_cast<int>(e) + 1) eventOk = false;
+    if (!(q.patchCount >= 1 && q.timeSeconds > 0.0 && q.step >= 1 && q.step <= 1200)) eventOk = false;
+    if (!(q.meanSlipM > 0.0 && q.meanSlipM <= q.maxSlipM + 1e-12)) eventOk = false;
+    if (!(q.areaM2 > 0.0 && q.minDepthM <= q.maxDepthM)) eventOk = false;
+    if (q.minDepthM < minSeismoDepth - 1e-6 || q.maxDepthM > maxSeismoDepth + 1e-6) eventOk = false;
+    if (q.centroidDepthFraction < q.minDepthM / R - 1e-9 ||
+        q.centroidDepthFraction > q.maxDepthM / R + 1e-9) {
+      eventOk = false;
+    }
+    if (!near(q.momentNm, 30.0e9 * q.areaM2 * q.meanSlipM, 1e-2)) eventOk = false;
+    if (!near(q.magnitude, momentMagnitude(q.momentNm), 1e-12)) eventOk = false;
+    if (q.patchCount > 1) multiPatch++;
+    if (q.maxDepthM > q.minDepthM + 1.0) multiRow++;
+  }
+  check(eventOk, "every earthquake records connected-cluster area, slip, depth bounds and M0 = G A D");
+  check(multiPatch > 0 && multiRow > 0,
+        "stress transfer builds multi-patch ruptures that break across several rows of the fault");
+  // Ductile patches below the BDT never rupture seismically but creep continuously.
+  bool ductileCreep = false, ductileQuiet = true;
+  for (const FaultPatch& p : cycle.patches()) {
+    if (p.seismogenic) continue;
+    if (p.slipM > 0.0) ductileCreep = true;
+  }
+  for (const Earthquake& q : events) {
+    if (q.maxDepthM > maxSeismoDepth + 1e-6) ductileQuiet = false;
+  }
+  check(ductileCreep && ductileQuiet,
+        "ductile patches creep aseismically and never appear in an earthquake cluster");
+
+  // Single patch: exact slip drop and recurrence interval from the Burridge-Knopoff rules.
+  FaultGridParams single;
+  single.alongStrikePatches = 1;
+  single.downDipPatches = 1;
+  single.downDipWidthFraction = 0.015;
+  single.transferFraction = 0.0;
+  FaultSystem one(interior, center, single);
+  const FaultPatch& sp = one.patch(0, 0);
+  check(sp.seismogenic, "the single-patch test fault lies above the BDT");
+  for (int s = 0; s < 400; s++) one.step(dt);
+  const std::vector<Earthquake>& singleEvents = one.earthquakes();
+  const double arrest = 0.2 * sp.effectiveNormalStressPa;
+  const double slipDrop = (sp.criticalShearPa - arrest) / one.stiffnessPaPerM();
+  const double recurrence = slipDrop / one.plateVelocityMps();
+  check(singleEvents.size() == 7, "a single patch fails once per stick-slip recurrence interval");
+  bool singleOk = singleEvents.size() == 7;
+  for (std::size_t k = 0; k < singleEvents.size(); k++) {
+    const Earthquake& q = singleEvents[k];
+    if (q.patchCount != 1) singleOk = false;
+    if (!near(q.meanSlipM, slipDrop, 0.02 * slipDrop + 1e-9)) singleOk = false;
+    if (!near(q.areaM2, 0.025 * R * 0.015 * R, 1e-3)) singleOk = false;
+    if (k > 0 && !near(q.timeSeconds - singleEvents[k - 1].timeSeconds, recurrence, dt + 1.0)) singleOk = false;
+  }
+  check(singleOk, "stick-slip slips by (tau_crit - tau_arr)/k and repeats every (tau_crit - tau_arr)/(k v_pl)");
+  check(near(recurrence, 49.5 * dt, 0.1 * dt), "the single-patch recurrence follows k, v_pl and the stress drop");
+  check(near(one.patch(0, 0).slipDeficitM + one.patch(0, 0).slipM,
+             one.plateVelocityMps() * one.timeSeconds(), 1e-6),
+        "stick-slip slip plus stored deficit equals the total plate displacement");
+  check(one.patch(0, 0).slipDeficitM > arrest / one.stiffnessPaPerM() - 1e-6 &&
+            one.patch(0, 0).slipDeficitM < sp.criticalShearPa / one.stiffnessPaPerM(),
+        "after the last event the patch is reloading between the arrest and critical deficits");
+
+  // Stress transfer: a failing patch pushes its neighbours over the edge in the same cascade.
+  FaultGridParams tri;
+  tri.alongStrikePatches = 3;
+  tri.downDipPatches = 1;
+  tri.downDipWidthFraction = 0.015;
+  FaultGridParams triIsolated = tri;
+  triIsolated.transferFraction = 0.0;
+  FaultSystem linked(interior, center, tri);
+  FaultSystem isolated(interior, center, triIsolated);
+  const double uCrit = linked.patch(1, 0).criticalShearPa / linked.stiffnessPaPerM() / R;
+  const double triggerDt = 1.0e9;
+  for (FaultSystem* sys : { &linked, &isolated }) {
+    sys->setPatchSlipDeficitFraction(0, 0, 0.99 * uCrit);
+    sys->setPatchSlipDeficitFraction(1, 0, 0.999 * uCrit);
+    sys->setPatchSlipDeficitFraction(2, 0, 0.99 * uCrit);
+    sys->step(triggerDt);
+  }
+  check(linked.earthquakes().size() == 1 && linked.earthquakes()[0].patchCount == 3 &&
+            linked.earthquakes()[0].step == 1,
+        "transferring 25% of the stress drop triggers both neighbours into one three-patch earthquake");
+  check(near(linked.earthquakes()[0].areaM2, 3.0 * linked.patch(0, 0).areaM2, 1e-3) &&
+            linked.patch(0, 0).slipM > 0.0 && linked.patch(2, 0).slipM > 0.0,
+        "the linked cascade ruptures the whole connected cluster and records its combined area");
+  check(isolated.earthquakes().size() == 1 && isolated.earthquakes()[0].patchCount == 1 &&
+            isolated.patch(0, 0).slipM == 0.0 && isolated.patch(2, 0).slipM == 0.0 &&
+            isolated.patch(1, 0).slipM > 0.0,
+        "with zero transfer only the patch that reached tau_crit ruptures and neighbours stay locked");
+  check(linked.earthquakes()[0].magnitude > isolated.earthquakes()[0].magnitude + 0.2,
+        "the three-patch cascade has a larger moment magnitude than an isolated single-patch slip");
+}
+
+void testRateStateFriction() {
+  using namespace sandbox;
+  RadiusWorld world(600000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const D3 center = dir3(0.95, 0.22, -0.18);
+
+  FaultGridParams base;
+  base.alongStrikePatches = 1;
+  base.downDipPatches = 1;
+  base.downDipWidthFraction = 0.015;
+  base.transferFraction = 0.0;
+  base.rheology = FaultRheology::RateState;
+
+  // Velocity-weakening brittle patch (a - b < 0): loads slowly, then snaps into repeating earthquakes.
+  FaultSystem weakening(interior, center, base);
+  const FaultPatch& wp = weakening.patch(0, 0);
+  check(wp.seismogenic && wp.velocityWeakening && base.rateA < base.rateB,
+        "the brittle rate-state patch is velocity weakening (a - b < 0)");
+  check(near(wp.stateThetaS, base.criticalSlipDistanceFraction / base.rateReferenceVelocityFractionPerSecond, 1e-3),
+        "state age starts at the reference value D_c / V_0");
+  const double dt = 1.0e10;
+  double maxAvgV = 0.0;
+  for (int s = 0; s < 300; s++) {
+    weakening.step(dt);
+    maxAvgV = std::max(maxAvgV, weakening.patch(0, 0).slipVelocityMps);
+  }
+  const std::vector<Earthquake>& wEvents = weakening.earthquakes();
+  check(!wEvents.empty() && wEvents.front().step > 10 && wEvents.front().meanSlipM > 1.0 &&
+            maxAvgV > 5.0 * weakening.plateVelocityMps(),
+        "a velocity-weakening patch loads slowly and then snaps into an earthquake");
+  bool cycleOk = wEvents.size() >= 3;
+  for (std::size_t k = 0; k < wEvents.size(); k++) {
+    const Earthquake& q = wEvents[k];
+    if (q.patchCount != 1 || q.meanSlipM < 1.0 || q.magnitude < 5.0) cycleOk = false;
+    if (!near(q.momentNm, 30.0e9 * q.areaM2 * q.meanSlipM, 1e-2)) cycleOk = false;
+    if (k > 0) {
+      const double gap = q.timeSeconds - wEvents[k - 1].timeSeconds;
+      if (gap < 0.5 * 20.0 * dt || gap > 1.5 * 20.0 * dt) cycleOk = false;
+    }
+  }
+  check(cycleOk, "velocity-weakening friction repeats slip events on a regular recurrence interval");
+  const FaultPatch& wEnd = weakening.patch(0, 0);
+  check(wEnd.slipM > 100.0 && wEnd.slipM > 2.0 * wEnd.slipDeficitM && wEnd.stateThetaS > 0.0 &&
+            std::isfinite(wEnd.stateThetaS) && std::isfinite(wEnd.shearStressPa) &&
+            near(wEnd.shearStressPa, weakening.stiffnessPaPerM() * wEnd.slipDeficitM, 1e-2),
+        "the weakening patch slips far beyond its deficit while stress, state age and deficit stay consistent");
+  check(near(wEnd.slipM + wEnd.slipDeficitM, weakening.plateVelocityMps() * weakening.timeSeconds(), 1e-2),
+        "rate-and-state du/dt = v_pl - v_slip conserves plate displacement");
+
+  // Velocity-strengthening brittle patch (a = 0.018 > b = 0.015): creeps quietly at the plate rate.
+  FaultGridParams strong = base;
+  strong.rateA = 0.018;
+  FaultSystem creeping(interior, center, strong);
+  const FaultPatch& cp = creeping.patch(0, 0);
+  check(cp.seismogenic && !cp.velocityWeakening && strong.rateA > strong.rateB,
+        "rateA > rateB makes even a brittle patch velocity strengthening");
+  double maxV = 0.0;
+  for (int s = 0; s < 300; s++) {
+    creeping.step(dt);
+    maxV = std::max(maxV, creeping.patch(0, 0).slipVelocityMps);
+  }
+  const FaultPatch& cEnd = creeping.patch(0, 0);
+  check(creeping.earthquakes().empty() && maxV < strong.seismicVelocityThresholdMps,
+        "the velocity-strengthening patch creeps without producing any earthquake");
+  check(cEnd.slipM > 0.5 * creeping.plateVelocityMps() * creeping.timeSeconds() &&
+            maxV < 100.0 * creeping.plateVelocityMps(),
+        "the creeping patch tracks the plate velocity and releases its deficit steadily");
+  check(near(cEnd.slipM + cEnd.slipDeficitM, creeping.plateVelocityMps() * creeping.timeSeconds(), 1e-2),
+        "creep plus stored deficit equals the total plate displacement");
+
+  // Below the BDT the rate-state patch is ductile (a + boost > b) and creeps without earthquakes.
+  FaultGridParams deep = base;
+  deep.downDipWidthFraction = 0.07;
+  FaultSystem creepingDeep(interior, center, deep);
+  const FaultPatch& dp = creepingDeep.patch(0, 0);
+  check(!dp.seismogenic && !dp.velocityWeakening && dp.ductileStrengthPa < dp.coulombStrengthPa,
+        "below the BDT a rate-state patch is ductile and velocity strengthening");
+  for (int s = 0; s < 100; s++) creepingDeep.step(dt);
+  const FaultPatch& dEnd = creepingDeep.patch(0, 0);
+  check(creepingDeep.earthquakes().empty() && dEnd.slipM > 0.0 &&
+            near(dEnd.slipM + dEnd.slipDeficitM, creepingDeep.plateVelocityMps() * creepingDeep.timeSeconds(), 1e-2),
+        "the ductile rate-state patch creeps quietly and conserves plate displacement");
+}
+
+
+void testTectonicsRadiusInvariance() {
+  using namespace sandbox;
+  RadiusWorld small(120000.0, 0), large(600000.0, 0);
+  PlanetaryInterior smallInterior(small, InteriorMode::EarthAnalogue);
+  PlanetaryInterior largeInterior(large, InteriorMode::EarthAnalogue);
+  const D3 center = dir3(0.6, -0.5, 0.62);
+  const double rS = smallInterior.radiusM(), rL = largeInterior.radiusM();
+
+  // The Earth-analogue interior gives the same local state at the same normalized depth on both radii.
+  const InteriorSample ss = smallInterior.sampleInterior(center, 0.011 * rS);
+  const InteriorSample sl = largeInterior.sampleInterior(center, 0.011 * rL);
+  check(near(ss.pressurePa, sl.pressurePa, 1e-6) && near(ss.temperatureK, sl.temperatureK, 1e-9) &&
+            near(ss.gravityMps2, sl.gravityMps2, 1e-9) && near(ss.densityKgM3, sl.densityKgM3, 1e-9),
+        "Earth-analogue interiors share pressure, temperature, gravity and density at the same depth/R");
+
+  // Fault patches: identical normalized layout, absolute stress state, and stiffness per normalized slip.
+  FaultGridParams gp;
+  gp.alongStrikePatches = 5;
+  gp.downDipPatches = 8;
+  FaultSystem fsS(smallInterior, center, gp), fsL(largeInterior, center, gp);
+  check(fsS.patchCount() == fsL.patchCount() && fsS.seismogenicCount() == fsL.seismogenicCount() &&
+            fsS.seismogenicCount() > 0 && fsS.seismogenicCount() < fsS.patchCount(),
+        "s120 and s600 faults have the same patch count and brittle-ductile layout");
+  bool geometrySame = true, stressSame = true;
+  for (int j = 0; j < gp.downDipPatches; j++) {
+    for (int i = 0; i < gp.alongStrikePatches; i++) {
+      const FaultPatch& a = fsS.patch(i, j);
+      const FaultPatch& b = fsL.patch(i, j);
+      if (std::fabs(a.normalizedDepth - b.normalizedDepth) > 1e-12) geometrySame = false;
+      if (std::fabs(a.alongStrikeM / rS - b.alongStrikeM / rL) > 1e-12) geometrySame = false;
+      if (std::fabs(a.areaM2 / (rS * rS) - b.areaM2 / (rL * rL)) > 1e-12) geometrySame = false;
+      if (std::fabs(a.direction.x - b.direction.x) > 1e-12 || std::fabs(a.direction.y - b.direction.y) > 1e-12 ||
+          std::fabs(a.direction.z - b.direction.z) > 1e-12) {
+        geometrySame = false;
+      }
+      if (a.seismogenic != b.seismogenic || a.velocityWeakening != b.velocityWeakening) geometrySame = false;
+      if (std::fabs(a.criticalShearPa - b.criticalShearPa) > 1e-6 * std::max(1.0, a.criticalShearPa)) stressSame = false;
+      if (std::fabs(a.normalStressPa - b.normalStressPa) > 1e-6 * std::max(1.0, a.normalStressPa)) stressSame = false;
+      if (std::fabs(a.temperatureK - b.temperatureK) > 1e-6) stressSame = false;
+    }
+  }
+  check(geometrySame, "s120 and s600 patch depths, offsets, areas and directions are the same fractions of the radius");
+  check(stressSame, "s120 and s600 patches share the same stress and temperature state, so stress ratios match");
+  check(near(fsS.stiffnessPaPerM() * rS, fsL.stiffnessPaPerM() * rL, 1e-2) &&
+            near(fsS.plateVelocityMps() / rS, fsL.plateVelocityMps() / rL, 1e-24) &&
+            near(fsS.alongStrikeLengthM() / rS, fsL.alongStrikeLengthM() / rL, 1e-12),
+        "stiffness per normalized slip, plate rate per radius and fault length fraction match across radii");
+
+  // A single-patch fault gives the same stick-slip event sequence; slip scales with R and moment with R^3.
+  FaultGridParams single;
+  single.alongStrikePatches = 1;
+  single.downDipPatches = 1;
+  single.downDipWidthFraction = 0.015;
+  single.transferFraction = 0.0;
+  FaultSystem oneS(smallInterior, center, single), oneL(largeInterior, center, single);
+  const double dt = 1.0e10;
+  for (int s = 0; s < 400; s++) {
+    oneS.step(dt);
+    oneL.step(dt);
+  }
+  const std::vector<Earthquake>& es = oneS.earthquakes();
+  const std::vector<Earthquake>& el = oneL.earthquakes();
+  bool eventsSame = !es.empty() && es.size() == el.size();
+  if (eventsSame) {
+    for (std::size_t k = 0; k < es.size(); k++) {
+      if (es[k].step != el[k].step || es[k].patchCount != el[k].patchCount) eventsSame = false;
+      if (!near(el[k].areaM2 / es[k].areaM2, 25.0, 1e-6)) eventsSame = false;
+      if (!near(el[k].meanSlipM / es[k].meanSlipM, 5.0, 1e-6)) eventsSame = false;
+      if (!near(el[k].magnitude - es[k].magnitude, (2.0 / 3.0) * std::log10(125.0), 1e-6)) eventsSame = false;
+    }
+  }
+  check(eventsSame,
+        "s120 and s600 repeat the same stick-slip events; slip scales with R, area with R^2 and M0 with R^3");
+
+  // Slabs: scaling thermal age and the aging timescale with R^2 keeps h/R, thermal state and brittle flags equal.
+  const double ratio = rS / rL;
+  SubductionParams ps, pl;
+  ps.thermalAgeSeconds *= ratio * ratio;
+  ps.thermalAgingScaleSeconds *= ratio * ratio;
+  SubductingSlab slabS(smallInterior, center, ps), slabL(largeInterior, center, pl);
+  check(slabS.nodeCount() == slabL.nodeCount() && slabS.nodeCount() > 0,
+        "s120 and s600 slabs have the same number of tracked nodes");
+  bool slabSame = true;
+  for (int k = 0; k < slabS.nodeCount() && k < slabL.nodeCount(); k++) {
+    const SlabNode& a = slabS.node(k);
+    const SlabNode& b = slabL.node(k);
+    if (std::fabs(a.normalizedDepth - b.normalizedDepth) > 1e-12) slabSame = false;
+    if (std::fabs(a.slabTemperatureK - b.slabTemperatureK) > 1e-6) slabSame = false;
+    if (a.brittle != b.brittle || a.surroundingBrittle != b.surroundingBrittle || a.deepQuake != b.deepQuake) {
+      slabSame = false;
+    }
+    if (std::fabs(a.pressurePa - b.pressurePa) > 1e-6 * std::max(1.0, a.pressurePa)) slabSame = false;
+  }
+  check(slabSame, "s120 and s600 slabs share normalized geometry, thermal state and brittle/deep-quake flags");
+  check(near(slabS.slabThicknessM() / rS, slabL.slabThicknessM() / rL, 1e-12),
+        "thermal age scaled with R^2 gives the same lithosphere thickness fraction h/R");
+  check(near(slabS.deepQuakeDepthLimitM() / rS, slabL.deepQuakeDepthLimitM() / rL, 1e-12) &&
+            near(slabS.maxBrittleDepthM() / rS, slabL.maxBrittleDepthM() / rL, 1e-12) &&
+            slabS.maxBrittleDepthM() > 0.0 && slabS.deepQuakeDepthLimitM() < rS &&
+            slabL.deepQuakeDepthLimitM() < rL,
+        "the Wadati-Benioff limit and deepest cold-slab brittle node are the same radius fraction");
+  check(near(slabS.dipRadians(), slabL.dipRadians(), 1e-12) &&
+            near(slabS.trenchCoreTemperatureK(), slabL.trenchCoreTemperatureK(), 1e-6),
+        "s120 and s600 slabs share dip and trench core temperature when thermal age scales with R^2");
+}
+
 }  // namespace
 
 int main() {
@@ -6282,6 +6936,11 @@ int main() {
   testPowerGridWireThermal();
   testPowerGridGeneratorLoop();
   testEphemeris();
+  testFaultBrittleFailure();
+  testSubductionPhysics();
+  testEarthquakeCycle();
+  testRateStateFriction();
+  testTectonicsRadiusInvariance();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

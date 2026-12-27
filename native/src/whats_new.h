@@ -7,7 +7,11 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
-  { "Release 26.26: seasons, UTC clock, 600 km planet, Ember polish", nullptr },
+  { "Release 26.26: interior physics, faults and earthquakes, seasons, 600 km planet, Ember polish", nullptr },
+  { "Planetary interior physics",
+    "A headless interior model builds a radial density, pressure, gravity and temperature profile from the planet radius, with crust, mantle and core layers, mantle plumes, melt and four body presets. An Earth-analogue mode keeps Earth-like surface gravity and pressure on any sized world." },
+  { "Faults, subduction and earthquakes",
+    "Rock failure follows Mohr-Coulomb friction and Anderson fault styles, capped by ductile creep from the interior temperature so earthquakes shut off around 300-450 C. Subducting slabs carry a cold core that stays brittle down to the 660 km-equivalent deep-quake limit, and fault patches run stick-slip or rate-and-state cycles with stress transfer, cascades and moment magnitudes. Lengths and rates scale with the radius, so 120 km and 600 km worlds share the same rupture pattern." },
   { "Seasons and UTC clock",
     "A Gregorian UTC calendar drives seasonal sun angle, air temperature, snow cover, freeze and foliage shader effects. Clock sync settings let the clock follow the real world or run on its own. Survival night and sleep now respond to the season and the hour." },
   { "Home planet at 600 km",
