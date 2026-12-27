@@ -33,7 +33,7 @@ for %%F in (surface surffar body tree prop gear gear_build gear_metal gear_beast
   >> obj\shaders.h echo ;
 )
 >> obj\shaders.h echo }
-if defined BAD ( echo A beach shader has an error. & exit /b 1 )
+if defined BAD ( echo An engine shader has an error. & exit /b 1 )
 rem the same shaders for DirectX 12 (some minutes the first time, later only what has changed)
 where python >nul 2>nul || ( echo Python 3 is needed for the DirectX 12 and OpenGL shaders. & exit /b 1 )
 python ..\tools\dx12\translate.py obj || exit /b 1
