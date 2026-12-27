@@ -706,6 +706,8 @@ struct Game {
   int tectNearFault[3] = { -1, -1, -1 }, tectNearStyle[3] = {};  // three nearest boundary faults to the player
   double tectNearDistM[3] = {}, tectNearestFaultM = 0, tectNearestSlabM = 0;
   int tectEvents = 0, tectFelt = 0;
+  int tectEpochs = 0, tectBorn = 0, tectRetired = 0, tectSplits = 0, tectMerges = 0, tectScarps = 0;
+  double tectScarpM = 0;
   std::vector<TectonicLogEntry> tectLog;  // newest first
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
@@ -938,6 +940,7 @@ struct Game {
   void tectonicsAdvance(double geologicalSeconds);
   void tectonicsTick(float dt);
   void tectonicsFelt(const sandbox::TectonicEvent& e);
+  void syncTectonicLandforms();
   void refreshTectonicSnapshot();
   void tectonicsJournal();
   std::vector<Thing> forgeThings();

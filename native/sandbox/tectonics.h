@@ -246,6 +246,8 @@ struct Earthquake {
   double minDepthM = 0;
   double maxDepthM = 0;
   double centroidDepthFraction = 0;  // area-weighted depth / R
+  double alongStrikeFraction = 0;    // area-weighted centre along the fault, -0.5..0.5 of the fault length
+  double alongStrikeExtentFraction = 0;  // ruptured along-strike span / fault length, 0..1
 };
 
 double seismicMomentNm(double shearModulusPa, double ruptureAreaM2, double meanSlipM);
@@ -327,6 +329,7 @@ struct TectonicEvent {
   FaultRheology rheology = FaultRheology::StickSlip;
   Earthquake quake;
   int faultIndex = -1;  // source fault in its region or plate world; -1 when unknown
+  D3 epicenter{};       // surface direction of the source fault at the time of the quake
 };
 
 struct TectonicRegionParams {
@@ -405,6 +408,11 @@ struct PlateBoundaryArc {
   // +1: the overriding side lies on the positive normal (cross(start, end)) side of the arc; -1: the other side.
   double sideSign = 1;
   double amplitudeFrac = 0, widthFrac = 0;  // landform height and width as fractions of the radius
+  // Fresh ground offset grown by large earthquakes on this fault (metres): a scarp (thrust/normal) or a pressure
+  // ridge and furrow (transform), localised near scarpCentre along the arc with half-span scarpSpan (fractions of L).
+  double scarpOffsetM = 0, scarpCentre = 0.5, scarpSpan = 0.15;
+  double carriedLoad = 0.5;  // preload inherited by the next fault that stands on this boundary
+  double epochMoment = 0;    // seismic moment released on this fault since the last plate epoch (N*m)
   int faultIndex = -1, slabIndex = -1;
 };
 
@@ -414,6 +422,16 @@ struct PlateWorldParams {
   int plateCount = 0;              // 0: chosen from the seed (5 to 7)
   double initialStressFraction = 0.5;  // preload of seismogenic patches, fraction of critical shear
   int maxBoundaries = 16;          // most boundary arcs kept (longest first); each becomes one fault and one landform
+  // Plate evolution: every evolutionIntervalSeconds of geological time the plate motions, cell seeds and fault
+  // layout are updated from the fault activity of the last epoch. 0 keeps the mosaic fixed.
+  double evolutionIntervalSeconds = 3.0e11;  // 100 real seconds at the survival clock
+  double momentScaleJ = 2.0e15;              // moment that counts as a fully active boundary in one epoch
+  double splitMomentJ = 4.0e15;              // a plate releasing more moment than this can split into two plates
+  int maxPlates = 9;
+  // Fresh scarps: earthquakes at or above this magnitude raise a ground offset by scarpSlipGain * mean slip.
+  double scarpMinMagnitude = 3.5;
+  double scarpSlipGain = 3.0;
+  double scarpCapFraction = 0.012;           // most cumulative scarp offset as a fraction of the radius
 };
 
 // A complete tectonic world on the sphere: plate seeds and Euler rotation vectors, Voronoi plate boundaries, boundary
@@ -425,6 +443,8 @@ class PlateTectonics {
 
   // Advances the geological clock by dt seconds: slabs sink, faults load and rupture, and each new earthquake
   // hands an elastic stress change to patches of the other faults. Events are queued in pendingEvents().
+  // At each plate epoch the plate rotation vectors, cell seeds, fault layout and slabs evolve from the fault
+  // activity of the last epoch: boundaries shift, faults are added or retired, and a very active plate can split.
   void step(double dt);
 
   double radiusM() const { return radius_; }
@@ -446,6 +466,18 @@ class PlateTectonics {
   void clearPendingEvents() { pending_.clear(); }
   std::size_t totalEventCount() const { return totalEvents_; }
   std::size_t stressTransfers() const { return transfers_; }
+  // Plate evolution history: epochs rebuilt, boundary faults born and retired, plates split and merged.
+  int epochs() const { return epoch_; }
+  int faultsBorn() const { return born_; }
+  int faultsRetired() const { return retired_; }
+  int plateSplits() const { return splits_; }
+  int plateMerges() const { return merges_; }
+  D3 plateSeed(int plate) const { return plate >= 0 && plate < plateCount() ? plates_[static_cast<std::size_t>(plate)].seed : D3{}; }
+  D3 plateOmega(int plate) const {
+    if (plate < 0 || plate >= plateCount()) return D3{};
+    const Plate& p = plates_[static_cast<std::size_t>(plate)];
+    return D3{ p.eulerAxis.x * p.angularSpeed, p.eulerAxis.y * p.angularSpeed, p.eulerAxis.z * p.angularSpeed };
+  }
 
   // Index and angular distance (radians) of the boundary fault (or slab) nearest to a surface direction; -1 if none.
   int nearestFault(const D3& dir, double* angleRad = nullptr) const;
@@ -461,8 +493,9 @@ class PlateTectonics {
 
   void buildPlates(uint64_t rngSeed);
   void buildBoundaries();
-  void buildFaultsAndSlabs();
+  void buildFaultsAndSlabs(const std::vector<PlateBoundaryArc>* old = nullptr);
   void transferEventStress(const TectonicEvent& e);
+  void evolvePlates();
 
   const PlanetaryInterior* interior_ = nullptr;
   PlateWorldParams params_;
@@ -476,6 +509,9 @@ class PlateTectonics {
   std::vector<TectonicEvent> pending_;
   std::size_t totalEvents_ = 0;
   std::size_t transfers_ = 0;
+  uint64_t rng_ = 1;          // evolution stream, continued from the world seed
+  double nextEpoch_ = 0;      // geological time of the next plate epoch
+  int epoch_ = 0, born_ = 0, retired_ = 0, splits_ = 0, merges_ = 0;
 };
 
 }  // namespace sandbox

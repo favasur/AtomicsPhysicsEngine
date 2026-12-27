@@ -14,8 +14,11 @@
 // fixed sandbox::PlateTectonics steps so results do not depend on frame rate. Earthquakes are drained from
 // pendingEvents() and felt where the player stands: the camera shakes, rock booms, the HUD says what slipped, and the
 // journal (Esc) shows the plates, the nearest boundaries and slab, the loading of the nearest faults, and quake
-// history. The boundary arcs are copied into planet::tectonicArcs so the ground itself carries the mountains, trenches
-// and rift valleys above them (planet.h tectonicLift and planetground.glsl tectonicLift are the same function).
+// history. Every geological epoch the plate world rebuilds itself from the fault activity of the last one: plate
+// rotation vectors and cell seeds move, plates grow, shrink, split and merge, and boundaries are born or retired, so
+// the mosaic is not fixed. Large earthquakes grow fresh scarps on their boundary. The boundary arcs are copied into
+// planet::tectonicArcs so the ground itself carries the mountains, trenches, rift valleys and fresh scarps above them
+// (planet.h tectonicLift and planetground.glsl tectonicLift are the same function).
 
 namespace {
 
@@ -50,7 +53,35 @@ void Game::tectonicsClear() {
   tectNearestFaultM = tectNearestSlabM = 0.0;
   tectSeismogenic = tectDeepNodes = 0;
   tectEvents = tectFelt = 0;
+  tectEpochs = tectBorn = tectRetired = tectSplits = tectMerges = 0;
+  tectScarps = 0;
+  tectScarpM = 0.0;
   tectLog.clear();
+}
+
+// Copies the current plate boundaries (start, end, style, height, width, side, scarp offset, centre and span) into
+// planet::tectonicArcs. Called at start and after every advance, because an epoch can move, add or retire boundaries.
+void Game::syncTectonicLandforms() {
+  if (!tectWorld || !planet::wild) {
+    planet::tectonicArcCount = 0;
+    return;
+  }
+  const std::vector<sandbox::PlateBoundaryArc>& arcs = tectWorld->boundaries();
+  const int count = int(std::min<size_t>(arcs.size(), planet::ARCS));
+  for (int i = 0; i < count; i++) {
+    const sandbox::PlateBoundaryArc& in = arcs[size_t(i)];
+    planet::TectonicArc& out = planet::tectonicArcs[i];
+    out.a = { in.start.x, in.start.y, in.start.z };
+    out.b = { in.end.x, in.end.y, in.end.z };
+    out.style = double(int(in.style));  // 0 convergent, 1 divergent, 2 transform
+    out.amp = in.amplitudeFrac;
+    out.width = in.widthFrac;
+    out.side = in.sideSign;
+    out.scarp = in.scarpOffsetM;
+    out.scarpCentre = in.scarpCentre;
+    out.scarpSpan = in.scarpSpan;
+  }
+  planet::tectonicArcCount = count;
 }
 
 void Game::tectonicsInit() {
@@ -63,19 +94,7 @@ void Game::tectonicsInit() {
   params.seed = (planet::worldSeed ? planet::worldSeed : 0x77ec70a1c5eed123ull) ^ static_cast<uint64_t>(planet::R);
   params.maxBoundaries = planet::ARCS;
   tectWorld = std::make_unique<sandbox::PlateTectonics>(interior, params);
-  const std::vector<sandbox::PlateBoundaryArc>& arcs = tectWorld->boundaries();
-  const int count = int(std::min<size_t>(arcs.size(), planet::ARCS));
-  for (int i = 0; i < count; i++) {
-    const sandbox::PlateBoundaryArc& in = arcs[size_t(i)];
-    planet::TectonicArc& out = planet::tectonicArcs[i];
-    out.a = { in.start.x, in.start.y, in.start.z };
-    out.b = { in.end.x, in.end.y, in.end.z };
-    out.style = double(int(in.style));  // 0 convergent, 1 divergent, 2 transform
-    out.amp = in.amplitudeFrac;
-    out.width = in.widthFrac;
-    out.side = in.sideSign;
-  }
-  planet::tectonicArcCount = count;
+  syncTectonicLandforms();
   tectQuiet = 999.f;
   refreshTectonicSnapshot();
 }
@@ -157,6 +176,18 @@ void Game::refreshTectonicSnapshot() {
   const sandbox::InteriorSample hereSample = interior.sampleInterior(here, 0.0);
   tectSurfaceK = hereSample.temperatureK;
   tectSurfaceG = hereSample.gravityMps2;
+  tectEpochs = w.epochs();
+  tectBorn = w.faultsBorn();
+  tectRetired = w.faultsRetired();
+  tectSplits = w.plateSplits();
+  tectMerges = w.plateMerges();
+  tectScarps = 0;
+  tectScarpM = 0.0;
+  for (const sandbox::PlateBoundaryArc& a : w.boundaries()) {
+    if (a.scarpOffsetM <= 0.0) continue;
+    tectScarps++;
+    tectScarpM = std::max(tectScarpM, a.scarpOffsetM);
+  }
 }
 
 // One new earthquake: how hard it is felt depends on its magnitude, its depth and how far its boundary fault is from
@@ -164,12 +195,18 @@ void Game::refreshTectonicSnapshot() {
 // and are written to the HUD and journal.
 void Game::tectonicsFelt(const sandbox::TectonicEvent& e) {
   if (!surv || !tectWorld) return;
-  if (e.faultIndex < 0 || e.faultIndex >= tectWorld->faultCount()) return;
   const sandbox::Earthquake& q = e.quake;
   const double R = std::max(tectWorld->radiusM(), 1.0);
   const planet::D3 n = under();
   const sandbox::D3 here = sandbox::normalized(sandbox::D3{ n.x, n.y, n.z });
-  const sandbox::D3 at = tectWorld->boundaries()[size_t(e.faultIndex)].mid;
+  // Use the quake's own epicentre: a boundary can be retired by a plate epoch while the event is still pending.
+  sandbox::D3 at = e.epicenter;
+  if (!(sandbox::dot3(at, at) > 0.25)) {
+    if (e.faultIndex < 0 || e.faultIndex >= tectWorld->faultCount()) return;
+    at = tectWorld->boundaries()[size_t(e.faultIndex)].mid;
+  } else {
+    at = sandbox::normalized(at);
+  }
   const double angle = std::acos(std::clamp(sandbox::dot3(here, at), -1.0, 1.0));
   const double distanceM = R * angle;
   const double nearness = std::clamp(1.0 - distanceM / (1.15 * R), 0.0, 1.0);
@@ -231,7 +268,10 @@ void Game::tectonicsAdvance(double geologicalSeconds) {
     }
     if (tectWorld) tectWorld->clearPendingEvents();
   }
-  if (tectWorld) tectTime = tectWorld->timeSeconds();
+  if (tectWorld) {
+    tectTime = tectWorld->timeSeconds();
+    syncTectonicLandforms();  // an epoch may have moved, added or retired boundaries
+  }
   refreshTectonicSnapshot();
 }
 
@@ -299,6 +339,19 @@ void Game::tectonicsJournal() {
   snprintf(b, sizeof b, "The clock is at %.0f years; %d earthquakes have happened across the world, %d were felt here.",
            tectTime / (365.25 * 86400.0), tectEvents, tectFelt);
   ui.words(b);
+  if (tectEpochs > 0) {
+    if (tectScarpM > 0.0)
+      snprintf(b, sizeof b,
+               "The plate mosaic has shifted %d times: %d boundaries were born, %d retired, %d plates split and %d "
+               "merged. %d boundaries show fresh quake scarps up to %.1f m.",
+               tectEpochs, tectBorn, tectRetired, tectSplits, tectMerges, tectScarps, tectScarpM);
+    else
+      snprintf(b, sizeof b,
+               "The plate mosaic has shifted %d times: %d boundaries were born, %d retired, %d plates split and %d "
+               "merged.",
+               tectEpochs, tectBorn, tectRetired, tectSplits, tectMerges);
+    ui.words(b);
+  }
   if (tectEvents > 0) {
     snprintf(b, sizeof b, "The strongest was M %.1f.", tectLargestMagnitude);
     ui.words(b);

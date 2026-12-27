@@ -355,11 +355,15 @@ constexpr double ICE = 0.06;
 // Tectonic landforms on the survival planet (survival_tectonics.inc fills these from the sandbox plate model). Each
 // arc is a plate boundary on the unit sphere: start and end directions, style 0 convergent / 1 divergent / 2
 // transform, height and width as fractions of R, and the side (+1/-1) of the overriding plate for convergent arcs.
-// planetground.glsl has the same function (tectonicLift).
+// scarp, scarpCentre and scarpSpan are the fresh ground offset grown by large earthquakes on this boundary (a
+// thrust/normal scarp or a transform pressure ridge and furrow), localised along the arc. planetground.glsl has the
+// same function (tectonicLift).
 constexpr int ARCS = 16;
+constexpr double TECTONIC_SCARP_WIDTH = 0.005;  // scarp transition half-width / R
 struct TectonicArc {
   D3 a, b;
   double style = 0, amp = 0, width = 0, side = 1;
+  double scarp = 0, scarpCentre = 0.5, scarpSpan = 0.15;
 };
 inline int tectonicArcCount = 0;
 inline TectonicArc tectonicArcs[ARCS];
@@ -383,32 +387,67 @@ inline double tectonicLift(D3 n, D3& og) {
     const double al = std::atan2(dot(n, t0), dot(n, t.a));
     if (!(al > 0.0) || !(al < L)) continue;
     const double margin = std::min(0.12 * L, 0.45), wa = step(0.0, margin, al), wb = step(0.0, margin, L - al), wIn = wa * wb;
-    if (!(wIn > 0.0) || !(t.width > 1e-6)) continue;
-    const double across = std::asin(std::clamp(dot(n, v), -1.0, 1.0)), u = across / t.width;
-    double f = 0.0, df = 0.0, d1, d2, d3;
-    if (t.style < 0.5) {
-      const double x = u * t.side;
-      const double ridge = bell(x, 0.55, 0.50, d1), foot = bell(x, 1.45, 0.80, d2), trench = bell(x, -0.40, 0.38, d3);
-      f = ridge + 0.30 * foot - 0.50 * trench;
-      df = (d1 + 0.30 * d2 - 0.50 * d3) * t.side;
-    } else if (t.style < 1.5) {
-      const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
-      const double rift = bell(u, 0.0, 0.38, d1), sh = bell(au, 0.95, 0.50, d2);
-      f = -0.55 * rift + 0.35 * sh;
-      df = -0.55 * d1 + 0.35 * d2 * su;
-    } else {
-      const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
-      const double tr = bell(u, 0.0, 0.28, d1), sh = bell(au, 0.70, 0.45, d2);
-      f = -0.15 * tr + 0.10 * sh;
-      df = -0.15 * d1 + 0.10 * d2 * su;
-    }
-    const double A = t.amp * R;
-    lift += A * wIn * f;
+    if (!(wIn > 0.0)) continue;
+    const double across = std::asin(std::clamp(dot(n, v), -1.0, 1.0));
     const double cosA = std::max(std::sqrt(std::max(0.0, 1.0 - dot(n, v) * dot(n, v))), 1e-3);
     const D3 acrossDir = v * (1.0 / cosA);
-    const double tIn = std::clamp(al / margin, 0.0, 1.0), tOut = std::clamp((L - al) / margin, 0.0, 1.0);
-    const double dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
-    grad = grad + acrossDir * (A * wIn * df / t.width) + t0 * (A * f * dwIn);
+    if (t.width > 1e-6) {
+      const double u = across / t.width;
+      double f = 0.0, df = 0.0, d1, d2, d3;
+      if (t.style < 0.5) {
+        const double x = u * t.side;
+        const double ridge = bell(x, 0.55, 0.50, d1), foot = bell(x, 1.45, 0.80, d2), trench = bell(x, -0.40, 0.38, d3);
+        f = ridge + 0.30 * foot - 0.50 * trench;
+        df = (d1 + 0.30 * d2 - 0.50 * d3) * t.side;
+      } else if (t.style < 1.5) {
+        const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+        const double rift = bell(u, 0.0, 0.38, d1), sh = bell(au, 0.95, 0.50, d2);
+        f = -0.55 * rift + 0.35 * sh;
+        df = -0.55 * d1 + 0.35 * d2 * su;
+      } else {
+        const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+        const double tr = bell(u, 0.0, 0.28, d1), sh = bell(au, 0.70, 0.45, d2);
+        f = -0.15 * tr + 0.10 * sh;
+        df = -0.15 * d1 + 0.10 * d2 * su;
+      }
+      const double A = t.amp * R;
+      lift += A * wIn * f;
+      const double tIn = std::clamp(al / margin, 0.0, 1.0), tOut = std::clamp((L - al) / margin, 0.0, 1.0);
+      const double dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
+      grad = grad + acrossDir * (A * wIn * df / t.width) + t0 * (A * f * dwIn);
+    }
+    // Fresh scarp from large earthquakes: a step across the boundary (thrust/normal) or a pressure ridge and furrow
+    // (transform), localised around scarpCentre along the arc.
+    if (t.scarp > 0.0) {
+      const double spanAng = std::max(t.scarpSpan, 1e-4) * L, off = al - t.scarpCentre * L;
+      const double fade = std::max(0.30 * spanAng, 0.02 * L);
+      const double waS = step(0.0, fade, spanAng + off), wbS = step(0.0, fade, spanAng - off), wS = waS * wbS;
+      if (wS > 0.0) {
+        const double uS = across / TECTONIC_SCARP_WIDTH;
+        double fS = 0.0, dfS = 0.0;
+        if (t.style < 1.5) {
+          const double x = uS * t.side, tt = std::clamp((x + 1.0) * 0.5, 0.0, 1.0);
+          const double st = tt * tt * (3.0 - 2.0 * tt) - 0.5;
+          if (t.style < 0.5) {
+            fS = st;
+            dfS = 3.0 * tt * (1.0 - tt) * t.side;
+          } else {
+            fS = -st;
+            dfS = -3.0 * tt * (1.0 - tt) * t.side;
+          }
+        } else {
+          double d1, d2;
+          const double r1 = bell(uS, 0.9, 0.55, d1), r2 = bell(uS, -0.9, 0.55, d2);
+          fS = 0.6 * (r1 - r2);
+          dfS = 0.6 * (d1 - d2);
+        }
+        const double AS = t.scarp * R;
+        lift += AS * wS * fS;
+        const double tS1 = std::clamp((spanAng + off) / fade, 0.0, 1.0), tS2 = std::clamp((spanAng - off) / fade, 0.0, 1.0);
+        const double dwS = (6.0 * tS1 * (1.0 - tS1) / fade) * wbS - waS * (6.0 * tS2 * (1.0 - tS2) / fade);
+        grad = grad + acrossDir * (AS * wS * dfS / TECTONIC_SCARP_WIDTH) + t0 * (AS * fS * dwS);
+      }
+    }
   }
   grad = grad - n * dot(grad, n);
   og = og + grad;
@@ -671,13 +710,14 @@ struct Gpu {
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
   // then seasons: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain, two spare
   float build[24];
-  // tectonic landforms of the survival planet (tectonicArcs): 16 arcs, three vec4 each, and how many are used
-  float arc[48][4];
+  // tectonic landforms of the survival planet (tectonicArcs): 16 arcs, four vec4 each (start+style, end+side,
+  // height+width, scarp offset+centre+span), and how many are used
+  float arc[64][4];
   int32_t arcN[4];
 };
 
 static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96 +
-                              48 * 16 + 16);
+                              64 * 16 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1576,11 +1616,11 @@ struct World {
     const int arcCount = wild && !body ? std::min(tectonicArcCount, ARCS) : 0;
     g.arcN[0] = arcCount;
     g.arcN[1] = g.arcN[2] = g.arcN[3] = 0;
-    for (int k = 0; k < ARCS * 3; k++)
+    for (int k = 0; k < ARCS * 4; k++)
       for (int c = 0; c < 4; c++) g.arc[k][c] = 0.0f;
     for (int k = 0; k < arcCount; k++) {
       const TectonicArc& a = tectonicArcs[k];
-      float* base = g.arc[3 * k];
+      float* base = g.arc[4 * k];
       base[0] = (float)a.a.x;
       base[1] = (float)a.a.y;
       base[2] = (float)a.a.z;
@@ -1593,6 +1633,10 @@ struct World {
       base[9] = (float)a.width;
       base[10] = 0.0f;
       base[11] = 0.0f;
+      base[12] = (float)a.scarp;
+      base[13] = (float)a.scarpCentre;
+      base[14] = (float)a.scarpSpan;
+      base[15] = 0.0f;
     }
     g.sea = (float)-datum;
     g.alt = (float)alt;

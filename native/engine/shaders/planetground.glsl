@@ -13,7 +13,10 @@ const float OWILD[7] = float[](40.0, 24.0, 12.0, 7.0, 4.0, 2.0, 0.8), WMOUNT = 0
 
 // Tectonic landforms on the survival planet (planet.h tectonicLift has the same sums): plate-boundary arcs on the
 // sphere. Style 0 convergent: a trench beside a mountain belt on the overriding side; 1 divergent: a rift valley with
-// raised shoulders; 2 transform: a shallow trough and low ridge. Returns the height change (m) and adds slope per radius.
+// raised shoulders; 2 transform: a shallow trough and low ridge. The scarp slot is the fresh offset grown by large
+// earthquakes: a step across the boundary (thrust/normal) or a pressure ridge and furrow (transform). Returns the
+// height change (m) and adds slope per radius.
+const float SCARP_WIDTH = 0.005;
 float arcBell(float x, float c, float s, out float d) {
   float q = (x - c) / s, e = exp(-q * q);
   d = -2.0 * q / s * e;
@@ -25,9 +28,9 @@ float tectonicLift(vec3 dl, inout vec3 g) {
   float lift = 0.0;
   for (int k = 0; k < 16; k++) {
     if (k >= PL.arcN.x) break;
-    vec4 A4 = PL.arc[3 * k], B4 = PL.arc[3 * k + 1], P4 = PL.arc[3 * k + 2];
+    vec4 A4 = PL.arc[4 * k], B4 = PL.arc[4 * k + 1], P4 = PL.arc[4 * k + 2], S4 = PL.arc[4 * k + 3];
     vec3 a = A4.xyz, b = B4.xyz;
-    float style = A4.w, side = B4.w, amp = P4.x, width = P4.y;
+    float style = A4.w, side = B4.w, amp = P4.x, width = P4.y, scarp = S4.x, scarpCentre = S4.y, scarpSpan = S4.z;
     vec3 cr = cross(a, b);
     float cl = length(cr);
     if (cl <= 1e-9) continue;
@@ -37,32 +40,65 @@ float tectonicLift(vec3 dl, inout vec3 g) {
     float al = atan(dot(n, t0), dot(n, a));
     if (al <= 0.0 || al >= L) continue;
     float margin = min(0.12 * L, 0.45), wa = smoothstep(0.0, margin, al), wb = smoothstep(0.0, margin, L - al), wIn = wa * wb;
-    if (wIn <= 0.0 || width <= 1e-6) continue;
-    float across = asin(clamp(dot(n, v), -1.0, 1.0)), u = across / width;
-    float f = 0.0, df = 0.0, d1, d2, d3;
-    if (style < 0.5) {
-      float x = u * side;
-      float ridge = arcBell(x, 0.55, 0.50, d1), foot = arcBell(x, 1.45, 0.80, d2), trench = arcBell(x, -0.40, 0.38, d3);
-      f = ridge + 0.30 * foot - 0.50 * trench;
-      df = (d1 + 0.30 * d2 - 0.50 * d3) * side;
-    } else if (style < 1.5) {
-      float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
-      float rift = arcBell(u, 0.0, 0.38, d1), sh = arcBell(au, 0.95, 0.50, d2);
-      f = -0.55 * rift + 0.35 * sh;
-      df = -0.55 * d1 + 0.35 * d2 * su;
-    } else {
-      float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
-      float tr = arcBell(u, 0.0, 0.28, d1), sh = arcBell(au, 0.70, 0.45, d2);
-      f = -0.15 * tr + 0.10 * sh;
-      df = -0.15 * d1 + 0.10 * d2 * su;
-    }
-    float A = amp * PL.R;
-    lift += A * wIn * f;
+    if (wIn <= 0.0) continue;
+    float across = asin(clamp(dot(n, v), -1.0, 1.0));
     float cosA = max(sqrt(max(0.0, 1.0 - dot(n, v) * dot(n, v))), 1e-3);
     vec3 acrossDir = v / cosA;
-    float tIn = clamp(al / margin, 0.0, 1.0), tOut = clamp((L - al) / margin, 0.0, 1.0);
-    float dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
-    grad += acrossDir * (A * wIn * df / width) + t0 * (A * f * dwIn);
+    if (width > 1e-6) {
+      float u = across / width;
+      float f = 0.0, df = 0.0, d1, d2, d3;
+      if (style < 0.5) {
+        float x = u * side;
+        float ridge = arcBell(x, 0.55, 0.50, d1), foot = arcBell(x, 1.45, 0.80, d2), trench = arcBell(x, -0.40, 0.38, d3);
+        f = ridge + 0.30 * foot - 0.50 * trench;
+        df = (d1 + 0.30 * d2 - 0.50 * d3) * side;
+      } else if (style < 1.5) {
+        float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
+        float rift = arcBell(u, 0.0, 0.38, d1), sh = arcBell(au, 0.95, 0.50, d2);
+        f = -0.55 * rift + 0.35 * sh;
+        df = -0.55 * d1 + 0.35 * d2 * su;
+      } else {
+        float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
+        float tr = arcBell(u, 0.0, 0.28, d1), sh = arcBell(au, 0.70, 0.45, d2);
+        f = -0.15 * tr + 0.10 * sh;
+        df = -0.15 * d1 + 0.10 * d2 * su;
+      }
+      float A = amp * PL.R;
+      lift += A * wIn * f;
+      float tIn = clamp(al / margin, 0.0, 1.0), tOut = clamp((L - al) / margin, 0.0, 1.0);
+      float dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
+      grad += acrossDir * (A * wIn * df / width) + t0 * (A * f * dwIn);
+    }
+    if (scarp > 0.0) {
+      float spanAng = max(scarpSpan, 1e-4) * L, off = al - scarpCentre * L;
+      float fade = max(0.30 * spanAng, 0.02 * L);
+      float waS = smoothstep(0.0, fade, spanAng + off), wbS = smoothstep(0.0, fade, spanAng - off), wS = waS * wbS;
+      if (wS > 0.0) {
+        float uS = across / SCARP_WIDTH;
+        float fS = 0.0, dfS = 0.0;
+        if (style < 1.5) {
+          float x = uS * side, tt = clamp((x + 1.0) * 0.5, 0.0, 1.0);
+          float st = tt * tt * (3.0 - 2.0 * tt) - 0.5;
+          if (style < 0.5) {
+            fS = st;
+            dfS = 3.0 * tt * (1.0 - tt) * side;
+          } else {
+            fS = -st;
+            dfS = -3.0 * tt * (1.0 - tt) * side;
+          }
+        } else {
+          float d1, d2;
+          float r1 = arcBell(uS, 0.9, 0.55, d1), r2 = arcBell(uS, -0.9, 0.55, d2);
+          fS = 0.6 * (r1 - r2);
+          dfS = 0.6 * (d1 - d2);
+        }
+        float AS = scarp * PL.R;
+        lift += AS * wS * fS;
+        float tS1 = clamp((spanAng + off) / fade, 0.0, 1.0), tS2 = clamp((spanAng - off) / fade, 0.0, 1.0);
+        float dwS = (6.0 * tS1 * (1.0 - tS1) / fade) * wbS - waS * (6.0 * tS2 * (1.0 - tS2) / fade);
+        grad += acrossDir * (AS * wS * dfS / SCARP_WIDTH) + t0 * (AS * fS * dwS);
+      }
+    }
   }
   grad -= n * dot(grad, n);
   g += grad;
