@@ -195,9 +195,9 @@ private:
     const Layout l(W, H);
     MenuArt::board(ui, l.left - 18, l.title - 26, 2 * l.cardW + GAP + 36, l.cardH + GAP + TALL + 50, 23);
     // a stitched strip behind the tagline, so the words sit on canvas
-    MenuArt::canvas(ui, l.left - 4, l.title + 94, std::min((float)(2 * l.cardW + GAP + 8), 690.f), 34, 31);
+    MenuArt::canvas(ui, l.left - 4, l.title + 94, 2.f * l.cardW + GAP + 20.f, 34, 31);
     sand.draw(ui, "ATOMICS", l.left - 4.f, l.title - 14.f, now);
-    ui.text((float)l.left + 10, l.title + 101.f, "A whole planet of sand, water and stone. Dig it, build on it, blow it up.", MenuArt::INK, 1, 1.1f);
+    ui.text((float)l.left + 10, l.title + 101.f, "A whole planet of sand, water and stone. Dig, build, blow it up.", MenuArt::INK, 1, 1.0f);
     const int go = buttons(ui, l, started);
     MenuArt::canvas(ui, l.left - 10, (float)H - ui.lineH - 26, std::min((float)W - 2 * l.left + 20, 900.f), ui.lineH + 20.f, 47);
     footer(ui, l, place);
@@ -301,7 +301,7 @@ private:
     ui.text(lx + pad, y + 2, "World seed", MenuArt::INK, 1, 1.05f);
     ui.text(lx + pad + 190, y + 2, "Empty: the original world", MenuArt::INK, 0.9f);
     y += 26;
-    const Box field{ int(lx + pad), int(y), int(rowW - 136), 40 };
+    const Box field{ int(lx + pad), int(y), int(rowW - 144), 40 };
     ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::DARK, 0.9f);
     ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
             seedFocus ? MenuArt::SAND : MenuArt::STITCH, seedFocus ? 1.f : 0.85f);
@@ -313,7 +313,7 @@ private:
       seedFocus = true;
       ui.active = 0x7003u;
     }
-    const Box roll{ field.x + field.w + 10, field.y, 58, 40 }, clear{ roll.x + 64, field.y, 54, 40 };
+    const Box roll{ field.x + field.w + 10, field.y, 58, 40 }, clear{ roll.x + 64, field.y, 64, 40 };
     if (plate(ui, roll, 0x7004u, "Roll", true)) seedText = randomSeed();
     if (plate(ui, clear, 0x7005u, "Clear", true)) seedText.clear();
     y += 52;
@@ -390,7 +390,7 @@ private:
     ui.text(lx + pad, y, "World seed", MenuArt::PALE, 1, 1.0f);
     ui.text(lx + pad + 170, y, "Empty: the original world", MenuArt::CYAN, 0.85f);
     y += 24;
-    const Box field{ int(lx + pad), int(y), int(rowW - 136), 36 };
+    const Box field{ int(lx + pad), int(y), int(rowW - 144), 36 };
     ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::SPACE, 0.9f);
     ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
             seedFocus ? MenuArt::CYAN : MenuArt::STEEL_LIGHT, seedFocus ? 1.f : 0.7f);
@@ -402,7 +402,7 @@ private:
       seedFocus = true;
       ui.active = 0x8003u;
     }
-    const Box roll{ field.x + field.w + 10, field.y, 58, 36 }, clear{ roll.x + 64, field.y, 54, 36 };
+    const Box roll{ field.x + field.w + 10, field.y, 58, 36 }, clear{ roll.x + 64, field.y, 64, 36 };
     if (plate(ui, roll, 0x8004u, "Roll", true, true)) seedText = randomSeed();
     if (plate(ui, clear, 0x8005u, "Clear", true, true)) seedText.clear();
     y += 46;

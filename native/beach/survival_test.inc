@@ -68,6 +68,54 @@ std::string testSurvival(void (*pump)()) {
   note("  ready after %.0f s\n", now() - t0_);
   say("on the small planet", planet::wild && planet::R == planet::RWILD);
 
+  // --beach-shot terrain survival menubake: the materials of the crafting board, baked into pictures for the start menu. The
+  // menu draws on OpenGL before the Vulkan world exists, so it cannot run board.comp itself; it takes these pictures instead.
+  if (wcsstr(GetCommandLineW(), L" menubake")) {
+    using K = CraftBoard;
+    auto& o = G.beach.crafting;
+    const std::wstring dir = docs + L"\\..\\native\\menu";
+    auto bake = [&](const wchar_t* name, int unitsW, int unitsH, float margin, float sc, auto fill) {
+      o.parts.clear();
+      K b{ o.parts, -margin, -margin };
+      fill(b);
+      o.scale = sc;
+      o.wide = (int)std::ceil((unitsW + 2 * margin) * sc);
+      o.high = (int)std::ceil((unitsH + 2 * margin) * sc);
+      o.fresh = true;
+      for (int i = 0; i < 300 && o.fresh; i++) run(1);
+      vkDeviceWaitIdle(ctx.dev);
+      const auto v = ctx.read(G.beach.CAVE);
+      const size_t at = 16 + (size_t)Beach::CAVEX * Beach::CAVEY * Beach::CAVEZ / 2 +
+                        (size_t)Beach::Crafting::MANY * Beach::Crafting::ONE;
+      uint32_t wide = 0;
+      memcpy(&wide, &v[at], 4);
+      std::vector<uint8_t> px((size_t)wide * o.high * 4);
+      for (size_t i = 0; i < (size_t)wide * o.high; i++) {
+        uint32_t p = 0;
+        memcpy(&p, &v[at + 1 + i], 4);
+        px[i * 4 + 0] = (uint8_t)(p & 255);
+        px[i * 4 + 1] = (uint8_t)((p >> 8) & 255);
+        px[i * 4 + 2] = (uint8_t)((p >> 16) & 255);
+        px[i * 4 + 3] = (uint8_t)((p >> 24) & 255);
+      }
+      writePngRGBA(dir + L"\\" + name, px.data(), wide, o.high);
+      note("  %ls: %u x %d, baked %s\n", name, wide, o.high, o.fresh ? "FAILED" : "ok");
+      return o.fresh;
+    };
+    // the board: planks, twig frame and lashings, with room for its shadow, as craftBoard makes it
+    bake(L"menu_board.png", 512, 512, K::EDGE, 1.2f, [&](K& b) {
+      b.add(K::PLANKS, 0, 0, 512, 512, 512.f / std::round(512.f / 62.f), 0.62f);
+      b.frame(4, 4, 512 - 8, 512 - 8, 8.5f, 17);
+    });
+    // canvas: stitched cloth with its hem
+    bake(L"menu_canvas.png", 384, 384, 6, 1.2f, [&](K& b) {
+      b.add(K::CANVAS, 0, 0, 384, 384, 0, 0, UI::Col{ 0.700f, 0.615f, 0.475f });
+    });
+    // metal: the inside of a sheet of painted iron (its rivets and torn corners are outside the crop)
+    bake(L"menu_metal.png", 512, 256, 0, 1.2f, [&](K& b) { b.add(K::SHEET, -64, -64, 640, 384, 0, 0); });
+    return log;
+  }
+
   // gallery KIND[:pose[:glow]] ...: each thing from the front, the side and close by: docs\survival_g<kind>_<a|b|c>.png
   if (const wchar_t* w = wcsstr(GetCommandLineW(), L" gallery")) {
     G.surv->hand = -1;

@@ -398,8 +398,9 @@ struct UI {
   }
 
 #ifndef UI_NO_GL
-  // the two pictures behind the menu, one fading into the other (menu_shots.h), and those of the two games
-  GLuint backTex[4] = {};
+  // the two pictures behind the menu, one fading into the other (menu_shots.h), and those of the two games, and the materials
+  // baked from the crafting board (board.comp) that the menu cannot run itself
+  GLuint backTex[8] = {};
   // the sheet itself, for whoever builds something from the shape of a letter
   std::vector<uint8_t> sheetNow;
 
@@ -445,6 +446,13 @@ struct UI {
     }
   }
 
+  // a picture stretched over a rectangle in units, the part of it from u0, v0 to u1, v1 (pictures from 4 on carry an alpha)
+  void picture(float x, float y, float w, float h, int k, float u0, float v0, float u1, float v1, float a = 1) {
+    const float k0 = 2.f + 2 * k, c[4] = { 1, 1, 1, a };
+    quad(std::round(x * scale), std::round(y * scale), std::round((x + w) * scale), std::round((y + h) * scale), k0 + u0, v0,
+         k0 + u1, v1, c);
+  }
+
   // darkness that fades from a on the left to b on the right
   void shade(float x, float y, float w, float h, float a, float b) {
     const float t = 0.5f / atlasW, X0 = x * scale, Y0 = y * scale, X1 = (x + w) * scale, Y1 = (y + h) * scale;
@@ -469,15 +477,22 @@ struct UI {
 layout(location=0) in vec2 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aC; uniform vec2 uScreen; out vec2 vUV; out vec4 vC;
 void main(){ vUV = aUV; vC = aC; gl_Position = vec4(aP.x/uScreen.x*2.0-1.0, 1.0-aP.y/uScreen.y*2.0, 0.0, 1.0); })";
     const char* fs = R"(#version 450
-in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[4]; out vec4 o;
+in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[8]; out vec4 o;
 void main(){
   vec2 dx = dFdx(vUV), dy = dFdy(vUV);
   if (vUV.x >= 2.0) {
-    int k = min(int(vUV.x * 0.5) - 1, 3);
+    int k = min(int(vUV.x * 0.5) - 1, 7);
     vec2 t = vUV - vec2(2 + 2 * k, 0);
-    vec3 c = k == 0 ? textureGrad(uBack[0], t, dx, dy).rgb : k == 1 ? textureGrad(uBack[1], t, dx, dy).rgb
-           : k == 2 ? textureGrad(uBack[2], t, dx, dy).rgb : textureGrad(uBack[3], t, dx, dy).rgb;
-    o = vec4(c, vC.a);
+    vec4 c;
+    if (k == 0) c = textureGrad(uBack[0], t, dx, dy);
+    else if (k == 1) c = textureGrad(uBack[1], t, dx, dy);
+    else if (k == 2) c = textureGrad(uBack[2], t, dx, dy);
+    else if (k == 3) c = textureGrad(uBack[3], t, dx, dy);
+    else if (k == 4) c = textureGrad(uBack[4], t, dx, dy);
+    else if (k == 5) c = textureGrad(uBack[5], t, dx, dy);
+    else if (k == 6) c = textureGrad(uBack[6], t, dx, dy);
+    else c = textureGrad(uBack[7], t, dx, dy);
+    o = vec4(c.rgb, vC.a * (k >= 4 ? c.a : 1.0));
   } else o = vec4(vC.rgb, vC.a*textureLod(uTex, vUV, 0.0).r);
 })";
     std::string err;
@@ -526,7 +541,7 @@ void main(){
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(prog);
     glUniform2f(glGetUniformLocation(prog, "uScreen"), (float)screenW, (float)screenH);
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 8; k++) {
       const char name[] = { 'u', 'B', 'a', 'c', 'k', '[', char('0' + k), ']', 0 };
       glActiveTexture(GL_TEXTURE0 + 1 + k);
       glBindTexture(GL_TEXTURE_2D, backTex[k]);
