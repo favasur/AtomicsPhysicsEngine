@@ -10,7 +10,7 @@ struct Dive {
   enum Kind { STONE, METAL, WOOD, ICE, SAND, WATER, PLANT, AIR, KINDS };  // as in dive.frag
 
   static constexpr double PLANCK = 1.616255e-35;  // metres
-  static constexpr double DEEPEST = 33.80;  // a voxel one Planck length wide is a tenth of your distance there
+  static constexpr double DEEPEST = 33.80;  // a grain one Planck length wide is a tenth of your distance there
   static constexpr double TOP[KINDS] = { 2.35, 4.4, 3.1, 4.4, 2.35, 4.4, 3.0, 8.0 };  // where a dive begins
 
   bool on = false;
@@ -107,7 +107,7 @@ struct Dive {
     if (depth < 13.75) return "Inside the atom: almost nothing, and the nucleus far below";
     if (depth < 15.0) return NUCLEUS[kind];
     if (depth < 17.6) return "Inside a proton: three quarks and what holds them";
-    if (depth < 33.0) return "Nobody knows what is here. The cubes are only a scale";
-    return "Voxels of one Planck length. Nobody has seen this: a guess at what space is made of";
+    if (depth < 33.0) return "Nobody knows what is here. The shapes are only a scale";
+    return "Grains of one Planck length. Nobody has seen this: a guess at what space is made of";
   }
 };

@@ -1,6 +1,6 @@
 // --beach-shot terrain forest: an oak wood, a fir stand and birches from inside, the moss on the ground, on a boulder and on bark
 // from close by, the edge of a wood, and the forests from the air. Also checks how much of the mild land is forest and how little
-// is farmed. Writes docs\forest_<view>.png. Included by beachmap.cpp.
+// is farmed. Writes docs\forest_<view>.png. Included by app.cpp.
 std::string testForest(void (*pump)()) {
   using S = Settings;
   using planet::D3;

@@ -1,4 +1,4 @@
-// The land: a palm grove, dunes, a field, a wood and a cove, found by the formulas of the ground. Included by beachmap.cpp.
+// The land: a palm grove, dunes, a field, a wood and a cove, found by the formulas of the ground. Included by app.cpp.
 std::string testScenery(void (*pump)()) {
   std::string log;
   char b[400];

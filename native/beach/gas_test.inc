@@ -1,5 +1,5 @@
 // Pictures of gas and of the lens: the bucket close up and what is out of focus behind it, a blast from its flash to its smoke, a
-// great one, and dust. "terrain gas". Included by beachmap.cpp.
+// great one, and dust. "terrain gas". Included by app.cpp.
 std::string testGas(void (*pump)()) {
   Game& G = *game;
   G.hint = -1;

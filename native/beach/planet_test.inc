@@ -1,5 +1,5 @@
 // The planet's own test: views from the sand to space, then every tool and material with the real controls. Included by
-// beachmap.cpp.
+// app.cpp.
 std::string testPlanet(void (*pump)(), bool pictures) {
   std::string log;
   char b[400];

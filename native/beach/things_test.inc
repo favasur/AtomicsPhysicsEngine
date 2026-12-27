@@ -1,5 +1,5 @@
 // The made things (shaders/things.glsl) close up: each one alone, all of them together, and the crate in pieces. Included by
-// beachmap.cpp.
+// app.cpp.
 std::string testThings(void (*pump)()) {
   enum { CRATE = 3, CAN = 4, SHOVEL = 5, BUCKET = 8, CUP = 9, STICK = 10 };
 

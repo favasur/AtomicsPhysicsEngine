@@ -137,7 +137,7 @@ float fallWater(vec2 uv) {
 // ---- the moon (planet.h has the same sums). Plains of old lava between highlands, and bowls of every size from 6 km to a hand's
 // breadth. An octave of craters is a lattice of cells: a cell may hold one bowl, its middle, size and age out of the cell's
 // numbers
-// LUNA: a world without sea, rivers and life, the moon and the two voxel worlds. AIRLESS: the moon alone
+// LUNA: a world without sea, rivers and life, the moon and the two outer worlds. AIRLESS: the moon alone
 #define LUNA (PL.falls.w >= 1)
 #define AIRLESS (PL.falls.w == 1)
 #define VOXEL (PL.falls.w >= 2)
@@ -398,7 +398,7 @@ vec4 ridge(vec4 n) {
   return vec4(r * r, -2.0 * r * n.x / q * n.yzw);
 }
 
-// the ground of a voxel world as the simulation sees it: level tops and sheer walls. eVox: what it is
+// the ground of a outer world as the simulation sees it: level tops and sheer walls. eVox: what it is
 int eVox = 0;
 
 // the column a direction lies in

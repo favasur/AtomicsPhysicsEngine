@@ -1,6 +1,6 @@
 // --beach-shot tour [draft [wide]] [numbers]: films a round of the whole game with the recorder, everything at its highest, scene
 // by scene, into recordings\tour\NN.mp4. draft: small, quick pictures, to see whether the scenes are right, wide: on as much
-// ground as the film has. tools/tour_join.py puts the scenes together. Included by beachmap.cpp.
+// ground as the film has. tools/tour_join.py puts the scenes together. Included by app.cpp.
 // tour still [numbers]: no film but three pictures out of every scene, docs\still_NN_K.png: the start menu shows the best of them
 // (native\menu, made with tools/menu_shots.py).
 struct Tour {

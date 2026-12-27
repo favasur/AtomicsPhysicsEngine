@@ -22,6 +22,7 @@ void Game::powerTick(float dt) {
     if (t.shape == S::B_GENERATOR) any = true;
   if (!any) return;
   const sandbox::AnalyticAdapter world(planet::body);
+  const sandbox::PlanetaryInterior& interior = sandbox::PlanetaryInterior::cached(world, sandbox::InteriorMode::Physical);
   const uint8_t body = (uint8_t)world.body();
   for (const S::Thing& t : s.things) {
     if (t.shape != S::B_GENERATOR) continue;
@@ -71,7 +72,11 @@ void Game::powerTick(float dt) {
     std::string err;
     g.grid.setSource(g.sourceId, running ? 12.0 : 0.0, 0.0, 0.0, &err);
     g.grid.ensureSolved(world, &err);
-    g.grid.stepWireThermal(world, dt, sandbox::RoomTemperatureK, sandbox::DefaultWireCoolingWPerM2K, &err);
+    const sandbox::D3 genN{ t.n.x, t.n.y, t.n.z };
+    const double ambientK = interior.sampleInterior(genN, 0.0).temperatureK;
+    const double pressurePa = interior.sampleInterior(genN, 0.0).pressurePa;
+    const double cooling = sandbox::DefaultWireCoolingWPerM2K * (1.0 + pressurePa / 100000.0);
+    g.grid.stepWireThermal(world, dt, ambientK, cooling, &err);
     g.grid.ensureSolved(world, &err);
     const sandbox::GridWireResult* wr = g.grid.wireResult(g.wireId);
     if (wr) {
@@ -80,8 +85,8 @@ void Game::powerTick(float dt) {
     }
     if (running && g.loadId) {
       const sandbox::GridNodeResult* lr = g.grid.nodeResult(g.loadId);
-      // full load when the copper coil is cold (room temperature)
-      const double rWire = sandbox::conductorResistivityOhmMeters(sandbox::Conductor::Copper, sandbox::RoomTemperatureK) *
+      // full load when the copper coil is cold (ambient temperature)
+      const double rWire = sandbox::conductorResistivityOhmMeters(sandbox::Conductor::Copper, ambientK) *
                            18.0 / 1.0e-6;
       const double full = 12.0 * 12.0 * 0.30 / ((0.30 + rWire) * (0.30 + rWire));
       g.output = lr ? float(std::clamp(lr->heatWatts / full, 0.0, 1.0)) : 0.f;

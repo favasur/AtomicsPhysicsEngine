@@ -1,5 +1,5 @@
 // The sandbox loop, over and over with the real controls: take a clump, shape it with the wheel, throw it, fill a bucket, pour it
-// out. Included by beachmap.cpp. Nothing may be lost, and what you throw has to fly like a thrown thing.
+// out. Included by app.cpp. Nothing may be lost, and what you throw has to fly like a thrown thing.
 std::string testLoop(void (*pump)(), int rounds) {
   std::string log;
   char b[400];

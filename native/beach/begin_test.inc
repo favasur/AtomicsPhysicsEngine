@@ -1,6 +1,6 @@
 // --beach-shot terrain begin: how long the first start takes. The game begins as soon as it can, as it does for a player; the
 // test takes a picture of what there is then and one when the driver is done. Rename bin\shaders.cache away first, or everything
-// is there at once. Writes docs\begin_early.png, begin_full.png and what each pipeline took. Included by beachmap.cpp.
+// is there at once. Writes docs\begin_early.png, begin_full.png and what each pipeline took. Included by app.cpp.
 std::string testBegin(void (*pump)()) {
   Game& G = *game;
   G.hint = -1;

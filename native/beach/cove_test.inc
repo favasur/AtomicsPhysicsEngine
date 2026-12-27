@@ -1,6 +1,6 @@
 // A cove: a round bay between headlands. Pictures of it, then things of every sort dropped into its water: how deep they go, how
 // high they come back up, whether they end where Archimedes puts them, and how the ripples run out and come back from the shore.
-// "terrain cove". Included by beachmap.cpp.
+// "terrain cove". Included by app.cpp.
 std::string testCove(void (*pump)()) {
   using planet::D3;
   using S = Settings;

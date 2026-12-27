@@ -1,5 +1,5 @@
 // --beach-shot terrain scan: what each quality level costs this card (the table in scan.h), whether the timing ends at the same
-// fitting level from below and from above, and what would be chosen on PCs with other cards. Included by beachmap.cpp.
+// fitting level from below and from above, and what would be chosen on PCs with other cards. Included by app.cpp.
 std::string testScan(void (*pump)()) {
   using S = Settings;
   std::string log;

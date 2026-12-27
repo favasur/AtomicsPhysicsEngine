@@ -1,6 +1,6 @@
 // Records the trailer: every picture is drawn and simulated in steps of 1/60 s however long it takes, and piped to ffmpeg, with
 // the engine's own sound beside it.
-// --beach-shot trailer [numbers]: writes trailer\NN.mp4 and NN.pcm. Included by beachmap.cpp. Not used by the game.
+// --beach-shot trailer [numbers]: writes trailer\NN.mp4 and NN.pcm. Included by app.cpp. Not used by the game.
 struct Film {
   Game& G;
   void (*pump)();

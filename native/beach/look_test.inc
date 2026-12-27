@@ -1,5 +1,5 @@
 // The props close up, and the sky: clouds and their shade, mist, rays, the moon, what still water mirrors. Included by
-// beachmap.cpp.
+// app.cpp.
 std::string testLook(void (*pump)()) {
   std::string log;
   char b[400];

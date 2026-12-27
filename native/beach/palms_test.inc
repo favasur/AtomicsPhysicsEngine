@@ -1,5 +1,5 @@
 // --beach-shot terrain palm [before]: the palms and the loose rocks from fixed places, for comparing two builds. With "before"
-// the pictures are named _before, otherwise _after. Writes docs\palm_<view>_<before|after>.png. Included by beachmap.cpp.
+// the pictures are named _before, otherwise _after. Writes docs\palm_<view>_<before|after>.png. Included by app.cpp.
 std::string testPalms(void (*pump)()) {
   using S = Settings;
   using planet::D3;

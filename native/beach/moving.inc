@@ -331,7 +331,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   const float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : 1.f;
   vel = { vel.x + (want.x * sp - vel.x) * k, vel.y + (want.y * sp - vel.y) * k, vel.z + (want.z * sp - vel.z) * k };
   const float over = float(planet::R / (planet::R + std::max(0.0, eye.y + W.datum)));
-  if (!fly && planet::voxel()) {
+  if (!fly && planet::columnWorld()) {
     // cubes: half a metre is a step, a metre is a wall unless you jump. You slide along it
     const double foot = eye.y + W.datum - (crouching() ? 0.6 : 1.6), here = planet::height(under());
     auto wall = [&](double x, double z) {

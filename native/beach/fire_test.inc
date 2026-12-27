@@ -1,6 +1,6 @@
 // --beach-shot terrain fire: a campfire by day and by night, the laser on grass, on a crate, on a palm and on a fir. Measures
 // that wood catches, that the fire spreads, chars and ends, and that water puts it out. Writes docs\fire_<view>.png. Included by
-// beachmap.cpp.
+// app.cpp.
 std::string testFire(void (*pump)()) {
   using S = Settings;
   using planet::D3;

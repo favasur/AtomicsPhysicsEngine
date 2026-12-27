@@ -57,7 +57,7 @@ static constexpr News NEWS[] = {
   { "Version 1.7", nullptr },
   { "Survival", "A second game on a small, dense planet: gather, craft, hunt, fish, build a house and mine in caves." },
   { "Carving", "A knife takes the wood off a stick stroke by stroke, until it is a spear or a bow." },
-  { "Two new planets", "Rime, all ice, and Ember, all heat, both made of small voxels." },
+  { "Two new planets", "Rime, all ice, and Ember, all heat, both made of smooth stone and ice." },
   { "Crash at the start",
     "Another repair for the crash that ends in VkResult -4. If it still happens twice, the game starts with simpler "
     "shaders, and saves\\crash.txt now names the exact culprit: please send it." },

@@ -32,13 +32,13 @@ constexpr double RPLANET = ATOMICS_PLANET_RADIUS, RMOON = ATOMICS_MOON_RADIUS, M
                  MOONWAY = RMOON / 0.015, MOONG = 1.62 / 9.81;
 inline double R = RPLANET;
 inline int body = 0;
-// all there are: the planet, its moon, and the two voxel worlds Rime and Ember (shaders/voxland.glsl)
+// all there are: the planet, its moon, and the two outer worlds Rime and Ember (shaders/voxland.glsl)
 constexpr int BODIES = 4;
 inline double RB[BODIES] = { RPLANET, RMOON, 20000, 20000 };
 constexpr double PULL[BODIES] = { 1, MOONG, 0.55, 0.70 };
 constexpr const char* NAME[BODIES] = { "planet", "moon", "Rime", "Ember" };
 
-inline bool voxel() { return body >= 2; }
+inline bool columnWorld() { return body >= 2; }
 
 // The survival game is played on a planet of its own: body 0 with these numbers instead (survive()). Its ground is made by the
 // same formulas, so sand, soil, gravel, water and plants are the same, only hills, rivers and climates lie closer together
@@ -50,7 +50,7 @@ inline int partner() { return body == 0 ? 1 : 0; }
 
 // how high you are, for the land that floats over Rime and Ember
 inline double above = 0;
-// the land of the voxel worlds: one file for the shaders and for here
+// the land of the outer worlds: one file for the shaders and for here
 namespace vox {
 using uint = uint32_t;
 using std::abs, std::floor, std::max, std::min, std::pow, std::sqrt, std::tan;
@@ -326,9 +326,10 @@ constexpr double ICE = 0.06;
 
 // height of the untouched ground over the sea (m). broad: without the small bumps. bare: without waterfalls
 inline double height(D3 n, bool broad = false, bool bare = false) {
-  if (voxel()) {
+  if (columnWorld()) {
     const vox::VoxCol v = Column::of(n).land();
-    return v.hi > 0 && v.over != vox::M_PINE && v.over != vox::M_CHARRED && above > v.hi - 0.6 ? v.hi : v.h;
+    return v.hi > 0 && v.over != vox::M_PINE && v.over != vox::M_CHARRED && v.over != vox::M_GRASS &&
+                   v.over != vox::M_BURNING && above > v.hi - 0.6 ? v.hi : v.h;
   }
   if (body) return moonHeight(n, broad);
   double erg = 0;
@@ -499,7 +500,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
 }
 
 // chart squares across one face of the cube: 960 on the planet at 600000 m, so a chart stays about 980 m; 51 on the moon;
-// 8 on the 3000 m survival planet; 32 on the voxel worlds
+// 8 on the 3000 m survival planet; 32 on the outer worlds
 constexpr int CHART_M_PLANET = (int)(ATOMICS_CHART_M + 0.5), CHART_M_MOON = 51;
 inline int chartSquares() { return wild ? 8 : body == 0 ? CHART_M_PLANET : body == 1 ? CHART_M_MOON : 32; }
 
@@ -566,7 +567,7 @@ struct Gpu {
   int32_t farmI[4];
   float props[12][4];
   int32_t propN[4];
-  // the voxel worlds (shaders/voxmarch.glsl)
+  // the outer worlds (shaders/voxmarch.glsl)
   float voxN[12][4], voxT[12][4];
   int32_t voxI[6][4], voxNow[24][4], voxOn[4];
   float worlds[2][4];
@@ -1324,7 +1325,7 @@ struct World {
     return true;
   }
 
-  // Where the card keeps columns of the voxel worlds: for each of the three faces turned to you eight levels, each a square of
+  // Where the card keeps columns of the outer worlds: for each of the three faces turned to you eight levels, each a square of
   // 512 x 512 columns round you, the next twice as wide. voxNew: which of them have moved and need columns
   uint32_t voxNew = 0;
   bool voxOld = true;  // nothing on the card is right
@@ -1336,8 +1337,8 @@ struct World {
   void fillVox(Gpu& g, D3 n, D3 cx, D3 cz, double alt) {
     static constexpr double Q = PI / 4;
     voxNew = 0;
-    g.voxOn[0] = voxel();
-    if (!voxel()) return;
+    g.voxOn[0] = columnWorld();
+    if (!columnWorld()) return;
     const D3 p = n * (R + alt), e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
     const double v[3] = { n.x, n.y, n.z };
     for (int f = 0; f < 6; f++) {
@@ -1453,7 +1454,7 @@ struct World {
       }
     }
     {
-      const Clime c = voxel() ? Clime{} : clime(n);
+      const Clime c = columnWorld() ? Clime{} : clime(n);
       g.clime[0] = (float)c.desert;
       g.clime[1] = (float)c.jungle;
       g.clime[2] = (float)c.blossom;

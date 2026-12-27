@@ -38,11 +38,12 @@ enum class Substance : uint8_t {
   Water,       // ice Ih below the melting point, liquid water above it
   Copper,      // FCC Cu
   Iron,        // BCC alpha-Fe
+  Basalt,      // forsterite Mg2SiO4 rock proxy: solid basalt below the solidus, liquid lava above it
 };
-inline constexpr std::size_t SubstanceCount = 4;
+inline constexpr std::size_t SubstanceCount = 5;
 
 enum class MatterPhase : uint8_t { Solid = 0, Liquid = 1, Gas = 2 };
-enum class Element : uint8_t { Silicon = 0, Oxygen, Hydrogen, Copper, Iron };
+enum class Element : uint8_t { Silicon = 0, Oxygen, Hydrogen, Copper, Iron, Magnesium };
 
 struct AtomSite {
   Element element = Element::Silicon;
@@ -66,8 +67,9 @@ const char* phaseName(MatterPhase phase);
 const char* elementSymbol(Element element);
 double elementMolarMassKgPerMol(Element element);  // kg/mol, e.g. Si = 0.028085 kg/mol
 
-// Maps bulk terrain/inventory materials that correspond to one of the four modelled substances: Sand -> Silica,
-// Water -> Water, CopperOre -> Copper and IronOre -> Iron. Other materials return false and leave out unchanged.
+// Maps bulk terrain/inventory materials that correspond to the modelled substances: Sand -> Silica, Water -> Water,
+// CopperOre -> Copper, IronOre -> Iron, and rock/lava materials Gravel, StoneShard and Lava -> Basalt. Other
+// materials return false and leave out unchanged.
 bool substanceForMaterial(Material material, Substance& out);
 
 // Geometry measured directly on the explicit lattice: cell volume, mass, density, formula units per cell, bond counts
@@ -206,6 +208,57 @@ struct WaterFlowParameters {
 WaterFlowParameters waterFlowParameters(double temperatureK);
 // Compact density curve centered on the 4 C maximum, as evaluated by the shaders.
 double waterCurveDensityKgM3(const WaterFlowParameters& params, double temperatureK);
+
+// The flow-facing lava model, mirroring WaterFlowParameters for the hot, viscous basaltic melt. The world shaders
+// receive these numbers in Globals::lavaA..lavaD and use the viscosity ratio to slow the crust drift.
+struct LavaFlowParameters {
+  double temperatureK = 0;
+  MatterPhase phase = MatterPhase::Liquid;
+  double densityKgM3 = 0;                         // liquid density at temperatureK (or at the solidus if frozen)
+  double viscosityPaS = 0;                        // temperature-dependent dynamic viscosity
+  double referenceViscosityPaS = 0;               // at referenceTemperatureK, for relative flow damping
+  double referenceTemperatureK = 0;
+  double surfaceTensionNPerM = 0;
+  double meltingPointK = 0;
+  double boilingPointK = 0;
+  double solidDensityKgM3 = 0;                    // basalt at the melting point
+  double solidExpansionRatio = 1.0;               // liquid density at melt / solid density
+  double latentHeatFusionJPerKg = 0;
+  double latentHeatVaporizationJPerKg = 0;
+  double heatCapacityJPerKgK = 0;
+  double thermalConductivityWPerMK = 0;
+  double freezeRatePerS = 0;                      // positive below the melting point, zero otherwise
+  double meltRatePerS = 0;                        // positive above the melting point, zero otherwise
+};
+
+LavaFlowParameters lavaFlowParameters(double temperatureK);
+
+// What lava does when it touches organic matter. Grass catches sooner than wood; moisture delays both.
+enum class OrganicFuel : uint8_t { None = 0, Grass = 1, Wood = 2 };
+
+struct OrganicIgnition {
+  bool ignites = false;
+  double ignitionTimeS = 0;      // time to catch at this contact temperature
+  double charRatePerS = 0;       // fraction of the dry mass burnt per second after catching
+  double heatFluxWPerM2 = 0;     // radiant heat the lava throws at the fuel
+};
+
+OrganicIgnition lavaOrganicContact(double lavaTemperatureK, OrganicFuel fuel, double moisture = 0.0);
+
+// Energy-conserving contact between a mass of molten basalt and liquid water or ice. Heat leaves the lava until
+// both reach the same temperature; any water that reaches the boiling plateau becomes steam, and lava that crosses
+// its solidus freezes into basalt crust.
+struct LavaWaterContact {
+  bool contact = false;
+  double steamMassKg = 0;
+  double quenchedFraction = 0;       // 0 liquid lava .. 1 fully solid basalt
+  double finalLavaTemperatureK = 0;
+  double finalWaterTemperatureK = 0;
+  bool lavaSolidified = false;
+};
+
+LavaWaterContact lavaWaterContact(double lavaMassKg, double lavaTemperatureK, double waterMassKg,
+                                  double waterTemperatureK);
 
 // An enthalpy-based lump of one substance. addHeat and step move through solid, melting plateau, liquid, boiling
 // plateau and gas while conserving energy; temperature is pinned at the transition point while a phase fraction

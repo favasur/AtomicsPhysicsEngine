@@ -7,7 +7,7 @@
 // scene fades into the next. Lengths are in units of your distance from the point you dive at, which is the origin. That keeps
 // every number near 1 at any depth; metres appear only as powers of ten (`depth`) and are never written out.
 //
-// At the very bottom space itself is made of voxels, one Planck length wide. Above it they are far too small to be seen.
+// At the very bottom space itself has a grain, one Planck length wide. Above it the grain is far too small to be seen.
 #include "view.glsl"
 #include "bodies.glsl"
 layout(location = 0) in vec3 vD;
@@ -32,7 +32,7 @@ int scene;  // which one the functions below describe
 float unit;  // your distance in the scene's own unit
 float scroll;  // for shapes that look alike at every size: how far on the way to the next power
 float atOrigin[5];  // heights of the rough surface at the origin, so that it runs through there
-float voxel;  // edge of a voxel of space, FOAM only
+float grainSize;  // size of a grain of space, FOAM only
 
 float power10(float x) { return exp2(x * DECADE); }
 
@@ -489,15 +489,15 @@ Matter unknown(vec3 p) {  // cubes within cubes: sixteen powers of ten of which 
                 0.9, 0.5);
 }
 
-Matter foam(vec3 p) {  // space itself, if it has a grain: voxels that come and go
-  ivec3 at = ivec3(floor(p / voxel));
+Matter foam(vec3 p) {  // space itself, if it has a grain: grains that come and go
+  ivec3 at = ivec3(floor(p / grainSize));
   vec3 c = vec3(at) + 0.5;
   float t = seconds * 0.35;
   float n = 0.65 * n3(c * 0.17 + vec3(50.0, 50.0 + t, 50.0)) + 0.35 * n3(c * 0.45 + 90.0 - vec3(t, 0.0, t));
   vec3 h = cellNoise(at, int(floor(seconds * 5.0 + 9.0 * cellNoise(at, 1).x)));
-  bool on = n > 0.545 && h.x > 0.16 && length(c * voxel) < 9.0;
+  bool on = n > 0.545 && h.x > 0.16 && length(c * grainSize) < 9.0;
   vec3 hue = 0.5 + 0.5 * cos(6.2832 * (n * 2.6 + vec3(0.0, 0.33, 0.67)));
-  return Matter(on ? -0.5 * voxel : max(0.55, (0.52 - n) * 7.0) * voxel, mix(vec3(0.07, 0.09, 0.30), hue * hue, 0.38),
+  return Matter(on ? -0.5 * grainSize : max(0.55, (0.52 - n) * 7.0) * grainSize, mix(vec3(0.07, 0.09, 0.30), hue * hue, 0.38),
                 h.y > 0.93 ? 2.0 : 0.6, 0.0);
 }
 
@@ -623,30 +623,30 @@ bool march(vec3 from, vec3 d, out float t, out vec3 n, out vec3 at, out Matter m
   return false;
 }
 
-bool marchVoxels(vec3 from, vec3 d, out float t, out vec3 n, out vec3 middle, out Matter m) {
+bool marchColumns(vec3 from, vec3 d, out float t, out vec3 n, out vec3 middle, out Matter m) {
   vec3 inv = 1.0 / (abs(d) + 1e-7), way = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(d, vec3(0.0)));
   t = 0.45;
   n = -d;
   for (int i = 0; i < 90 && t < 14.0; i++) {
     vec3 p = from + d * t;
     float room = solid(p).d;
-    if (room > 1.9 * voxel) {
-      t += room - 0.95 * voxel;
+    if (room > 1.9 * grainSize) {
+      t += room - 0.95 * grainSize;
       continue;
     }
-    vec3 c = floor(p / voxel), next = t + ((c + 0.5 + 0.5 * way) * voxel - p) * way * inv;
+    vec3 c = floor(p / grainSize), next = t + ((c + 0.5 + 0.5 * way) * grainSize - p) * way * inv;
     for (int k = 0; k < 14; k++) {
-      middle = (c + 0.5) * voxel;
+      middle = (c + 0.5) * grainSize;
       m = solid(middle);
       if (m.d < 0.0) return true;
-      if (m.d > 3.0 * voxel) break;
+      if (m.d > 3.0 * grainSize) break;
       t = min(next.x, min(next.y, next.z));
       vec3 side = next.x <= t ? vec3(1, 0, 0) : next.y <= t ? vec3(0, 1, 0) : vec3(0, 0, 1);
       c += side * way;
-      next += side * voxel * inv;
+      next += side * grainSize * inv;
       n = -side * way;
     }
-    t += 0.001 * voxel;
+    t += 0.001 * grainSize;
   }
   return false;
 }
@@ -841,15 +841,11 @@ vec3 look(int which, vec3 from, vec3 d) {
     bool liquid_ = scene == CELL || scene == STACKS || kind == AIR || kind == LIQUID && scene == OUTSIDE;
     return mix(back, lightOf(at, d, n, m, back), exp(-(liquid_ ? 0.42 : scene >= UNKNOWN ? 0.3 : 0.16) * max(t - 0.8, 0.0)));
   }
-  // the voxels, each with its edges
-  if (!marchVoxels(from, d, t, n, at, m)) return back;
-  vec3 p = from + d * t, f = abs(fract(p / voxel + 1e-4) - 0.5) * (1.0 - abs(n));
-  float edge = max(f.x, max(f.y, f.z)), groove = smoothstep(0.42, 0.49, edge),
-        bevel = smoothstep(0.34, 0.42, edge) - smoothstep(0.42, 0.45, edge);
+  // the grains, smooth at this scale
+  if (!marchColumns(from, d, t, n, at, m)) return back;
   float sun = max(dot(n, normalize(vec3(0.45, 0.78, -0.42))), 0.0),
-        open = clamp(0.35 + 0.65 * solid(at + n * 2.0 * voxel).d / (2.0 * voxel), 0.15, 1.0);
-  vec3 col = m.colour * (1.0 + 0.25 * bevel - 0.45 * groove) * (1.7 * sun + 0.45 * open) +
-             m.colour * (m.gloss > 1.0 ? 1.6 : 0.10);
+        open = clamp(0.35 + 0.65 * solid(at + n * 2.0 * grainSize).d / (2.0 * grainSize), 0.15, 1.0);
+  vec3 col = m.colour * (1.7 * sun + 0.45 * open) + m.colour * (m.gloss > 1.0 ? 1.6 : 0.10);
   return mix(back, col, exp(-0.29 * max(t - 1.0, 0.0)));
 }
 
@@ -875,8 +871,8 @@ void main() {
   int then = now + 1;
   while (then < FOAM && start[then + 1] <= start[then]) then++;
 
-  // a voxel is one Planck length: seen only where that is a good part of your distance
-  voxel = exp2(LOG_PLANCK + depth * DECADE);
+  // a grain of space is one Planck length: seen only where that is a good part of your distance
+  grainSize = exp2(LOG_PLANCK + depth * DECADE);
   eye = -pc.g.fwd;
   vec3 d = normalize(vD), from = eye;
   if (pc.g.wasP.w > 0.0) {  // while you hang still, frames add up: blur what is nearer or further than the point you look at

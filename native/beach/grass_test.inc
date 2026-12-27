@@ -1,5 +1,5 @@
 // --beach-shot terrain grass: the grass bends under what lies on it and under your feet, leans with the wind and swings back.
-// Checks the solver's numbers (shaders/grass.comp) and writes docs\grass_<view>.png. Included by beachmap.cpp.
+// Checks the solver's numbers (shaders/grass.comp) and writes docs\grass_<view>.png. Included by app.cpp.
 std::string testGrass(void (*pump)()) {
   using S = Settings;
   using planet::D3;

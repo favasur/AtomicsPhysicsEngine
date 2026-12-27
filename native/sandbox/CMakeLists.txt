@@ -3,7 +3,9 @@ add_library(sandbox STATIC
   cave_gen.cpp
   crafting.cpp
   edit_store.cpp
+  ephemeris.cpp
   geology.cpp
+  interior.cpp
   interaction.cpp
   inventory.cpp
   material_physics.cpp

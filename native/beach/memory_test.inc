@@ -1,6 +1,6 @@
 // --beach-shot terrain memory: does the game keep asking for more memory? The same round again and again: places all over the
 // globe, digging, pouring, blasts, a window that changes its size, a picture saved. After the first rounds the process must stay
-// as big as it is. Included by beachmap.cpp.
+// as big as it is. Included by app.cpp.
 std::string testMemory(void (*pump)()) {
   using planet::D3;
   std::string log;

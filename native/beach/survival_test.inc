@@ -1,5 +1,5 @@
 // --beach-shot terrain survival [part ...]: the survival planet and what you do there. Writes docs\terrain.txt and
-// docs\survival_<n>.png. Included by beachmap.cpp.
+// docs\survival_<n>.png. Included by app.cpp.
 std::string testSurvival(void (*pump)()) {
   using planet::D3;
   std::string log;

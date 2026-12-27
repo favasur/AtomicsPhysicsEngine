@@ -1,5 +1,5 @@
 // --beach-shot speed: the frame rate as a player gets it. Each frame is given the real time since the last one, so above 120 fps
-// not every frame has a simulation step, as in the game. Writes docs\speed.txt. Included by beachmap.cpp.
+// not every frame has a simulation step, as in the game. Writes docs\speed.txt. Included by app.cpp.
 std::string testSpeed(void (*pump)()) {
   using S = Settings;
   std::string log;

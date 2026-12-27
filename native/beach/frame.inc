@@ -45,9 +45,12 @@ void Game::packPart(Globals& g) {
   want.news = "It lights the land, the sky and the water.";
   const planet::D3 n = under();
   const double up = eye.y + W.datum;
-  const bool wet = beach.live() && !planet::voxel() && beach.liveFrames > 4 && eye.y < beach.stateAt(1)[1];
+  const bool wet = beach.live() && !planet::columnWorld() && beach.liveFrames > 4 && eye.y < beach.stateAt(1)[1];
+  const sandbox::PlanetaryInterior& interior = sandbox::PlanetaryInterior::cached(planet::body, planet::R, sandbox::InteriorMode::Physical);
+  const sandbox::D3 interiorHere{ n.x, n.y, n.z };
+  const double interiorTempK = interior.sampleInterior(interiorHere, 0.0).temperatureK;
   beach.packAt.height = up;
-  beach.packAt.cold = planet::body == 2 || (planet::body == 0 && planet::clime(n).cold > 0.5);
+  beach.packAt.cold = planet::body == 2 || (planet::body == 0 && (planet::clime(n).cold > 0.5 || interiorTempK < 273.15));
   beach.packed = !wet && !inSpace && !dive.on && !(surv && surv->inCave) && planet::body != 1 && up < 3000;
   if (!beach.packed) return;
   // what it does itself, or does not know: our mirrors, contact shade, rays, mist and clouds
@@ -160,9 +163,9 @@ void Game::hear() {
   sound.hissL = lev(e[0], 0.07f);
   sound.hissR = lev(e[1], 0.07f);
   const bool moon = planet::body;
-  sound.under = inSpace ? 0.9f : moon && !planet::voxel() ? 0.75f : eye.y < beach.stateAt(1)[1] ? 1.f : 0.f;
+  sound.under = inSpace ? 0.9f : moon && !planet::columnWorld() ? 0.75f : eye.y < beach.stateAt(1)[1] ? 1.f : 0.f;
   {
-    const float w = windy() * (planet::voxel() ? float(1 - planet::step(1500, 4000, eye.y + W.datum)) : high(3000, 14000));
+    const float w = windy() * (planet::columnWorld() ? float(1 - planet::step(1500, 4000, eye.y + W.datum)) : high(3000, 14000));
     sound.wind = on * std::min(1.f, std::pow(std::max(0.f, w - 2) / 17, 1.2f));
     sound.rain = on * (sky.rain * high(1200, 1700));
   }
@@ -191,7 +194,7 @@ void Game::hear() {
 int Game::footing() {
   using S = synth::Steps;
   const float* f = beach.stateAt(13);
-  if (planet::voxel()) {
+  if (planet::columnWorld()) {
     const int m = planet::Column::of(under()).land().mat;
     if (planet::body == 2) return m == planet::vox::M_SNOW ? S::SNOW : m == planet::vox::M_GREYROCK ? S::ROCK : S::ICE;
     return m == planet::vox::M_ASH ? S::GRAVEL : S::ROCK;
@@ -327,11 +330,14 @@ void Game::frame(double dt) {
   g.azMid = yaw;
   g.azHalf = half > 1.5f ? 3.14159265f : std::min(3.14159265f, half + 0.05f);
   const float t = 0.45f;
-  g.sun = { -std::cos(sunAngle) * std::cos(t), std::sin(sunAngle), std::cos(sunAngle) * std::sin(t) };
+  const Vec3 sunHome{ -std::cos(sunAngle) * std::cos(t), std::sin(sunAngle), std::cos(sunAngle) * std::sin(t) };
+  g.sun = sunHome;
   {
     float n = std::sqrt(g.sun.x * g.sun.x + g.sun.y * g.sun.y + g.sun.z * g.sun.z);
     g.sun = { g.sun.x / n, g.sun.y / n, g.sun.z / n };
   }
+  const planet::D3 sunW =
+      planet::unit(home[0] * sunHome.x + home[1] * sunHome.y + home[2] * sunHome.z);
   g.sun = planetSun(g.sun);
   g.day[0] = g.sun.x;
   g.day[1] = g.sun.y;
@@ -346,6 +352,33 @@ void Game::frame(double dt) {
     g.moon[1] = m.y;
     g.moon[2] = m.z;
     g.moon[3] = float(planet::RB[planet::partner()] / std::sqrt(planet::dot(o, o)));
+    {
+      using sandbox::ephemeris::Vec3;
+      const planet::D3 moonM = middle(1), moonUnit = planet::unit(moonM);
+      const Vec3 m{ moonM.x, moonM.y, moonM.z }, mu{ moonUnit.x, moonUnit.y, moonUnit.z },
+          s{ sunW.x, sunW.y, sunW.z };
+      const auto phase = sandbox::ephemeris::moonPhase(s, mu);
+      const auto lunar = sandbox::ephemeris::lunarShadow(m, s, planet::RB[0], planet::RB[1],
+                                                         sandbox::ephemeris::kSunRadiusM, sandbox::ephemeris::kSunDistanceM);
+      sandbox::ephemeris::SolarEclipse solar;
+      if (planet::body == 0) {
+        const planet::D3 eyeM = standAt();
+        solar = sandbox::ephemeris::solarEclipse({ eyeM.x, eyeM.y, eyeM.z }, m, s, planet::RB[1],
+                                                  sandbox::ephemeris::kSunRadiusM, sandbox::ephemeris::kSunDistanceM);
+      }
+      g.moonState[0][0] = float(lunar.umbraCoverage);
+      g.moonState[0][1] = float(lunar.penumbraCoverage);
+      g.moonState[0][2] = float(std::min(lunar.hOverUmbra, 2.0));
+      g.moonState[0][3] = float(std::min(lunar.umbraOverMoon, 8.0));
+      g.moonState[1][0] = float(solar.totalFactor);
+      g.moonState[1][1] = float(solar.annularFactor);
+      g.moonState[1][2] = float(solar.coverage);
+      g.moonState[1][3] = float(solar.moonAngularRadiusRad > 1e-9 ? solar.angularSeparationRad / solar.moonAngularRadiusRad : 9.0);
+      g.moonState[2][0] = float(phase.cosPhase);
+      g.moonState[2][1] = float(phase.illuminatedFraction);
+      g.moonState[2][2] = float(phase.planetSunlitFromMoon);
+      g.moonState[2][3] = float(lunar.umbraRadiusM / std::max(planet::RB[0], 1.0));
+    }
     beach.pg.voxOn[1] = planet::body == 2 ? 1 : 2;
     beach.pg.voxOn[2] = planet::body == 3 ? 1 : 3;
     for (int i = 0; i < 2; i++) {

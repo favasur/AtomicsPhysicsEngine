@@ -342,6 +342,7 @@ vec3 madeOf(vec2 p) {
 
 // sand, mud, stones and green of each climate: red sand in the desert, red earth and deep green in the jungle
 vec3 climeTint(vec3 m, float y, vec4 c) {
+  if (isLavaPaint(m)) return vec3(1.0);
   vec3 t = max(0.0, 1.0 - m.x - m.y - m.z) * mix(vec3(1.0), vec3(1.10, 0.80, 0.54), c.x) +
            m.x * mix(mix(vec3(1.0), vec3(1.35, 0.85, 0.62), c.y), vec3(1.5, 1.05, 0.75), c.x) +
            m.y * mix(vec3(1.0), vec3(1.30, 0.92, 0.66), c.x) +
@@ -349,7 +350,21 @@ vec3 climeTint(vec3 m, float y, vec4 c) {
   return mix(vec3(1.0), t, smoothstep(1.2, 4.0, y));
 }
 
-vec3 flatColour(vec3 m) { return SANDC * max(0.0, 1.0 - m.x - m.y - m.z) + DIRT * m.x + STONE * m.y + MOSS * m.z; }
+vec3 flatColour(vec3 m) {
+  if (isLavaPaint(m)) return vec3(0.035, 0.028, 0.026);
+  return SANDC * max(0.0, 1.0 - m.x - m.y - m.z) + DIRT * m.x + STONE * m.y + MOSS * m.z;
+}
+
+// Crusted lava glow, shared with the Ember column shader. The drift follows the lava viscosity ratio.
+vec3 lavaGlow(vec2 p) {
+  float motion = clamp(pc.g.lavaA.y / max(pc.g.lavaA.x, 1e-6), 0.05, 1.6),
+        t = pc.g.time * 0.05 * motion;
+  vec3 q = vec3(p * 0.55, t);
+  float e = n3(q + 0.6 * n3(q * 0.7 + 4.0)), f = n3(vec3(p * 1.9 + 5.0, t * 2.0)),
+        seam = smoothstep(0.16, 0.0, abs(e - 0.5) + 0.10 * (f - 0.5));
+  float heat = clamp(0.18 + 0.95 * seam + 0.35 * smoothstep(0.55, 0.85, n3(vec3(p * 0.11, t * 0.6 + 7.0))), 0.0, 1.3);
+  return vec3(14.0, 3.4, 0.45) * heat * heat * (0.85 + 0.3 * f);
+}
 
 #include "grit.glsl"
 
@@ -581,6 +596,7 @@ bool icy(float y) { return !LUNA && PL.clime.w >= 0.2 && y <= PL.sea + ICE + 1.2
 struct Look {
   vec3 alb, N;
   float open, between, gloss, glint;
+  vec3 glow;
 };
 
 Look look;
@@ -620,7 +636,7 @@ float cragHere(vec2 p, float y) {
 
 void lookAt(vec2 p, vec4 s, vec3 V) {
   if (oneGround && snowHere(s.x - PL.sea) <= 0.0 && cragHere(p, s.x) >= 1.0) {
-    look = Look(SANDC, vec3(0, 1, 0), 1.0, 1.0, 0.0, 0.0);
+    look = Look(SANDC, vec3(0, 1, 0), 1.0, 1.0, 0.0, 0.0, vec3(0.0));
     haveLook = true;
     return;
   }
@@ -630,6 +646,11 @@ void lookAt(vec2 p, vec4 s, vec3 V) {
   vec2 g = s.yz;
   vec3 alb, N;
   vec3 made = madeOf(p);
+  if (isLavaPaint(made)) {
+    look = Look(vec3(0.035, 0.028, 0.026), normalize(vec3(-s.y, 1.0, -s.z)), 1.0, 1.0, 0.12, 0.0, lavaGlow(p));
+    haveLook = true;
+    return;
+  }
   float earth = made.x + made.y + made.z;
   dry *= max(0.0, 1.0 - 1.6 * earth);
   vec3 P3 = vec3(p.x, s.x, p.y), N0 = normalize(vec3(-g.x, 1.0, -g.y)), S = pc.g.sun;
@@ -690,7 +711,7 @@ void lookAt(vec2 p, vec4 s, vec3 V) {
   }
   alb *= mix(soilLate, vec3(1.0), snow);
   if (petalsOn > 0.2 && snow < 0.5 && px < 0.05) fallenPetals(p, s.x, alb, N);
-  look = Look(alb, N, open, between, gloss, glint);
+  look = Look(alb, N, open, between, gloss, glint, vec3(0.0));
   haveLook = true;
 }
 
@@ -719,13 +740,15 @@ vec3 sandLit(vec2 p, vec4 s, float depth, vec3 V) {  // s: from sandAt(); depth:
         dry = 1.0 - smoothstep(0.05, 0.45, wet);
   vec2 g = s.yz;
   vec3 made = madeOf(p);
+  bool lava = isLavaPaint(made);
   float earth = made.x + made.y + made.z;
   dry *= max(0.0, 1.0 - 1.6 * earth);
   vec3 S = pc.g.sun, N, alb;
-  float open = 1.0, between = 1.0, gloss = 0.0, glint = 0.0, up_ = s.x - PL.sea, snow = snowHere(up_);
+  float open = 1.0, between = 1.0, gloss = 0.0, glint = 0.0, up_ = s.x - PL.sea, snow = snowHere(up_) * (lava ? 0.0 : 1.0);
   bool mirror = depth < 0.004 && wet > 0.6;  // freshly wet sand, unless it is earth
   // small clumps
   vec3 h2 = fine > 0.0 && (mirror || !haveLook) ? hash3(ivec2(floor(p / 0.006)), 2) : vec3(0.5);
+  vec3 lavaLight = lava ? lavaGlow(p) : vec3(0.0);
   if (haveLook) {
     alb = look.alb;
     N = look.N;
@@ -733,6 +756,7 @@ vec3 sandLit(vec2 p, vec4 s, float depth, vec3 V) {  // s: from sandAt(); depth:
     between = look.between;
     gloss = look.gloss;
     glint = look.glint;
+    lavaLight = look.glow;
   }
   // seen in a mirror or through a drop: plain
   else {
@@ -867,7 +891,7 @@ vec3 sandLit(vec2 p, vec4 s, float depth, vec3 V) {  // s: from sandAt(); depth:
   vec3 col = alb / PI *
                  (sunC * sun + amb * (0.55 + 0.45 * N.y) * open * landLight(p).y +
                   bounceOn(N.y, sunC * max(S.y, 0.0), amb) * open + fireLit(vec3(p.x, s.x, p.y), N)) +
-             hotColour(cut.w) + coals;
+             hotColour(cut.w) + coals + lavaLight;
   if (snow > 0.0)
     col = mix(col,
               snowCol(alb, N, V, S, p, sunC, seenSun, amb * open * landLight(p).y) +
@@ -904,13 +928,14 @@ vec3 plainGround(vec2 p, vec4 s) {
   float up = s.x - PL.sea, snow = snowHere(up);
   vec3 m = bil(pc.g.M[pc.s], p).xyz, N = normalize(vec3(-s.y, 1.0, -s.z)),
        alb = mix(flatColour(m) * climeTint(m, up, PL.clime) * (0.72 + 0.35 * vnoise(p * 6.0) + 0.25 * vnoise(p * 70.0)), SNOWC,
-                 snow);
+                 isLavaPaint(m) ? 0.0 : snow);
   if (LUNA) alb = vec3(0.45 * dot(alb, vec3(0.3, 0.6, 0.1)));
   alb = mix(alb, alb * alb * vec3(0.95, 0.92, 0.86) + alb * 0.10, smoothstep(0.1, 0.8, s.w));
   float sun = max(dot(N, pc.g.sun), 0.0);
   if (sun > 0.0) sun *= sunVisibleOn(p, s.x, -1, true);
   packLit(N, sun);
-  return alb / PI * (sunlight() * sun + ambient() * (0.55 + 0.45 * N.y) * landLight(p).y);
+  return alb / PI * (sunlight() * sun + ambient() * (0.55 + 0.45 * N.y) * landLight(p).y) +
+         (isLavaPaint(m) ? lavaGlow(p) : vec3(0.0));
 }
 
 #include "things.glsl"

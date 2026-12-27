@@ -190,6 +190,17 @@ layout(buffer_reference, scalar) buffer Globals {
   // waterC = latent heat of fusion, latent heat of vaporization, 4 C density-maximum temperature, maximum density
   // waterD = density-curve curvature, ambient water temperature, freezing rate, melting rate
   vec4 waterA, waterB, waterC, waterD;
+  // celestial mechanics from sandbox::ephemeris (same order as beach_globals.h):
+  // [0] lunar umbra coverage, penumbra coverage, h / umbra radius, umbra radius / moon radius
+  // [1] solar total factor, annular factor, covered sun fraction, angular separation / moon radius
+  // [2] cos phase, illuminated fraction, planet sunlit share seen from the moon, spare
+  vec4 moonState[4];
+  // lava flow model from sandbox::lavaFlowParameters (same order as beach_globals.h):
+  // lavaA = viscosity, reference viscosity, density, surface tension
+  // lavaB = solid density, expansion ratio, melting point, boiling point
+  // lavaC = latent heat of fusion, latent heat of vaporization, reference temperature, temperature
+  // lavaD = heat capacity, thermal conductivity, freezing rate, melting rate
+  vec4 lavaA, lavaB, lavaC, lavaD;
 };
 
 layout(push_constant, scalar) uniform PC {
@@ -428,6 +439,8 @@ vec3 ground0(vec2 p, float depth) {
 
 // the ground keeps track of what its top few centimetres are: what lands on it mixes in, what leaves it uncovers what was below
 const float SKIN = 0.04;
+
+bool isLavaPaint(vec3 m) { return m.y > 1.5; }
 
 void gained(inout vec4 m, vec3 what, float d) { m.xyz = mix(m.xyz, what, clamp(d / SKIN, 0.0, 1.0)); }
 

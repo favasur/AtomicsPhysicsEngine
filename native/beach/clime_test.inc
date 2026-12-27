@@ -1,6 +1,6 @@
 // --beach-shot terrain clime [name]: the nearest place of every climate, seen from the ground and from above, with the frame time
 // and the check that the card's ground is the processor's. Writes docs\clime_<name>.png and docs\clime_<name>_air.png. Included
-// by beachmap.cpp.
+// by app.cpp.
 std::string testClimes(void (*pump)()) {
   using S = Settings;
   using planet::D3;

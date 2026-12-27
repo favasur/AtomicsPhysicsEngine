@@ -1,5 +1,5 @@
 // --beach-shot terrain trees: one tree of every breed (breedOf in shaders/tree.glsl) planted alone on open ground and seen whole,
-// then the woods they stand in. Writes docs\tree_<name>.png and docs\wood_<name>.png. Included by beachmap.cpp.
+// then the woods they stand in. Writes docs\tree_<name>.png and docs\wood_<name>.png. Included by app.cpp.
 std::string testTrees(void (*pump)()) {
   using planet::D3;
 

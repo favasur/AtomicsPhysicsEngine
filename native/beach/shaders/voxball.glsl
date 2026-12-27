@@ -1,4 +1,4 @@
-// A voxel world as a ball: what is seen of it from high up and from other worlds. It asks for the same columns as the ground,
+// A outer world as a ball: what is seen of it from high up and from other worlds. It asks for the same columns as the ground,
 // one level that fits the pixel, and takes the slope from two neighbours.
 #include "voxland.glsl"
 
@@ -29,6 +29,11 @@ void voxBall(int world, vec3 n, vec3 S, float foot, out vec3 alb, out vec3 N, ou
   else if (m == M_LAKE) alb = vec3(0.10, 0.27, 0.36);
   else if (m == M_GREYROCK) alb = mix(vec3(0.30), vec3(0.80, 0.85, 0.92), 0.45);
   else if (m == M_PINE) alb = vec3(0.22, 0.28, 0.27);
+  else if (m == M_GRASS) alb = vec3(0.26, 0.20, 0.075);
+  else if (m == M_BURNING) {
+    alb = vec3(0.03, 0.02, 0.015);
+    glow = vec3(5.5, 1.25, 0.14);
+  }
   else if (m == M_BASALT) alb = vec3(0.055, 0.050, 0.050);
   else if (m == M_ASH) alb = vec3(0.135, 0.115, 0.105);
   else if (m == M_OBSIDIAN || m == M_CHARRED) alb = vec3(0.02);

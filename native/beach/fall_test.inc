@@ -1,4 +1,4 @@
-// Rivers and waterfalls: how many there are, and the nearest fall from all round. Included by beachmap.cpp.
+// Rivers and waterfalls: how many there are, and the nearest fall from all round. Included by app.cpp.
 std::string testFalls(void (*pump)()) {
   std::string log;
   char b[400];

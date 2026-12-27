@@ -1,6 +1,6 @@
 // --beach-shot terrain chop: a palm is chopped with the axe, falls, lies still and is cut into logs. Measures the fall: the
 // pieces must keep together, the fall must take as long as a trunk of that length needs, and nothing may sink into the ground or
-// jump. Writes docs\chop_<view>.png. Included by beachmap.cpp.
+// jump. Writes docs\chop_<view>.png. Included by app.cpp.
 std::string testChop(void (*pump)()) {
   using S = Settings;
   using planet::D3;

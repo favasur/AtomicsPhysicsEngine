@@ -1,6 +1,6 @@
 // --beach-shot terrain drift [beach] [fields]: driftwood on a beach is looked at, chopped where it lies, burnt by the laser and
 // walked into; and the farmland inland is seen from the ground and the air, with the check that card and processor agree on where
-// it is. Writes docs\field_<view>.png. Included by beachmap.cpp.
+// it is. Writes docs\field_<view>.png. Included by app.cpp.
 std::string testFields(void (*pump)()) {
   using S = Settings;
   using planet::D3;

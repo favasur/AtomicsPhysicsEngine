@@ -363,7 +363,7 @@ void Tour::action() {
       }
     }
     G.sunAngle = when;
-    const D3 moon = G.moonWay() * planet::MOONWAY, f = level(G.moonWay(), p);
+    const D3 moon = G.middle(1), f = level(G.moonWay(), p);
     go(off(p, f, -19), f, 1);  // the toys lie where one arrives
     wait(1);
     const Way w = way(p, f, 14, 0.5, 6);

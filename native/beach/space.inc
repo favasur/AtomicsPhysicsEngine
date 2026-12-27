@@ -17,15 +17,21 @@ bool Game::deep() const {
   return eye.y + W.datum > UP[planet::body];
 }
 
-// the moon keeps about 105 degrees from the sun: up at night, more than half of it lit, and seen from there the planet is a
-// wide crescent
-planet::D3 Game::moonWay() const {
-  const double t = 0.45, a = sunAngle;
-  const planet::D3 s{ -std::cos(a) * std::cos(t), std::sin(a), std::cos(a) * std::sin(t) },
-      side = planet::unit({ std::sin(t) + 0.2, 0.12, std::cos(t) }),
-      m = planet::unit(s * -0.26 + side * 0.94 + planet::D3{ 0, 0.25, 0 });
-  return planet::unit(home[0] * m.x + home[1] * m.y + home[2] * m.z);
+// The moon's orbit in the sky plane. The reference plane is the great circle the sun follows; the orbit is
+// tilted 5.145 degrees, eccentric and slowly node-precessing. A shorter game month lets the ellipse be seen in a play session.
+planet::D3 Game::moonPosition() const {
+  using planet::D3;
+  constexpr double t = 0.45, gameMonthS = 900.0, nodeMonths = 12.0;
+  const D3 ex = planet::unit(home[0] * (-std::cos(t)) + home[2] * std::sin(t)), ey = home[1],
+           ez = planet::cross(ex, ey), xref = ex * -1.0;
+  sandbox::ephemeris::KeplerOrbit orbit =
+      sandbox::ephemeris::moonOrbit(planet::MOONWAY, gameMonthS, -2.0 * sandbox::ephemeris::PI / (nodeMonths * gameMonthS));
+  orbit.meanAnomalyAtEpochRad = 0.9;
+  const sandbox::ephemeris::OrbitState st = sandbox::ephemeris::orbitState(orbit, beach.simTime);
+  return xref * st.positionM.x + ez * st.positionM.y + ey * st.positionM.z;
 }
+
+planet::D3 Game::moonWay() const { return planet::unit(moonPosition()); }
 
 Game::Frame3 Game::frame3() const {
   const planet::D3 n = under();
@@ -190,8 +196,8 @@ void Game::travel(int b) {
 void Game::travelPage() {
   static constexpr const char* WHAT[planet::BODIES] = { "Sea, forests, deserts, mountains",
                                                         "Dust, craters, a sixth of the weight",
-                                                        "A world of cubes: ice and snow, pines, floating land",
-                                                        "A world of cubes: lava, ash, volcanoes, basalt" };
+                                                        "A frozen world: ice and snow, pines, floating land",
+                                                        "A burning world: lava, ash, volcanoes, basalt" };
   ui.words("Four worlds hang in the same sky. Fly to one yourself (F, then up and out), or go at once:");
   ui.cy += 8;
   for (int b = 0; b < planet::BODIES; b++) {

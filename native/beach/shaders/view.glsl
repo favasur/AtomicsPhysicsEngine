@@ -106,8 +106,8 @@ vec3 skyR(vec3 d) { return vec3(0.35); }
 vec3 skyR(vec3 d) { return dome(pc.g.SKC, SCW, SCH, d); }
 #endif
 
-// without lightning, for what is kept over several frames
-vec3 ambient0() { return pc.g.SKY.d[SKW * SKH].rgb; }
+// without lightning, for what is kept over several frames. A total solar eclipse leaves only dusk light.
+vec3 ambient0() { return pc.g.SKY.d[SKW * SKH].rgb * (1.0 - 0.68 * pc.g.moonState[1].x); }
 
 #ifdef PACK
 vec3 ambient() { return vec3(PI); }
@@ -120,7 +120,11 @@ float cloudy = 1.0;  // what the clouds let through of it at the place being dra
 #ifdef PACK
 vec3 sunlight() { return vec3(0.0); }
 #else
-vec3 sunlight() { return pc.g.SKY.d[SKW * SKH + 1].rgb * cloudy; }
+vec3 sunlight() {
+  float eclipse = 1.0 - 0.96 * pc.g.moonState[1].x;
+  eclipse *= 1.0 - 0.50 * pc.g.moonState[1].z * (1.0 - pc.g.moonState[1].x);
+  return pc.g.SKY.d[SKW * SKH + 1].rgb * cloudy * eclipse;
+}
 #endif
 
 // ---- the planet's air: a thin shell, worked out along each ray. The same sums make the sky, the haze over a far coast and the

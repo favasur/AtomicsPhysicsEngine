@@ -1,4 +1,4 @@
-// Wind and weather, free flight, and the way to the moon, with the real controls. Included by beachmap.cpp.
+// Wind and weather, free flight, and the way to the moon, with the real controls. Included by app.cpp.
 std::string testWeather(void (*pump)(), const wchar_t* only) {
   std::string log;
   char b[400];

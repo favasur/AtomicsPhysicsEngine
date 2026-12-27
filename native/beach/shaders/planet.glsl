@@ -60,7 +60,7 @@ layout(buffer_reference, scalar) buffer Planet {
   // what people left near you (props.glsl): x, height over the sea, z, which + how far it is turned round (0 to 1); how many
   vec4 props[12];
   ivec4 propN;
-  // the voxel worlds (voxmarch.glsl). For each face of the cube the two walls between columns that lie near you: normal and
+  // the outer worlds (voxmarch.glsl). For each face of the cube the two walls between columns that lie near you: normal and
   // distance, then across them and distance from the middle; which columns they are, and (x of the three) the face turned to you
   vec4 voxN[12], voxT[12];
   ivec4 voxI[6];

@@ -30,6 +30,16 @@ void Game::burn(float dt, float rain) {  // once a frame. dt: seconds of the wor
   auto& w = W.wood;
   auto& pg = beach.pg;
   const float* s = beach.stateAt(18);
+  if (planet::body == 3) {
+    // Ember: runtime lava contact burns vegetation and boils water to steam in fire.comp.
+    memset(pg.fire, 0, sizeof pg.fire);
+    memset(pg.burn, 0, sizeof pg.burn);
+    pg.fire[0] = 1;
+    pg.fire[1] = 1;
+    fireFor = 0;
+    sound.fire = 0;
+    return;
+  }
   const bool on = !planet::body && !bubble && beach.live() && beach.liveFrames > 4;
   memset(pg.fire, 0, sizeof pg.fire);
   memset(pg.burn, 0, sizeof pg.burn);

@@ -73,9 +73,21 @@ struct Globals {
   // C = latent heat of fusion, latent heat of vaporization, 4 C density-maximum temperature, maximum density
   // D = density-curve curvature, ambient water temperature, freezing rate, melting rate
   float waterA[4], waterB[4], waterC[4], waterD[4];
+  // Celestial mechanics from sandbox::ephemeris (same order as common.glsl):
+  // moonState[0] = lunar umbra coverage, penumbra coverage, h / umbra radius, umbra radius / moon radius
+  // moonState[1] = solar total factor, annular factor, covered sun fraction, angular separation / moon radius
+  // moonState[2] = cos phase, illuminated fraction, planet sunlit share seen from the moon, unused
+  // moonState[3] = unused spare
+  float moonState[4][4];
+  // lava flow model from sandbox::lavaFlowParameters:
+  // lavaA = viscosity, reference viscosity, density, surface tension
+  // lavaB = solid density, expansion ratio, melting point, boiling point
+  // lavaC = latent heat of fusion, latent heat of vaporization, reference temperature, temperature
+  // lavaD = heat capacity, thermal conductivity, freezing rate, melting rate
+  float lavaA[4], lavaB[4], lavaC[4], lavaD[4];
 };
 
-static_assert(sizeof(Globals) == 2688);
+static_assert(sizeof(Globals) == 2816);
 static_assert(offsetof(Globals, TUNV) == offsetof(Globals, CAVE) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, PORTAL) == offsetof(Globals, TUNV) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, tunnelLamp) == offsetof(Globals, PORTAL) + sizeof(VkDeviceAddress));
@@ -86,4 +98,9 @@ static_assert(offsetof(Globals, sandC) + sizeof(Globals::sandC) == offsetof(Glob
 static_assert(offsetof(Globals, waterA) + sizeof(Globals::waterA) == offsetof(Globals, waterB));
 static_assert(offsetof(Globals, waterB) + sizeof(Globals::waterB) == offsetof(Globals, waterC));
 static_assert(offsetof(Globals, waterC) + sizeof(Globals::waterC) == offsetof(Globals, waterD));
-static_assert(offsetof(Globals, waterD) + sizeof(Globals::waterD) == sizeof(Globals));
+static_assert(offsetof(Globals, waterD) + sizeof(Globals::waterD) == offsetof(Globals, moonState));
+static_assert(offsetof(Globals, moonState) + sizeof(Globals::moonState) == offsetof(Globals, lavaA));
+static_assert(offsetof(Globals, lavaA) + sizeof(Globals::lavaA) == offsetof(Globals, lavaB));
+static_assert(offsetof(Globals, lavaB) + sizeof(Globals::lavaB) == offsetof(Globals, lavaC));
+static_assert(offsetof(Globals, lavaC) + sizeof(Globals::lavaC) == offsetof(Globals, lavaD));
+static_assert(offsetof(Globals, lavaD) + sizeof(Globals::lavaD) == sizeof(Globals));

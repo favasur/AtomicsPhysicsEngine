@@ -1,5 +1,5 @@
 // The small plants (shaders/small.glsl) close up: goes to a wood and to open land, asks the card which plants it drew, walks up
-// to the nearest of each kind and takes its picture. Included by beachmap.cpp.
+// to the nearest of each kind and takes its picture. Included by app.cpp.
 std::string testPlants(void (*pump)()) {
   using planet::D3;
   static const std::pair<int, const wchar_t*> KINDS[] = { { 12, L"fern" },   { 13, L"fern_upright" }, { 14, L"seedling" },

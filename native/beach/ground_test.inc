@@ -1,5 +1,5 @@
 // --beach-shot terrain ground [before]: sand, dirt, gravel and a broken rock from close by, for comparing two builds.
-// Writes docs\ground_<view>_<before|after>.png. Included by beachmap.cpp.
+// Writes docs\ground_<view>_<before|after>.png. Included by app.cpp.
 std::string testSoil(void (*pump)()) {
   using S = Settings;
   using planet::D3;

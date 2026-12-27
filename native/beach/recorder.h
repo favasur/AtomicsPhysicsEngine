@@ -1,7 +1,7 @@
 // Records what you play. The game does not run by the clock then: every picture is simulated and drawn as if exactly one frame of
 // the film had passed, however long it takes, so the film is smooth at any size and quality while the game itself goes slower.
 // Pictures go to ffmpeg through a pipe, from a thread of their own; the sound is worked out for the same time and joined to them
-// at the end. Included by beachmap.cpp. where films are kept: a drop-down box on the Record page, remembered as a path in
+// at the end. Included by app.cpp. where films are kept: a drop-down box on the Record page, remembered as a path in
 // saves/recordings.txt
 struct FilmPlace {
   // own: the folder in the game's

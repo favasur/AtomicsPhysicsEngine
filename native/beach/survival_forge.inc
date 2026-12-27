@@ -4,7 +4,12 @@
 // Real thermal budgets of the forge: a one-kilogram charge, its sensible heat, its latent heat plateau, and
 // heat loss to the room. The timings keep the old game balance (copper near 18 s, iron near 25 s).
 namespace {
-constexpr double ForgeAmbientK = sandbox::RoomTemperatureK;
+double forgeAmbientK() {
+  sandbox::AnalyticAdapter world(planet::body);
+  const sandbox::PlanetaryInterior& interior = sandbox::PlanetaryInterior::cached(world, sandbox::InteriorMode::Physical);
+  const sandbox::D3 n{ 0.0, 1.0, 0.0 };
+  return interior.sampleInterior(n, 0.0).temperatureK;
+}
 constexpr double ForgeTargetK = 1000.0;  // iron glows brightly at this working temperature
 constexpr double ForgePowerW = 110000.0;
 constexpr double ForgeLossWPerK = 15.0;
@@ -20,11 +25,11 @@ sandbox::Substance chargeSubstance(int ore) {
 }
 
 float workHeatFromK(double t) {
-  return float(std::clamp((t - ForgeAmbientK) / (ForgeTargetK - ForgeAmbientK), 0.0, 1.0));
+  return float(std::clamp((t - forgeAmbientK()) / (ForgeTargetK - forgeAmbientK()), 0.0, 1.0));
 }
 
 double workKFromHeat(float h) {
-  return ForgeAmbientK + std::clamp(double(h), 0.0, 1.0) * (ForgeTargetK - ForgeAmbientK);
+  return forgeAmbientK() + std::clamp(double(h), 0.0, 1.0) * (ForgeTargetK - forgeAmbientK());
 }
 }  // namespace
 
@@ -194,7 +199,7 @@ bool Game::forgeBlow() {
   sound.clang = (0.55f + 0.45f * w.heat) * loud();
   sparks(top, 6 + int(14 * w.heat), false);
   if (w.tempT < 0) w.tempT = workKFromHeat(w.heat);
-  w.tempT = std::max(ForgeAmbientK, w.tempT - 0.028 * (ForgeTargetK - ForgeAmbientK));
+  w.tempT = std::max(forgeAmbientK(), w.tempT - 0.028 * (ForgeTargetK - forgeAmbientK()));
   w.heat = workHeatFromK(w.tempT);
   if (w.progress >= 1) {
     w.quench = 2.2f;
@@ -405,10 +410,10 @@ void Game::forgeTick(float dt) {
     const bool canSmelt = f.ore >= 0 && f.ores >= 2 && (!f.outs || f.out == bar);
     if (canSmelt) {
       const sandbox::Substance sub = chargeSubstance(f.ore);
-      const sandbox::BulkProperties bp = sandbox::bulkProperties(sub, ForgeAmbientK);
+      const sandbox::BulkProperties bp = sandbox::bulkProperties(sub, forgeAmbientK());
       const double meltK = bp.meltingPointK, latent = bp.latentHeatFusionJPerKg;
-      if (f.chargeT < 0) f.chargeT = ForgeAmbientK, f.melted = 0, f.done = 0;
-      sandbox::ThermalBody cold(sub, ChargeMassKg, ForgeAmbientK);
+      if (f.chargeT < 0) f.chargeT = forgeAmbientK(), f.melted = 0, f.done = 0;
+      sandbox::ThermalBody cold(sub, ChargeMassKg, forgeAmbientK());
       sandbox::ThermalBody liquid(sub, ChargeMassKg, meltK);
       liquid.addHeat(ChargeMassKg * latent);
       const double h0 = cold.enthalpyJ(), h1 = liquid.enthalpyJ();
@@ -418,7 +423,7 @@ void Game::forgeTick(float dt) {
         charge.addHeat(ChargeMassKg * latent * std::clamp(f.melted, 0.0, 1.0));
       }
       const bool hot = f.heat > 0.7f && f.burn > 0;
-      charge.step(ForgeAmbientK, dt, FurnaceLossWPerK, hot ? FurnacePowerW * f.heat : 0.0);
+      charge.step(forgeAmbientK(), dt, FurnaceLossWPerK, hot ? FurnacePowerW * f.heat : 0.0);
       f.chargeT = charge.temperatureK();
       f.melted = (charge.temperatureK() <= meltK + 1e-3)
                      ? charge.meltedFraction()
@@ -441,7 +446,7 @@ void Game::forgeTick(float dt) {
         w.fireT += dt;
         sandbox::ThermalBody barBody(sandbox::Substance::Iron, ChargeMassKg,
                                      std::clamp(w.tempT, 1.0, sandbox::ThermalBody::MaxTemperatureK));
-        barBody.step(ForgeAmbientK, dt, ForgeLossWPerK, ForgePowerW * f.heat);
+        barBody.step(forgeAmbientK(), dt, ForgeLossWPerK, ForgePowerW * f.heat);
         w.tempT = barBody.temperatureK();
         w.heat = workHeatFromK(w.tempT);
         if (w.heat >= 0.95f && w.fireT >= 2.5f) {
@@ -459,7 +464,7 @@ void Game::forgeTick(float dt) {
       // An iron bar cools to the room; quenching cools it fast in the trough.
       sandbox::ThermalBody barBody(sandbox::Substance::Iron, ChargeMassKg,
                                    std::clamp(w.tempT, 1.0, sandbox::ThermalBody::MaxTemperatureK));
-      barBody.step(ForgeAmbientK, dt, w.quench > 0 ? QuenchLossWPerK : ForgeLossWPerK, 0.0);
+      barBody.step(forgeAmbientK(), dt, w.quench > 0 ? QuenchLossWPerK : ForgeLossWPerK, 0.0);
       w.tempT = barBody.temperatureK();
       w.heat = workHeatFromK(w.tempT);
     }

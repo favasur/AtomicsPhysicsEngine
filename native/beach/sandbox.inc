@@ -312,6 +312,7 @@ bool Game::sandboxPlace() {
   sandboxLocal(r.edit.anchor, local);
   const sandbox::EngineEdit edit = sandbox::toEngineEdit(r.edit, local);
   if (edit.useBrush) sandboxQueue.push_back(edit);
+  if (material == sandbox::Material::Water && planet::body) beach.wetMoon = true;
   sandboxTunnelDirty = true;
   sandboxPortalTouch = r.edit.anchor;
   sandboxPortalTouchValid = true;

@@ -15,6 +15,7 @@
 #include "cave_gen.h"
 #include "crafting.h"
 #include "edit_store.h"
+#include "ephemeris.h"
 #include "geology.h"
 #include "interaction.h"
 #include "inventory.h"
@@ -266,6 +267,7 @@ void testMaterials() {
   check(sandbox::isBulk(Material::Gravel), "gravel is bulk material");
   check(sandbox::isBulk(Material::StoneShard), "stone shards are bulk material");
   check(sandbox::isBulk(Material::Water), "water is bulk material");
+  check(sandbox::isBulk(Material::Lava), "lava is bulk material");
   check(!sandbox::isBulk(Material::Wood), "wood is not bulk material");
   check(!sandbox::isBulk(Material::None), "none is not bulk material");
   check(sandbox::LookupStep == 0.25, "hash key step is 0.25 m");
@@ -2081,6 +2083,13 @@ void testRubbleBridgeEdits() {
   shard.loose = true;
   const EngineEdit pile = toEngineEdit(shard, local);
   check(pile.useBrush && pile.brushMode == 2, "a loose shard record makes a terrain pile edit");
+  BulkEdit lava;
+  lava.material = Material::Lava;
+  lava.amount = 0.25;
+  lava.kind = EditKind::Deposited;
+  const EngineEdit lavaPile = toEngineEdit(lava, local);
+  check(lavaPile.useBrush && lavaPile.brushMode == 2 && lavaPile.paint[1] == 2.f,
+        "a lava record makes a terrain pile edit with the engine lava paint channel");
   check(near(pile.radius, ShardBrushRadius, 1e-6) && near(pile.amount, 0.0625, 1e-6) && pile.paint[1] == 1.f,
         "a loose shard pile spreads, keeps its volume and paints gravel");
   check(pile.at[0] == local[0] && pile.at[1] == local[1] && pile.at[2] == local[2],
@@ -5689,6 +5698,83 @@ void testWaterFlowPhysics() {
         "viscosity-derived bottom friction damps cold water more and hot water less");
 }
 
+void testLavaPhysics() {
+  using namespace sandbox;
+
+  // Basalt is the rock substance for gravel, stone shards and lava; forsterite gives its atomic scale.
+  Substance mapped = Substance::Copper;
+  check(substanceForMaterial(Material::Gravel, mapped) && mapped == Substance::Basalt &&
+            substanceForMaterial(Material::StoneShard, mapped) && mapped == Substance::Basalt &&
+            substanceForMaterial(Material::Lava, mapped) && mapped == Substance::Basalt,
+        "gravel, stone shards and lava map to basalt atomic properties");
+  const LatticeGeometry basalt = latticeGeometry(Substance::Basalt);
+  check(near(basalt.densityKgM3, 3052.0, 10.0) && near(basalt.molarMassKgPerMol, 0.140691, 1e-5) &&
+            near(basalt.formulaUnitsPerCell, 2.0, 1e-9) && near(basalt.atomsPerCell, 14.0, 1e-9),
+        "basalt lattice gives two Mg2SiO4 units per cell and about 3052 kg/m3");
+  check(near(basalt.bondsPerCell, 8.0, 1e-9) && near(basalt.nearestBondLengthM, 1.60e-10, 2e-12),
+        "each SiO4 tetrahedron has four Si-O bonds near 1.60 A");
+  const BulkProperties basaltRoom = bulkProperties(Substance::Basalt, RoomTemperatureK);
+  check(basaltRoom.phase == MatterPhase::Solid && basaltRoom.debyeTemperatureK > 300.0 &&
+            basaltRoom.debyeTemperatureK < 700.0 && near(basaltRoom.heatCapacityJPerKgK, 900.0, 1e-6) &&
+            std::isinf(basaltRoom.viscosityPaS),
+        "solid basalt has rock-like elastic, thermal and insulating properties");
+
+  const LavaFlowParameters lava = lavaFlowParameters(1450.0);
+  const LavaFlowParameters hotter = lavaFlowParameters(1600.0);
+  const LavaFlowParameters cooler = lavaFlowParameters(1400.0);
+  const LavaFlowParameters solidLava = lavaFlowParameters(1200.0);
+  const WaterFlowParameters water = waterFlowParameters(RoomTemperatureK);
+  check(lava.phase == MatterPhase::Liquid && near(lava.temperatureK, 1450.0, 1e-9) &&
+            lava.densityKgM3 > 2400.0 && lava.densityKgM3 < 2800.0,
+        "lava at 1450 K is a liquid basalt melt with a rock-like density");
+  check(lava.viscosityPaS > 50.0 && lava.viscosityPaS < 2000.0 && lava.viscosityPaS > 1.0e5 * water.viscosityPaS &&
+            lava.surfaceTensionNPerM > 0.20 && lava.surfaceTensionNPerM < 0.40 && lava.latentHeatFusionJPerKg > 3.0e5,
+        "lava is hundreds of thousands of times more viscous than water and carries basaltic latent heat");
+  check(hotter.viscosityPaS < lava.viscosityPaS && lava.viscosityPaS < cooler.viscosityPaS &&
+            hotter.surfaceTensionNPerM < lava.surfaceTensionNPerM,
+        "hotter lava is less viscous and has lower surface tension");
+  check(solidLava.phase == MatterPhase::Solid && solidLava.freezeRatePerS > 0.0 && solidLava.meltRatePerS == 0.0 &&
+            lava.freezeRatePerS == 0.0 && lava.meltRatePerS > 0.0,
+        "lava freezes below its solidus and melts above it");
+  check(lava.solidDensityKgM3 > lava.densityKgM3 && lava.solidExpansionRatio > 0.90 &&
+            lava.solidExpansionRatio < 1.0 && near(lava.referenceTemperatureK, 1473.15, 1e-9) &&
+            near(lava.referenceViscosityPaS, 250.0, 0.5),
+        "solid basalt is denser than its melt and the reference viscosity is anchored at 1200 C");
+
+  // Organic contact: lava is far hotter than the ignition points of grass and wood.
+  const OrganicIgnition grass = lavaOrganicContact(1450.0, OrganicFuel::Grass, 0.0);
+  const OrganicIgnition wood = lavaOrganicContact(1450.0, OrganicFuel::Wood, 0.0);
+  const OrganicIgnition wetGrass = lavaOrganicContact(1450.0, OrganicFuel::Grass, 1.0);
+  const OrganicIgnition cold = lavaOrganicContact(500.0, OrganicFuel::Grass, 0.0);
+  check(grass.ignites && wood.ignites && grass.ignitionTimeS < wood.ignitionTimeS &&
+            grass.ignitionTimeS > 0.0 && grass.ignitionTimeS < 0.5 && wood.ignitionTimeS < 1.0,
+        "lava ignites grass faster than wood");
+  check(grass.charRatePerS > wood.charRatePerS && wetGrass.ignites &&
+            wetGrass.ignitionTimeS > grass.ignitionTimeS && wetGrass.charRatePerS < grass.charRatePerS,
+        "wet organic matter takes longer to catch and burns more slowly");
+  check(!cold.ignites && cold.ignitionTimeS == 0.0 && !lavaOrganicContact(1450.0, OrganicFuel::None).ignites &&
+            grass.heatFluxWPerM2 > 10000.0,
+        "cold rock does not ignite fuel and lava throws strong radiant heat");
+
+  // Water quenches lava: steam forms and the melt freezes to basalt crust.
+  const LavaWaterContact quench = lavaWaterContact(1.0, 1450.0, 0.15, RoomTemperatureK);
+  check(quench.contact && quench.steamMassKg > 0.10 && quench.steamMassKg <= 0.15 + 1e-9 &&
+            quench.lavaSolidified && quench.quenchedFraction > 0.5 &&
+            quench.finalLavaTemperatureK >= quench.finalWaterTemperatureK,
+        "a splash of water flashes to steam and freezes most of the lava into crust");
+  const LavaWaterContact flood = lavaWaterContact(1.0, 1450.0, 1.0, RoomTemperatureK);
+  check(flood.contact && flood.steamMassKg > 0.0 && flood.quenchedFraction > 0.0 &&
+            flood.finalLavaTemperatureK < 1450.0 && flood.finalWaterTemperatureK > RoomTemperatureK,
+        "a larger water contact cools the lava and heats the water without losing energy");
+  const LavaWaterContact ice = lavaWaterContact(1.0, 1450.0, 0.2, 253.0);
+  check(ice.contact && ice.steamMassKg > 0.0 && ice.quenchedFraction > 0.5 && ice.lavaSolidified,
+        "lava on ice melts and boils the ice and freezes into basalt");
+  const LavaWaterContact coldLava = lavaWaterContact(1.0, 1200.0, 0.1, RoomTemperatureK);
+  const LavaWaterContact bad = lavaWaterContact(0.0, 1450.0, 0.1, RoomTemperatureK);
+  check(!coldLava.contact && !coldLava.lavaSolidified && !bad.contact,
+        "solid basalt does not quench into lava and invalid contact leaves the result empty");
+}
+
 void testPowerGridTemperature() {
   using namespace sandbox;
   RadiusWorld world(120000.0, 0);
@@ -5928,6 +6014,102 @@ void testPowerGridGeneratorLoop() {
         "a cooler coil gives more power than a hot one");
 }
 
+void testEphemeris() {
+  using namespace sandbox::ephemeris;
+
+  // Kepler's equation: M = E - e sin E, with three Newton steps
+  for (double e : { 0.0, 0.0549, 0.12 }) {
+    for (double M : { 0.0, 0.7, 2.5, 4.9 }) {
+      const double E = solveKepler(M, e, 3), m = std::fmod(M, 2.0 * PI);
+      check(std::fabs(E - e * std::sin(E) - m) < 1e-12, "three Kepler steps solve M = E - e sin E");
+    }
+  }
+
+  // Earth-like default: perigee is 5.49% closer than the mean distance, apogee 5.49% farther
+  KeplerOrbit orbit = moonOrbit(1.0e7, 1000.0);
+  orbit.meanAnomalyAtEpochRad = 0.0;
+  const OrbitState perigee = orbitState(orbit, 0.0), apogee = orbitState(orbit, 500.0);
+  check(near(orbit.eccentricity, 0.0549, 1e-12), "the default moon eccentricity is Earth-like");
+  check(near(perigee.radiusM, orbit.semiMajorAxisM * (1.0 - orbit.eccentricity), 1e-3) &&
+            near(apogee.radiusM, orbit.semiMajorAxisM * (1.0 + orbit.eccentricity), 1e-3),
+        "the ellipse reaches a(1-e) at perigee and a(1+e) at apogee");
+  const double vPerigee = length(perigee.velocityMps), vApogee = length(apogee.velocityMps);
+  check(vPerigee > vApogee * 1.10, "the moon moves faster at perigee than at apogee");
+
+  KeplerOrbit flat = orbit;
+  flat.inclinationRad = 0.0;
+  flat.eccentricity = 0.0;
+  flat.argumentOfPeriapsisRad = 0.0;
+  flat.meanAnomalyAtEpochRad = 0.0;
+  const Vec3 p0 = orbitState(flat, 0.0).positionM, p1 = orbitState(flat, 1000.0).positionM,
+             p2 = orbitState(flat, 250.0).positionM;
+  check(near(dot(unit(p0), unit(p1)), 1.0, 1e-12), "a circular orbit repeats after one period");
+  check(near(dot(unit(p0), unit(p2)), 0.0, 1e-12), "a quarter period turns a circular orbit by 90 degrees");
+
+  // Inclination tilts the orbit out of the reference plane
+  double maxY = 0.0;
+  for (int i = 0; i < 720; i++) maxY = std::max(maxY, std::fabs(orbitState(orbit, orbit.periodS * i / 720.0).positionM.y));
+  const double tiltLimit = orbit.semiMajorAxisM * (1.0 + orbit.eccentricity) * std::sin(orbit.inclinationRad);
+  check(maxY > 0.5 * tiltLimit && maxY <= tiltLimit + 1e-3 && near(orbit.inclinationRad, 5.145 * DEG, 1e-12),
+        "the lunar orbit is tilted by 5.145 degrees");
+
+  // Node precession turns the line of nodes over time
+  KeplerOrbit precessing = flat;
+  precessing.nodePrecessionRadPerS = PI / 1000.0;
+  const Vec3 q0 = orbitState(precessing, 0.0).positionM, q1 = orbitState(precessing, 1000.0).positionM;
+  check(near(dot(unit(q0), unit(q1)), -1.0, 1e-9),
+        "node precession turns the ascending node after one period");
+
+  // Phases: one dot product, -s . m
+  const PhaseState newMoon = moonPhase({ 1, 0, 0 }, { 1, 0, 0 }),
+                   fullMoon = moonPhase({ 1, 0, 0 }, { -1, 0, 0 }),
+                   quarter = moonPhase({ 1, 0, 0 }, { 0, 0, 1 });
+  check(near(newMoon.cosPhase, -1.0, 1e-12) && near(newMoon.illuminatedFraction, 0.0, 1e-12),
+        "new moon has cos phase -1 and illuminated fraction 0");
+  check(near(newMoon.planetSunlitFromMoon, 1.0, 1e-12), "the planet is fully lit as seen from a new moon");
+  check(near(fullMoon.cosPhase, 1.0, 1e-12) && near(fullMoon.illuminatedFraction, 1.0, 1e-12),
+        "full moon has cos phase 1 and illuminated fraction 1");
+  check(near(fullMoon.planetSunlitFromMoon, 0.0, 1e-12), "the planet is dark as seen from a full moon");
+  check(near(quarter.illuminatedFraction, 0.5, 1e-12), "a quarter moon is half illuminated");
+
+  // Lunar eclipse: planet anti-solar shadow cone
+  const double Rp = 120000.0, Rm = 31700.0, Rs = kSunRadiusM, Ds = kSunDistanceM, dMoon = 2.1e6;
+  const Vec3 sun{ 1, 0, 0 }, moon{ -dMoon, 0, 0 };
+  const ShadowCone umbra = lunarShadow(moon, sun, Rp, Rm, Rs, Ds);
+  const double rPen = Rp + dMoon * (Rs + Rp) / Ds, rUmb = Rp - dMoon * (Rs - Rp) / Ds;
+  check(umbra.active && near(umbra.distanceAlongAntiSunM, dMoon, 1e-6) && near(umbra.perpendicularOffsetM, 0.0, 1e-9),
+        "the anti-solar shadow axis is measured from the planet");
+  check(near(umbra.penumbraRadiusM, rPen, 1e-6) && near(umbra.umbraRadiusM, rUmb, 1e-6),
+        "penumbra and umbra radii follow the cone formulas");
+  check(near(umbra.umbraCoverage, 1.0, 1e-12) && near(umbra.penumbraCoverage, 1.0, 1e-12),
+        "a moon on the shadow axis is fully inside the umbra");
+  const ShadowCone edge = lunarShadow({ -dMoon, rUmb + 0.5 * Rm, 0 }, sun, Rp, Rm, Rs, Ds);
+  check(near(edge.umbraCoverage, 0.25, 1e-9) && edge.penumbraCoverage > 0.9,
+        "umbra coverage changes smoothly across the moon's disc");
+  const ShadowCone outside = lunarShadow({ -dMoon, rPen + Rm + 1.0, 0 }, sun, Rp, Rm, Rs, Ds);
+  check(outside.umbraCoverage == 0.0 && outside.penumbraCoverage == 0.0,
+        "a moon outside the penumbra receives full sunlight");
+  check(!lunarShadow({ dMoon, 0, 0 }, sun, Rp, Rm, Rs, Ds).active,
+        "there is no lunar eclipse on the sunward side of the planet");
+
+  // Solar eclipse: total near perigee, annular near apogee, partial off axis
+  const SolarEclipse total = solarEclipse({ 0, 0, 0 }, { 1.9e6, 0, 0 }, sun, Rm, Rs, Ds);
+  check(total.total && near(total.totalFactor, 1.0, 1e-9) && near(total.coverage, 1.0, 1e-9),
+        "a near supermoon covers the sun completely");
+  const SolarEclipse annular = solarEclipse({ 0, 0, 0 }, { 2.23e6, 0, 0 }, sun, Rm, Rs, Ds);
+  const double areaRatio = (std::asin(Rm / 2.23e6) / std::asin(Rs / Ds));
+  check(annular.annular && near(annular.annularFactor, 1.0, 1e-9) &&
+            near(annular.coverage, areaRatio * areaRatio, 0.01),
+        "a near micromoon leaves the sun's ring of fire");
+  const double dm = 2.1e6, sep = 0.5 * (std::asin(Rm / dm) + std::asin(Rs / Ds));
+  const SolarEclipse partial =
+      solarEclipse({ 0, 0, 0 }, { dm * std::cos(sep), dm * std::sin(sep), 0 }, sun, Rm, Rs, Ds);
+  check(!partial.total && !partial.annular && partial.coverage > 0.15 && partial.coverage < 0.85,
+        "an off-axis moon makes a partial solar eclipse");
+  check(solarEclipse({ 0, 0, 0 }, { -dm, 0, 0 }, sun, Rm, Rs, Ds).coverage == 0.0,
+        "there is no solar eclipse when the moon is opposite the sun");
+}
+
 }  // namespace
 
 int main() {
@@ -5984,9 +6166,11 @@ int main() {
   testMaterialPhysics();
   testSandFlowPhysics();
   testWaterFlowPhysics();
+  testLavaPhysics();
   testPowerGridTemperature();
   testPowerGridWireThermal();
   testPowerGridGeneratorLoop();
+  testEphemeris();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

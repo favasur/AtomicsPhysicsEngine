@@ -1,5 +1,5 @@
 // The Esc menu: every page, every quality level with its frame rate, the ways of making the picture, and the clouds from below,
-// inside and above. Included by beachmap.cpp.
+// inside and above. Included by app.cpp.
 std::string testMenu(void (*pump)()) {
   using S = Settings;
   std::string log;

@@ -145,7 +145,7 @@ struct Beach {
   VkPipeline treeCover = nullptr, treeDraw = nullptr;  // first only their depth, then their colour
   VkPipeline propDraw = nullptr;  // what people left (shaders/props.glsl)
   VkPipeline uiDraw = nullptr, diveDraw = nullptr;
-  VkPipeline voxC = nullptr, voxDraw = nullptr, voxFar = nullptr;  // the voxel worlds
+  VkPipeline voxC = nullptr, voxDraw = nullptr, voxFar = nullptr;  // the outer worlds
   VkPipeline surfFar = nullptr;  // the land farther away than anybody can see what it is made of
   VkPipeline bodyPlain = nullptr;  // bodies until bodyDraw is ready
 

@@ -1,6 +1,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Keeps the columns of a voxel world round you on the card (voxmarch.glsl). k < 24: one level of one face, only the columns that
+// Keeps the columns of a outer world round you on the card (voxmarch.glsl). k < 24: one level of one face, only the columns that
 // have come in since the last frame. k >= 32: of each 8 x 8 of them the highest, the highest
 // ground and the lowest thing that hangs over it.
 #include "common.glsl"
@@ -25,8 +25,8 @@ void main() {
       uvec2 e = voxStore().d[voxAt(s, k, x * 8 + ivec2(i, j))];
       ground = max(ground, e.x & 65535u);
       if (e.y >> 16 == 0u) continue;
-      top = max(top, (e.y >> 16) * 2u);
-      low = min(low, (e.y & 65535u) * 2u);
+      top = max(top, (e.y >> 16) * 4u);
+      low = min(low, (e.y & 65535u) * 4u);
     }
   voxStore().d[voxTopAt(s, k, x)] = uvec2(max(top, ground), ground | low << 16);
 }

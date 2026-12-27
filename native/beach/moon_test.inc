@@ -1,5 +1,5 @@
 // --beach-shot terrain moon [far near bang earth calm]: the moon from its own sky down to the dust, and the moon and the planet
-// blown up, second by second. Writes docs\moon_*.png. Included by beachmap.cpp.
+// blown up, second by second. Writes docs\moon_*.png. Included by app.cpp.
 std::string testMoon(void (*pump)()) {
   using S = Settings;
   using planet::D3;

@@ -1,5 +1,5 @@
 // --beach-shot terrain record: films two seconds of a wood while the camera turns evenly, then looks at the file with ffprobe:
-// its size, its speed, how many pictures and how much sound it has, and whether the settings came back. Included by beachmap.cpp.
+// its size, its speed, how many pictures and how much sound it has, and whether the settings came back. Included by app.cpp.
 std::string testRecord(void (*pump)()) {
   using S = Settings;
   using planet::D3;

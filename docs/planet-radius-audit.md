@@ -241,7 +241,7 @@ Keep the baseline numbers in a `FPLANET_BASE[28]` table. Build `FPLANET[k]` at c
 4. `native/beach/shaders/sky.frag` — replace `F[7]` (line 28) and cloud frequencies (44-46) with scaled values or `Planet` fields.
 5. `native/beach/shaders/planet.glsl` + `native/beach/shaders/common.glsl` — only if new `Planet` fields are added (update layout and `static_assert` in `planet.h`).
 6. `native/beach/charts.inc` — chart switch threshold at line 72; see 3.4.
-7. `native/beach/beachmap.cpp:270` — new save file name (`saves\planet_6_5f3759df.bin`); keep old file.
+7. `native/beach/app.cpp:270` — new save file name (`saves\planet_6_5f3759df.bin`); keep old file.
 8. Docs/comments: `README.md:29`, `docs/DIRECTION.md:29,35,135`, `shaders/planet.glsl:3`.
 
 No existing shader formulas for land shape need rewriting; only the frequency inputs, shared constants, and the two hardcoded shader tables change.
@@ -278,7 +278,7 @@ No existing shader formulas for land shape need rewriting; only the frequency in
 - Keep `0.015` in sync everywhere if the near plane ever changes.
 
 **D. Save files (`saves/planet_5_5f3759df.bin`)**
-- Loaded at `native/beach/beachmap.cpp:270`: `g->W.load(saves + L"\\planet_5_5f3759df.bin")`.
+- Loaded at `native/beach/app.cpp:270`: `g->W.load(saves + L"\\planet_5_5f3759df.bin")`.
 - Format in `planet.h:1268-1345`:
   - header: `"AVP2"` (`0x32505641`), `SEED[0] = 0x5f3759df`, tile count (`1275`, `1320`);
   - per tile: `Key.chart` (uint64), `k.x, k.z` (int32 tile indices), `Tile` (128 uint32);
@@ -286,7 +286,7 @@ No existing shader formulas for land shape need rewriting; only the frequency in
   - then `"BURN"` (`0x4E525542`).
 - No radius or terrain version is stored in the file. Only the filename encodes the land version.
 - After `R = 600000` and frequency scaling, every ground height and every chart tile means different terrain. If the format is left unchanged, old tile data would either attach to the wrong chart ids or silently become wrong terrain. Old `CUTS`/`BURN` keys also refer to a tree grid that changes with `Wood::M`.
-- **Plan:** bump to `saves\planet_6_5f3759df.bin` (and/or change magic to `"AVP3"` with a radius/version check); update `beachmap.cpp:270` and `docs/DIRECTION.md:35,135`. Leave the old `planet_5` file untouched. This matches the existing rule in `DIRECTION.md` ("the number goes up when the land changes").
+- **Plan:** bump to `saves\planet_6_5f3759df.bin` (and/or change magic to `"AVP3"` with a radius/version check); update `app.cpp:270` and `docs/DIRECTION.md:35,135`. Leave the old `planet_5` file untouched. This matches the existing rule in `DIRECTION.md` ("the number goes up when the land changes").
 
 **E. Other scale constants to keep in sync**
 - `Wood::M = 39000` (`planet.h:573`) makes 4.8 m tree squares at `R = 120000`. With `R = 600000` and `M` unchanged, trees and farms become 24 m apart. To keep them, scale `M` by `R / 120000` (`195000`) and update:

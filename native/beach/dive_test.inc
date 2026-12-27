@@ -1,5 +1,5 @@
 // The dive (dive.h): a picture of every scene for each kind of thing, how long a frame takes there, and that it ends at the
-// Planck length and lets you out again. Included by beachmap.cpp.
+// Planck length and lets you out again. Included by app.cpp.
 std::string testDive(void (*pump)()) {
   Game& G = *game;
   G.hint = -1;
@@ -47,7 +47,7 @@ std::string testDive(void (*pump)()) {
   while (G.dive.depth < Dive::DEEPEST && frames++ < 6000) G.diveOn(1 / 60.f);
   snprintf(line, sizeof line, "  from a leaf to the Planck length in %.0f s\n", frames / 60.0);
   log += line;
-  say("W takes you to voxels of one Planck length, and no further", G.dive.depth == Dive::DEEPEST);
+  say("W takes you to grains of one Planck length, and no further", G.dive.depth == Dive::DEEPEST);
   in.key['W'] = false;
   in.key['S'] = true;
   for (frames = 0; G.dive.on && frames < 6000; frames++) G.diveOn(1 / 60.f);

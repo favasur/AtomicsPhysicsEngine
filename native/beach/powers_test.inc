@@ -1,5 +1,5 @@
 // Every power with the real controls, water from the brush, rocks cut and broken, the sandbox in space and on the moon, and the
-// moon blown up. Included by beachmap.cpp.
+// moon blown up. Included by app.cpp.
 std::string testPowers(void (*pump)(), const wchar_t* only) {
   while (only && *only == L' ') only++;  // a space after the name is not a part to run
   std::string log;

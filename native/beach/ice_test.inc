@@ -1,7 +1,7 @@
 // --beach-shot terrain ice : the frozen lake under blows. Cracks from a hammer, a hole with floating slabs from more of them, a
 // blast, the laser, a crate that falls on it.
 // --beach-shot terrain blobs: a floating ball of every material, whole and pulled out long. Both write docs\ice_*.png,
-// docs\blob_*.png. Included by beachmap.cpp.
+// docs\blob_*.png. Included by app.cpp.
 std::string testIce(void (*pump)()) {
   using S = Settings;
   using planet::D3;

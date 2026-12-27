@@ -68,7 +68,7 @@ void Game::skyNumbers(Globals& g) {
   g.weather[1] = sky.gloom * high(1500, 3500);
   g.weather[2] = !planet::body ? damp : 0;
   g.weather[3] = set_.on(Settings::FLASHES) ? flash * high(1500, 4000) : 0;
-  if (planet::voxel()) {  // snow falls on Rime, ash on Ember
+  if (planet::columnWorld()) {  // snow falls on Rime, ash on Ember
     const float y = eye.y + (float)W.datum, thin = float(1 - planet::step(900, 1500, y));
     g.weather[0] = thin * (planet::body == 2 ? 0.34f + 0.20f * std::sin(blown * 0.011f) : 0.22f);
     g.weather[1] = 0;

@@ -1,8 +1,8 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
-// The voxel worlds, all of their ground in one pass over the picture: a ray finds the column (voxmarch.glsl), a second one asks
-// whether the sun reaches it, and the cube is given its material here. Nothing of it is a picture or a mesh.
+// The outer worlds, all of their ground in one pass over the picture: a ray finds the column (voxmarch.glsl), a second one asks
+// whether the sun reaches it, and the surface is given its material here. Nothing of it is a picture or a mesh.
 #define LAND(p)
 #include "shade.glsl"
 #include "voxmarch.glsl"
@@ -23,7 +23,7 @@ float iceVeins(vec3 p) {
 
 // w: a place that belongs to the cube (m), for its grain. V: to the eye. below: how far under the top of the column (m).
 // fine: how much of the grain a pixel can show
-Cube cubeLook(int mat, vec3 w, vec3 N, vec3 V, float below, float tone, bool top, float foot) {
+Cube cubeLook(int mat, vec3 w, vec3 N, vec3 V, float below, float tone, bool top, float foot, float crust) {
   Cube l;
   l.N = N;
   l.glow = vec3(0.0);
@@ -77,21 +77,33 @@ Cube cubeLook(int mat, vec3 w, vec3 N, vec3 V, float below, float tone, bool top
     l.rough = 0.08;
     if (near_ > 0.0) l.N = normalize(N + near_ * 0.12 * (vec3(a, n3(w * 2.1 + 17.0), b) - 0.5));
   } else if (mat == M_LAVA) {
-    // plates of crust that drift, and the glow between them
-    float t = pc.g.time * 0.05;
+    // plates of crust that drift, and the glow between them. The drift follows the lava model: a viscous melt
+    // (viscosity above the reference) creeps, while hot thin lava moves faster.
+    float motion = clamp(pc.g.lavaA.y / max(pc.g.lavaA.x, 1e-6), 0.05, 1.6);
+    float t = pc.g.time * 0.05 * motion;
     vec3 q = vec3(w.xz * 0.55, t);
     float e = n3(q + 0.6 * n3(q * 0.7 + 4.0)), f = n3(vec3(w.xz * 1.9 + 5.0, t * 2.0)), seam = smoothstep(0.16, 0.0, abs(e - 0.5) + 0.10 * (f - 0.5));
     float heat = clamp(0.18 + 0.95 * seam + 0.35 * smoothstep(0.55, 0.85, n3(vec3(w.xz * 0.11, t * 0.6 + 7.0))), 0.0, 1.3);
-    l.alb = vec3(0.035, 0.028, 0.026);
-    l.glow = vec3(14.0, 3.4, 0.45) * heat * heat * (0.85 + 0.3 * f);
+    l.alb = mix(vec3(0.035, 0.028, 0.026), vec3(0.085, 0.080, 0.076), crust);
+    l.glow = vec3(14.0, 3.4, 0.45) * heat * heat * (0.85 + 0.3 * f) * (1.0 - 0.88 * crust);
   } else if (mat == M_PINE) {
     l.alb = mix(vec3(0.018, 0.040, 0.026), vec3(0.055, 0.092, 0.050), b) * (0.75 + 0.5 * tone);
-    // snow on what looks up
-    if (top) l.alb = mix(l.alb, vec3(0.84, 0.89, 0.95), smoothstep(0.18, 0.42, a + 0.25 * tone));
+    // snow on what looks up only on the cold world, not on Ember's dry pines
+    if (top && PL.falls.w == 2) l.alb = mix(l.alb, vec3(0.84, 0.89, 0.95), smoothstep(0.18, 0.42, a + 0.25 * tone));
     if (near_ > 0.0) l.N = normalize(N + near_ * 0.7 * (vec3(b, n3(w * 9.0 + 31.0), n3(w * 9.0 + 57.0)) - 0.5));
   } else if (mat == M_PINEWOOD || mat == M_CHARRED) {
     float bark = 0.5 + 0.5 * sin(w.x * 40.0 + w.z * 40.0 + 6.0 * b);
     l.alb = mat == M_PINEWOOD ? mix(vec3(0.060, 0.040, 0.027), vec3(0.135, 0.095, 0.065), bark) : mix(vec3(0.012, 0.011, 0.011), vec3(0.050, 0.045, 0.042), bark);
+  } else if (mat == M_GRASS) {
+    // dry straw on Ember, soft and matte
+    l.alb = mix(vec3(0.120, 0.095, 0.035), vec3(0.330, 0.245, 0.080), 0.55 * a + 0.45 * b) * (0.82 + 0.3 * tone);
+    if (near_ > 0.0) l.N = normalize(N + near_ * 0.35 * (vec3(b, n3(w * 9.0 + 31.0), n3(w * 9.0 + 57.0)) - 0.5));
+  } else if (mat == M_BURNING) {
+    // organic matter that lava has touched: charred black with live orange embers
+    float flick = 0.65 + 0.35 * sin(pc.g.time * 5.0 + 6.0 * b + 3.0 * a);
+    float seam = smoothstep(0.22, 0.0, abs(b - 0.5));
+    l.alb = mix(vec3(0.012, 0.009, 0.007), vec3(0.055, 0.030, 0.018), a);
+    l.glow = vec3(9.0, 2.2, 0.20) * (0.25 + 0.95 * seam) * flick;
   } else {  // crystals with fire in them
     l.alb = vec3(0.25, 0.09, 0.03);
     l.glow = vec3(4.2, 1.0, 0.10) * (0.10 + 0.90 * smoothstep(0.35, 0.80, a)) * (0.7 + 0.3 * sin(pc.g.time * 1.3 + tone * 6.0));
@@ -188,12 +200,21 @@ void main() {
   int mat = H.over ? H.col.over : H.col.mat;
   // a floating piece has its own layers, a pine a trunk
   if (H.over && mat == M_PINE && !top && H.col.lo <= H.col.h && y - H.col.h < 1.3) mat = M_PINEWOOD;
+  // runtime lava contact state from fire.comp: burning/charred vegetation and quenched lava crust
+  vec2 emberFire = PL.falls.w == 3 && PL.fire.y > 0.5 && inWin(P.xz) ? scorchAt(P.xz) : vec2(0.0);
+  if (mat == M_GRASS || mat == M_PINE || mat == M_PINEWOOD || mat == M_CHARRED || mat == M_BURNING) {
+    bool wasWood = mat == M_PINE || mat == M_PINEWOOD;
+    if (emberFire.x >= 1.0) mat = M_BURNING;
+    else if (emberFire.y > 0.02) mat = M_CHARRED;
+    else mat = wasWood ? (mat == M_PINEWOOD ? M_PINEWOOD : M_PINE) : M_GRASS;
+  }
   int floor_ = int(floor(y / VOXH + (top ? -0.5 : 0.0)));
   float tone = voxRnd(H.c.x * 7 + floor_, H.c.y, 11 + H.k);
   // the place in metres, measured from a corner of a big square so that floats hold it
   vec3 w = vec3((vec2(H.c & ((1 << 11) - 1)) + q) * float(z) * 0.48, 0.0).xzy;
   w.y = mod(y, 512.0);
   float open = 1.0, warm = 0.0, edge = 1.0;
+  bool lavaPaint = false;
   if (fine) {
     vec4 m = pc.g.M[pc.s].d[idx(H.cell)];
     float depth = max(m.w - PL.sea - y, 0.0);
@@ -204,6 +225,11 @@ void main() {
     below = 0.0;
     tone = hash3(H.cell, 12).x;
     if (H.col.mat == M_LAVA && depth > 0.0) mat = M_LAVA;
+    if (m.y > 1.5) {
+      mat = M_LAVA;
+      top = true;
+      lavaPaint = true;
+    }
     // the four cells beside it
     if (top)
       for (int i = 0; i < 4; i++) {
@@ -219,13 +245,15 @@ void main() {
       open = 0.62 + 0.38 * smoothstep(0.0, 1.6 * float(z), over_);
       if (H.besideMat == M_LAVA) warm = exp(-0.5 * over_);
     }
-    // edges of the cubes: rounded, and a little worn
-    float along = H.side == V_U ? q.y : q.x, v = fract(y / VOXH);
-    vec2 e = top || H.side == V_UNDER ? min(q, 1.0 - q) * float(z) : vec2(min(along, 1.0 - along) * float(z), min(v, 1.0 - v));
-    float l = min(e.x, e.y) * 0.48, soft = max(0.018, 1.2 * foot);
-    edge = mix(1.0, 0.80 + 0.20 * smoothstep(0.0, soft, l), clamp(1.6 - foot * 14.0, 0.0, 1.0));
+    // smooth surface: no dark seams between columns
+    edge = 1.0;
   }
-  Cube l = cubeLook(mat, w, H.N, V, below, tone, top, foot);
+  float crust = (mat == M_LAVA || lavaPaint) ? clamp(emberFire.y, 0.0, 1.0) : 0.0;
+  if (top && inWin(P.xz)) {
+    vec4 land = bil(pc.g.DS, P.xz);
+    H.N = normalize(mix(H.N, normalize(vec3(-land.y, 1.0, -land.z)), 0.88));
+  }
+  Cube l = cubeLook(mat, w, H.N, V, below, tone, top, foot, crust);
   if (mat == M_LAVA || mat == M_LAKE && top) edge = 1.0;
   l.alb *= edge;
   // what lies about throws a shadow too
@@ -238,6 +266,16 @@ void main() {
   }
   vec3 col = lightOn(l, V, sun, open, up) + cut + l.alb / PI * fireLit(P, H.N);
   if (warm > 0.0) col += l.alb / PI * vec3(26.0, 6.2, 0.9) * warm;
+  // water brought to Ember is shown over the ground; contact with lava removes it as steam in fire.comp
+  if (PL.falls.w == 3 && inWin(P.xz)) {
+    vec4 dw = bil(pc.g.DW, P.xz);
+    if (dw.x > 0.002) {
+      vec3 nw = normalize(vec3(-dw.y, 1.0, -dw.z));
+      vec3 wc = mix(vec3(0.035, 0.10, 0.13) * (sunlight() * max(pc.g.sun.y, 0.0) * 0.45 + ambient() * 0.8),
+                     skyR(reflect(-V, nw)), 0.35);
+      col = mix(col, wc, clamp(dw.x * 8.0, 0.0, 0.88));
+    }
+  }
   gl_FragDepth = 0.015 / (t * dot(d, pc.g.fwd));
   // lakes mirror the land (upscale.comp)
   o = vec4(finish(col, P), mat == M_LAKE && top ? 0.945 : 1.0);

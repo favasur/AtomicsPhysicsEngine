@@ -1,4 +1,4 @@
-// AtomicsVoxelEngine: the window, the start menu and the test runs. The planet itself is beach/beachmap.cpp, which draws with
+// AtomicsColumnEngine: the window, the start menu and the test runs. The planet itself is beach/app.cpp, which draws with
 // Vulkan in a window of its own over this one; this one draws the menu with OpenGL.
 #include "glload.h"
 #include <intrin.h>
@@ -7,7 +7,7 @@
 #include "../menu/places.h"
 #include "menu_shots.h"
 #include "start_menu.h"
-#include "../beach/beachmap.h"
+#include "../beach/app.h"
 #include "graphics_api.h"
 #include "shader_pack.h"
 #include <shellapi.h>
@@ -35,7 +35,7 @@ static const bool newEnough = [] {
   int r[4];
   __cpuid(r, 1);
   if ((r[2] >> 27 & 3) == 3 && (_xgetbv(0) & 6) == 6) return true;  // the processor has it, and Windows keeps its registers
-  MessageBoxA(nullptr, "This processor is too old for the game: it has no AVX.", "AtomicsVoxelEngine", MB_ICONERROR);
+  MessageBoxA(nullptr, "This processor is too old for the game: it has no AVX.", "AtomicsColumnEngine", MB_ICONERROR);
   ExitProcess(1);
 }();
 
@@ -56,7 +56,7 @@ static bool running = true, testRun = false, playing = false;
 // what went wrong, at the foot of the menu
 static std::string msg;
 static double msgTill = 0;
-static const wchar_t* TITLE = L"AtomicsVoxelEngine";
+static const wchar_t* TITLE = L"AtomicsColumnEngine";
 
 // ---- screenshots: PNG, stored without packing
 static uint32_t crc32b(const uint8_t* d, size_t n, uint32_t c = 0xFFFFFFFF) {
@@ -159,12 +159,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_CLOSE:
       running = false;
-      beachmap::closing();
+      app::closing();
       return 0;
     case WM_SIZE:
       winW = std::max(1, (int)LOWORD(l));
       winH = std::max(1, (int)HIWORD(l));
-      beachmap::resize();
+      app::resize();
       return 0;
     case WM_ACTIVATEAPP:
       if (!w && dress == Settings::FULLSCREEN) ShowWindow(h, SW_MINIMIZE);
@@ -258,7 +258,7 @@ static void coverScreen() {
 
 static void dressWindow() {
   static WINDOWPLACEMENT before{ sizeof before };  // where the window was
-  const int want = playing ? beachmap::window() : (int)set_[Settings::WINDOW];
+  const int want = playing ? app::window() : (int)set_[Settings::WINDOW];
   if (want == dress || testRun || IsIconic(hwnd)) return;
   const int was = dress;
   dress = want;
@@ -278,7 +278,7 @@ static void play(bool survival) {
   SetCursor(LoadCursor(nullptr, IDC_WAIT));
   // before, because the planet looks how much memory is free
   shots.release();
-  if (beachmap::enter(hwnd, docsDir(), testRun, startMenu.changed, survival, e)) {
+  if (app::enter(hwnd, docsDir(), testRun, startMenu.changed, survival, e)) {
     playing = true;
     startMenu.changed = false;
   } else {
@@ -288,7 +288,7 @@ static void play(bool survival) {
 }
 
 static void stopPlaying() {
-  beachmap::leave();
+  app::leave();
   playing = false;
   startMenu.read();  // the Esc menu may have changed them
   SetWindowTextW(hwnd, TITLE);
@@ -308,7 +308,7 @@ static void menu() {
   ui.begin(winW, winH);
   shots.draw(ui, now());
   const int go =
-      startMenu.draw(ui, now(), beachmap::loaded(), now() < msgTill ? msg.c_str() : nullptr, shots.place());
+      startMenu.draw(ui, now(), app::loaded(), now() < msgTill ? msg.c_str() : nullptr, shots.place());
   ui.end();
   SwapBuffers(hdc);
   if (go == StartMenu::QUIT) running = false;
@@ -400,7 +400,7 @@ static void shootMenu() {
 }
 
 static void runTests(const wchar_t* line) {
-  using namespace beachmap;
+  using namespace app;
 
   // the first word found in the command line decides
   struct Test {
@@ -453,7 +453,7 @@ static void runTests(const wchar_t* line) {
           const double t0 = now();
           click(go);
           snprintf(b, sizeof b, "%s after %.2f s %s\n", go == StartMenu::SURVIVAL ? "Into Survival" : "Back to the Sandbox", now() - t0,
-                   playing && beachmap::wild() == (go == StartMenu::SURVIVAL) ? "ok" : "FAILED");
+                   playing && app::wild() == (go == StartMenu::SURVIVAL) ? "ok" : "FAILED");
           log += b;
           if (playing) stopPlaying();
         }
@@ -467,7 +467,7 @@ static void runTests(const wchar_t* line) {
 // something is broken at the start: say so; a test run writes it down instead of waiting for a click
 static void complain(const char* text) {
   if (testRun) report(L"error", std::string(text) + " FAILED\n");
-  else MessageBoxA(nullptr, text, "AtomicsVoxelEngine", MB_ICONERROR);
+  else MessageBoxA(nullptr, text, "AtomicsColumnEngine", MB_ICONERROR);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
@@ -495,7 +495,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
   try {
     if (const wchar_t* t = cmd ? wcsstr(cmd, L"--beach-shot") : nullptr) {
       runTests(t + 12);
-      beachmap::end();
+      app::end();
     }
     if (testRun) {
       shootMenu();
@@ -506,10 +506,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
       if (!running) break;
       dressWindow();
       if (!playing) menu();
-      else if (!beachmap::frame()) stopPlaying();
+      else if (!app::frame()) stopPlaying();
     }
     if (playing) stopPlaying();
-    beachmap::end();
+    app::end();
   } catch (const std::exception& e) {
     std::string s = std::string("The game had to stop: ") + e.what();
     auto& api = graphics::choice;

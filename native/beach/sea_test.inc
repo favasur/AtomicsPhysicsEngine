@@ -1,5 +1,5 @@
 // Pictures of the sea: from the beach, from a boat's height far out, from the air, towards a low sun and in a storm, and what the
-// view from the beach costs. "terrain sea". Included by beachmap.cpp.
+// view from the beach costs. "terrain sea". Included by app.cpp.
 std::string testSea(void (*pump)()) {
   Game& G = *game;
   G.hint = -1;

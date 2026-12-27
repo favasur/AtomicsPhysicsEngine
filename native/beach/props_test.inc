@@ -1,5 +1,5 @@
 // --beach-shot terrain props: what people left on the planet (shaders/props.glsl). Finds one of each, looks at it from near by
-// and writes docs\prop_<name>.png; then walks into some and throws a ball at them. Included by beachmap.cpp.
+// and writes docs\prop_<name>.png; then walks into some and throws a ball at them. Included by app.cpp.
 std::string testProps(void (*pump)()) {
   using planet::D3;
   static const wchar_t* NAME[] = { L"torii", L"lantern", L"boat", L"well", L"mill", L"dolmen", L"ruin", L"igloo", L"lighthouse" };

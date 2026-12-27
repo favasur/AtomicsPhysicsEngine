@@ -1,11 +1,11 @@
-// The planet: what the start menu sees of it. See beachmap.cpp.
+// The planet: what the start menu sees of it. See app.cpp.
 #pragma once
 #include <string>
 #include <cstdio>
 #include <array>
 #include <vector>
 
-namespace beachmap {
+namespace app {
 // it has been started in this run
 bool loaded();
 // is it the survival game that is open?
@@ -56,4 +56,4 @@ std::string testLoop(void (*pump)(), int rounds);
 std::string filmTour(void (*pump)());  // a round of the whole game, filmed with the recorder at its best
 // records the trailer shots; only: their numbers, each with a space on both sides
 std::string filmTrailer(void (*pump)(), const wchar_t* only);
-}  // namespace beachmap
+}  // namespace app

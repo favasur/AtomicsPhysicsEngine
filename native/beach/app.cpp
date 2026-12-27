@@ -36,7 +36,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include "../src/data_dir.h"
 #include <vulkan/vulkan.h>
-#include "beachmap.h"
+#include "app.h"
 #include "dx12.h"
 #include "gl.h"
 #include "../src/graphics_api.h"
@@ -52,8 +52,10 @@
 // the global namespace, so their types match the separately compiled sandbox .cpp files.
 #include "../sandbox/adapter.h"
 #include "../sandbox/edit_store.h"
+#include "../sandbox/ephemeris.h"
 #include "../sandbox/geology.h"
 #include "../sandbox/interaction.h"
+#include "../sandbox/interior.h"
 #include "../sandbox/inventory.h"
 #include "../sandbox/material_physics.h"
 #include "../sandbox/power_grid.h"
@@ -63,6 +65,7 @@
 #include "../sandbox/sandbox_file.h"
 #include "../sandbox/tunnel.h"
 #include "../sandbox/tunnel_mesh.h"
+#include "../sandbox/cave_gen.h"
 #include "sandbox_sink.h"
 
 namespace beachgame {
@@ -129,7 +132,7 @@ static void fit() {
 }
 }  // namespace beachgame
 
-namespace beachmap {
+namespace app {
 using namespace beachgame;
 
 bool loaded() { return made != nullptr; }
@@ -501,7 +504,7 @@ static void filmFrame() {
   if (now() - shown > 0.5) {
     shown = now();
     char b[160];
-    snprintf(b, sizeof b, "AtomicsVoxelEngine - recording, %.1f s of film", filmer.seconds());
+    snprintf(b, sizeof b, "AtomicsColumnEngine - recording, %.1f s of film", filmer.seconds());
     SetWindowTextA(parent, b);
   }
 }
@@ -569,7 +572,7 @@ bool frame() {
   if (t - shown > 0.5) {
     char b[160];
     game->fps = n / (t - shown);
-    snprintf(b, sizeof b, "AtomicsVoxelEngine - %s   %.0f fps   simulation %.1f ms   drawing %.1f ms",
+    snprintf(b, sizeof b, "AtomicsColumnEngine - %s   %.0f fps   simulation %.1f ms   drawing %.1f ms",
              graphics::NAME[graphics::choice.now], n / (t - shown), ctx.ms[1], ctx.ms[3]);
     SetWindowTextA(parent, b);
     shown = t;
@@ -617,4 +620,4 @@ bool frame() {
 #include "trees_test.inc"
 #include "terrain_test.inc"
 
-}  // namespace beachmap
+}  // namespace app

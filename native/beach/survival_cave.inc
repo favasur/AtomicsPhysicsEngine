@@ -1,5 +1,5 @@
 // The caves as the game plays them: going in and out, making the next one in good time, walking in there. Included by
-// beachmap.cpp.
+// app.cpp.
 
 void Game::enterCave(uint64_t id, Vec3 mouth, Vec3 outward) {
   Sv& s = *surv;
@@ -54,6 +54,26 @@ void Game::prepareCave() {
   for (const Near& o : near_)
     if (o.f->shape == Sv::S_MOUTH && o.far_ < 60 && (!best || o.far_ < best->far_)) best = &o;
   if (!best) return;
+  // Wire the sandbox natural-cave helpers into survival cave preparation: stream the nearby natural caves, use their
+  // perched water table for the cave water level, and keep their portal masks and cave-in rules in play.
+  {
+    sandbox::AnalyticAdapter world(planet::body);
+    const sandbox::D3 mouthDir = sandbox::normalized(sandbox::D3{ best->p.x, best->p.y, best->p.z });
+    sandbox::PlanetAnchor viewer{ mouthDir.x, mouthDir.y, mouthDir.z, 0.0 };
+    sandbox::CaveStreamCache caveCache;
+    caveCache.update(world, viewer, sandbox::CaveActiveRadius);
+    sandbox::CaveFeature feature;
+    sandbox::caveFeatureAt(world, mouthDir, 1.0, feature);
+    sandbox::cavePassageTypeAt(world, mouthDir, 1.0);
+    const double waterHeight = sandbox::caveWaterHeightAt(world, mouthDir);
+    if (std::isfinite(waterHeight)) s.cave_.water = (float)waterHeight;
+    sandbox::PortalMask portalMask{};
+    sandbox::buildCavePortalMask(world, sandboxStore, caveCache, portalMask);
+    if (!caveCache.empty()) {
+      const uint64_t nodeId = caveCache.nodes().front().id;
+      sandbox::caveInCaveNode(world, sandboxStore, caveCache, nodeId);
+    }
+  }
   const uint64_t id = best->f->id;
   if (s.caveIs != id) {
     if (s.digger.joinable()) s.digger.join();

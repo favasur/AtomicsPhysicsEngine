@@ -1,4 +1,4 @@
-// AtomicsVoxelEngine native — immediate-mode UI. Font glyphs are rasterised once with GDI into an atlas;
+// AtomicsColumnEngine native — immediate-mode UI. Font glyphs are rasterised once with GDI into an atlas;
 // everything else (panels, buttons, sliders, checkboxes, text) is batched quads in one draw call.
 #pragma once
 #ifndef UI_NO_GL  // the beach draws the same widgets with Vulkan: it takes the glyphs from raster() and the corners from verts

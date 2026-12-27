@@ -111,7 +111,7 @@ struct Settings {
     { "auto_scale", "Hold the target by itself", PICTURE, CHECK, 0, 1, 0, true, { 0, 0, 0, 0, 0, 0 } },
     { "target", "Target (fps)", PICTURE, WHOLE, 30, 500, 100, false, {} },
     { "cap", "Frame cap (0 = off)", PICTURE, WHOLE, 0, 500, 0, false, {} },
-    // framesWanted in beachmap.cpp
+    // framesWanted in app.cpp
     { "easy", "Go easy on the PC", PICTURE, CHECK, 0, 1, 1, false, {} },
     { "vsync", "Vertical sync", PICTURE, CHECK, 0, 1, 0, false, {} },
     { "fov", "Field of view", PICTURE, WHOLE, 40, 110, 60, false, {} },

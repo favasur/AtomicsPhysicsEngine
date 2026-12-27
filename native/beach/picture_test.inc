@@ -1,5 +1,5 @@
 // How the picture is made, compared: each mode at the same places, standing still and turning, with its frame rate and how far it
-// is from the same scene drawn at full size. Included by beachmap.cpp.
+// is from the same scene drawn at full size. Included by app.cpp.
 std::string testPicture(void (*pump)()) {
   std::string log;
   char b[300];

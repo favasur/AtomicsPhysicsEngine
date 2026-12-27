@@ -1,5 +1,5 @@
 // --beach-shot terrain: the land and its rocks from fixed places, and the processor's ground checked against the card's. Writes
-// docs\terrain.txt and docs\terrain_<view>_after.png. Included by beachmap.cpp.
+// docs\terrain.txt and docs\terrain_<view>_after.png. Included by app.cpp.
 std::string testTerrain(void (*pump)()) {
   if (wcsstr(GetCommandLineW(), L" terrain begin")) return testBegin(pump);
   if (wcsstr(GetCommandLineW(), L" terrain props")) return testProps(pump);

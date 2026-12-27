@@ -44,16 +44,22 @@ Sd load(ivec2 c) {
   // lubrication plus the pendular capillary term 4 s (1 - s), which peaks at partial saturation. Other ground
   // materials keep their tuned rules.
   float sat = clamp(o.wet, 0.0, 1.0);
-  float sandMu = pc.g.sandA.x + (pc.g.sandA.y - pc.g.sandA.x) * sat + pc.g.sandA.z * 4.0 * sat * (1.0 - sat);
+  bool coldCell = !LUNA && PL.clime.w > 0.5;
+  float sandDryMu = coldCell ? 0.649408 : pc.g.sandA.x;
+  float sandSatMu = coldCell ? 0.649408 : pc.g.sandA.y;
+  float sandCapMu = coldCell ? 0.0 : pc.g.sandA.z;
+  float sandMu = sandDryMu + (sandSatMu - sandDryMu) * sat + sandCapMu * 4.0 * sat * (1.0 - sat);
   o.stand = grit * sandMu + m.x * mix(mix(0.85, 0.38, soaked), 2.3, damp) + m.y * 0.80 +
             m.z * mix(2.0, 1.2, soaked);
   o.stand *= pc.g.opt[0].y;
   // bulk density from sandProperties: wet sand displaces more mass, so a body in it presses harder
-  float sandRho = mix(pc.g.sandA.w, pc.g.sandB.x, sat);
+  float sandDryRho = coldCell ? 1590.610976 : pc.g.sandA.w;
+  float sandSatRho = coldCell ? 1957.789279 : pc.g.sandB.x;
+  float sandRho = mix(sandDryRho, sandSatRho, sat);
   o.press *= sandRho / max(pc.g.sandA.w, 1.0);
   // capillary cohesion from sandProperties: pendular water bridges add shear strength to a 5 cm surface layer,
   // so moving water stirs and carries damp sand less. Dry and fully soaked sand have no capillary bridges.
-  float cohesion = pc.g.sandC.x * 4.0 * sat * (1.0 - sat);
+  float cohesion = coldCell ? 0.0 : pc.g.sandC.x * 4.0 * sat * (1.0 - sat);
   float overburden = max(sandRho * max(GRAV, 0.1) * 0.05, 1.0);
   float shield = 1.0 / (1.0 + cohesion / overburden);
   o.stir *= (grit + 0.6 * m.x + 0.04 * m.y + 0.04 * m.z) * shield;
@@ -126,8 +132,11 @@ void main() {
   // wetness: capillary soaking under water and Darcy drainage on land, both from sandProperties; sand near the
   // water table never dries
   float h = pc.g.U[pc.u].d[idx(c)].x, base = 0.65 * smoothstep(0.45, 0.05, o.y - SEA());
-  float w = h > 0.0015 ? min(1.0, o.wet + pc.dt * pc.g.sandB.y)
-                       : max(base, o.wet - pc.dt * (o.wet > 0.7 ? pc.g.sandB.w : pc.g.sandB.z));
+  bool coldCell = !LUNA && PL.clime.w > 0.5;
+  float wetRate = coldCell ? 0.0 : pc.g.sandB.y;
+  float dryRate = coldCell ? 0.0 : (o.wet > 0.7 ? pc.g.sandB.w : pc.g.sandB.z);
+  float w = h > 0.0015 ? min(1.0, o.wet + pc.dt * wetRate)
+                       : max(base, o.wet - pc.dt * dryRate);
   // how much of this cell's column a body fills, up to the water's surface. It changes at most 4 m/s, so nothing jumps.
   int i = idx(c);
   float old = pc.g.S[pc.s].d[i].z, want = 0.0, top, bottom, level = o.y + old + h;

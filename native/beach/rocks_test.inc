@@ -1,4 +1,4 @@
-// Boulders, and sand dropped on them, with the real controls. Included by beachmap.cpp.
+// Boulders, and sand dropped on them, with the real controls. Included by app.cpp.
 std::string testRocks(void (*pump)()) {
   std::string log;
   char b[400];

@@ -5,7 +5,7 @@ A whole planet, drawn and simulated by its own Vulkan engine, near photo realism
 ## Where things are
 
 - `native/src`: the window and the start menu (`main.cpp`), OpenGL for it (`glload`), the menu itself (`start_menu.h`), what its What's new page says (`whats_new.h`: add a block for every version), the pictures behind it (`menu_shots.h`), the title made of sand (`title_sand.h`), the widgets both menus use (`ui.h`), the shader pack page (`shader_pack.h`), where the game may write (`data_dir.h`).
-- `native/beach`: the engine. `game.h` is `struct Game`, everything known while the game runs; its large functions are in one file per topic (`frame.inc`, `moving.inc`, `hands.inc`, `space.inc`, `weather.inc`, `clouds.inc`, `shows.inc`, `menu.inc`, `panels.inc`, `editor.inc`, `charts.inc`, `dive.inc`); `beachmap.cpp` starts it, runs it and includes them all as one translation unit; `beach.h` buffers and passes; `vk.h` Vulkan; `planet.h` the land in double precision for the processor; `powers.inc` the powers; `settings.h`, `recorder.h`, `sound.h` and `synth.h` (every sound, as formulas), `dive.h` (the dive to the Planck length), `dlss.h`; `shaders/` everything the card does. Files named `*_test.inc` are the checks.
+- `native/beach`: the engine. `game.h` is `struct Game`, everything known while the game runs; its large functions are in one file per topic (`frame.inc`, `moving.inc`, `hands.inc`, `space.inc`, `weather.inc`, `clouds.inc`, `shows.inc`, `menu.inc`, `panels.inc`, `editor.inc`, `charts.inc`, `dive.inc`); `app.cpp` starts it, runs it and includes them all as one translation unit; `beach.h` buffers and passes; `vk.h` Vulkan; `planet.h` the land in double precision for the processor; `powers.inc` the powers; `settings.h`, `recorder.h`, `sound.h` and `synth.h` (every sound, as formulas), `dive.h` (the dive to the Planck length), `dlss.h`; `shaders/` everything the card does. Files named `*_test.inc` are the checks.
 - There is no folder of assets. The game loads no model, picture or recording; everything is made in code.
 - The maps before the planet (Day at the Beach, Mossbrook, the procedural world, the sandbox, the range and the village) and the OpenGL engine were deleted on 2026-12-20. Git has them up to 910f768.
 
@@ -220,7 +220,7 @@ What holds the code back, most important first: the land's formulas exist twice,
 ## The start menu (2026-12-22)
 
 - Play, What's new, Settings, Quit. The rows of the settings pages are in `beach/settings_rows.h`, drawn by the start menu and by the Esc menu alike.
-- The start menu writes `saves/settings.txt` itself; `beachmap::enter` reads it again if the planet is already there.
+- The start menu writes `saves/settings.txt` itself; `app::enter` reads it again if the planet is already there.
 - The pictures behind it were taken by the game: `--beach-shot tour still [scenes]` writes `docs/still_*.png`, `tools/menu_shots.py` turns the chosen ones into `native/menu`, and the build puts them inside the program. They are the only pictures in it.
 - Going back to the start menu keeps the planet; Continue is quick. Before, each return made a second planet and lost the first one's memory.
 - `--shot` pictures the menu and its pages (`docs/native_menu*.png`); `--beach-shot menu` checks the way back into the planet.
@@ -235,7 +235,7 @@ What holds the code back, most important first: the land's formulas exist twice,
 
 ## Starting on any PC (2026-12-23)
 
-- **When a graphics API fails** the game starts itself again with the next one (`startAnew` in `beachmap.cpp`), twice at most: the Vulkan functions are bound for good, so the same process cannot change over. Too little memory on the card (VkResult -2) is not the API's fault: the quality goes down to Potato instead.
+- **When a graphics API fails** the game starts itself again with the next one (`startAnew` in `app.cpp`), twice at most: the Vulkan functions are bound for good, so the same process cannot change over. Too little memory on the card (VkResult -2) is not the API's fault: the quality goes down to Potato instead.
 - **A folder that cannot be written to** (Program Files): saves, shader cache and packs go to `%LOCALAPPDATA%\AtomicsPhysicsEngine` (`data_dir.h`).
 - **Automatic quality** aims at 64 frames a second where one stands, so that heavier places hold 60. At Potato the 3D scale may fall further by itself.
 - **Beside the program** there must be `shaderc_shared.dll`, `nvngx_dlss.dll` and Microsoft's `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`; `build.bat` puts them there.

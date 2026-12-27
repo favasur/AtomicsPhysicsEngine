@@ -145,7 +145,7 @@ struct Game {
 
   // metres per second
   float windy() const {
-    return planet::voxel() && !bubble ? 4.5f * set_[Settings::WIND]
+    return planet::columnWorld() && !bubble ? 4.5f * set_[Settings::WIND]
            : planet::body || bubble   ? 0.f
                                       : sky.wind * set_[Settings::WIND];
   }
@@ -295,7 +295,7 @@ struct Game {
     { "Sky", "Blow up", "The moon, or the planet when you are on the moon. Look at it. J does the same." },
     { "Sky", "Put it back", "Runs the explosion backwards." },
     { "Fire", "Campfire", "Stones, wood and a fire, where you look. What you throw in burns too." },
-    { "Voxels", "Planck dive",
+    { "Deep dive", "Planck dive",
       "Look at anything near you, ground, water, trees or things, and shrink into it, down to 1.6e-35 m." }
   };
 
@@ -586,6 +586,7 @@ struct Game {
   // space.inc
   Vec3 right() const;
   bool deep() const;
+  planet::D3 moonPosition() const;
   planet::D3 moonWay() const;
 
   // from the middle of the body you are at
@@ -596,7 +597,7 @@ struct Game {
 
   // where a body is, from the middle of the planet; the way from you to its middle
   planet::D3 middle(int b) const {
-    if (b == 1) return moonWay() * planet::MOONWAY;
+    if (b == 1) return moonPosition();
     if (b == 0) return {};
     const planet::D3 d = b == 2 ? planet::D3{ -0.62, 0.40, -0.55 } : planet::D3{ 0.70, 0.34, -0.48 };
     return planet::unit(home[0] * d.x + home[1] * d.y + home[2] * d.z) * (b == 2 ? 3.0e6 : 3.8e6);
