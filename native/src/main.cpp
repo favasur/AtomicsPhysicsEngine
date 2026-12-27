@@ -324,7 +324,7 @@ static void menu() {
   SwapBuffers(hdc);
   if (go == StartMenu::QUIT) running = false;
   if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) {
-    beachmap::setSeed(go == StartMenu::SURVIVAL ? startMenu.seedHash() : 0);
+    beachmap::setSeed(startMenu.seedHash());
     play(go == StartMenu::SURVIVAL);
   }
 }

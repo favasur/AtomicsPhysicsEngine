@@ -66,6 +66,7 @@ struct Settings {
     RECWORDS,
     CREATIVE,
     WINDOW,
+    WORLD_RADIUS,
     COUNT
   };
 
@@ -91,7 +92,7 @@ struct Settings {
   static constexpr int LEVELS = 6;
   static constexpr const char* LEVEL[LEVELS] = { "Potato", "Low", "Medium", "High", "Ultra", "Max" };
   static constexpr const char* PAGE[PAGES] = { "Picture", "Shader packs",    "Detail",   "Distance", "Physics", "Look",
-                                               "Weather", "Sound and mouse", "Showcase", "Powers",   "Record",  "Worlds", "Cheats" };
+                                               "Weather", "Sound and mouse", "Showcase", "Powers",   "Record",  "World", "Cheats" };
 
   struct Def {
     const char *key, *name;
@@ -178,6 +179,8 @@ struct Settings {
     { "creative", "Creative mode", CHEATS, CHECK, 0, 1, 0, false, {} },
     // src/main.cpp, dressWindow
     { "window", "Window", PICTURE, CHOICE, 0, 2, 0, false, {} },
+    // the sandbox world, from the next start (planet.h radius)
+    { "world_radius", "Planet radius (km)", WORLDPAGE, SLIDER, 60, 240, 120, false, {} },
   };
   enum { WINDOWED, BORDERLESS, FULLSCREEN };
   static constexpr const char* WINDOWS[3] = { "Windowed", "Borderless window", "Full screen" };

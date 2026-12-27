@@ -312,6 +312,28 @@ std::string testSeeds(void (*pump)()) {
   log += b;
   say("two seeds give different land", diff > h0.size() * 3 / 4);
 
+  // the sandbox world takes the seed too, and the radius reaches it
+  planet::worldSeed = 0;
+  G.mode(false);
+  run(90);
+  std::vector<double> s0;
+  heights(s0);
+  planet::worldSeed = 0x9e3779b9u;
+  G.mode(false);
+  run(90);
+  std::vector<double> s1;
+  heights(s1);
+  int diffS = 0;
+  for (size_t i = 0; i < s0.size(); i++)
+    if (std::fabs(s0[i] - s1[i]) > 0.5) diffS++;
+  snprintf(b, sizeof b, "  %d of %zu sandbox spots differ by over half a metre\n", diffS, s0.size());
+  log += b;
+  say("the sandbox takes a seed too", diffS > s0.size() * 3 / 4);
+  set_.v[Settings::WORLD_RADIUS] = 90;
+  G.mode(false);
+  run(90);
+  say("the radius reaches the world", std::fabs(planet::R - 90000) < 1 && std::fabs(G.beach.pg.R_ - 90000) < 1);
+
   // back to the default world, so the save it writes on the way out is the original one
   planet::worldSeed = 0;
   G.mode(true);

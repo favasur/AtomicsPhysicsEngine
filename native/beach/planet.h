@@ -31,6 +31,7 @@ inline double step(double a, double b, double x) {
 constexpr double RPLANET = ATOMICS_PLANET_RADIUS, RMOON = ATOMICS_MOON_RADIUS, MOONUP = ATOMICS_MOON_UP,
                  MOONWAY = RMOON / 0.015, MOONG = 1.62 / 9.81;
 inline double R = RPLANET;
+inline double radius = RPLANET;  // what the sandbox world is set to (settings), in metres; survival keeps RWILD
 inline int body = 0;
 // all there are: the planet, its moon, and the two voxel worlds Rime and Ember (shaders/voxland.glsl)
 constexpr int BODIES = 4;
@@ -1250,7 +1251,7 @@ inline void survive() {
 // and back to the large one
 inline void thrive() {
   wild = false;
-  RB[0] = RPLANET;
+  RB[0] = radius;
   Wood::M = (int)(ATOMICS_WOOD_M + 0.5);
   Wood::LOTS = Wood::M / Wood::LOT;
   toBody(0);

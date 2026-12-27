@@ -11,12 +11,24 @@ static std::wstring survivalStem() {
   return b;
 }
 
+// name of the sandbox world, by its seed. The default world keeps its old file
+static std::wstring planetStem() {
+  const uint32_t s = planet::worldSeed;
+  if (!s) return L"planet_5_5f3759df";
+  wchar_t b[32];
+  swprintf(b, std::size(b), L"planet_%08x", s);
+  return b;
+}
+
 // from one game to the other. The world you leave is saved
 void Game::mode(bool survival) {
   static uint32_t seedWas = 0;
-  const uint32_t seed = survival ? planet::worldSeed : 0;
-  if (survival == planet::wild && (!survival || seed == seedWas)) return;
+  static double radiusWas = planet::RPLANET;
+  const uint32_t seed = planet::worldSeed;
+  const double rad = set_.v[Settings::WORLD_RADIUS] * 1000;
+  if (survival == planet::wild && seed == seedWas && (survival || rad == radiusWas)) return;
   seedWas = seed;
+  radiusWas = rad;
   const bool had = beach.world && beach.vk;
   if (had && beach.live()) closeWindow();
   W.save();
@@ -25,9 +37,12 @@ void Game::mode(bool survival) {
   W = planet::World();
   W.sun0 = sun0;
   if (survival) planet::survive();
-  else planet::thrive();
+  else {
+    planet::radius = rad;
+    planet::thrive();
+  }
   for (Lost& l : lost) l = {};
-  if (!testing) W.load(docs + (survival ? L"\\..\\saves\\" + survivalStem() + L".bin" : L"\\..\\saves\\planet_5_5f3759df.bin"));
+  if (!testing) W.load(docs + L"\\..\\saves\\" + (survival ? survivalStem() : planetStem()) + L".bin");
   seat = -1;
   mapOpen = beach.indoors = false;
   if (!survival && surv) {

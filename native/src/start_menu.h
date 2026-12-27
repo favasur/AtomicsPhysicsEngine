@@ -99,7 +99,7 @@ struct StartMenu {
     return b;
   }
 
-  bool typing() const { return screen == SURVIVAL_MODE && seedFocus; }
+  bool typing() const { return (screen == SURVIVAL_MODE || screen == SANDBOX) && seedFocus; }
 
   void typeChar(wchar_t w) {
     if (w == 8 && !seedText.empty()) seedText.pop_back();
@@ -156,7 +156,7 @@ private:
   TitleSand sand;
   int picked = PLAY, mouseX = -1, mouseY = -1, settingsPage = Settings::PICTURE, version = 0;
   bool keys = false;  // the arrows were used last, not the mouse
-  int scroll = 0, sandboxTab = Settings::PHYSICS;
+  int scroll = 0, sandboxTab = Settings::WORLDPAGE;
   using C = MenuArt::C;
 
   void saveSettings() {
@@ -385,11 +385,32 @@ private:
               started ? "Continue Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
       return PLAY;
 
-    // real settings pages for space, physics and weather
-    float y = ly + 78;
-    static constexpr int TABS[3] = { S::PHYSICS, S::DISTANCE, S::WEATHERPAGE };
-    const float tw = (rowW - 16) / 3;
-    for (int k = 0; k < 3; k++) {
+    // the world seed, shared with Survival
+    float y = ly + 74;
+    ui.text(lx + pad, y, "World seed", MenuArt::PALE, 1, 1.0f);
+    ui.text(lx + pad + 170, y, "Empty: the original world", MenuArt::CYAN, 0.85f);
+    y += 24;
+    const Box field{ int(lx + pad), int(y), int(rowW - 136), 36 };
+    ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::SPACE, 0.9f);
+    ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
+            seedFocus ? MenuArt::CYAN : MenuArt::STEEL_LIGHT, seedFocus ? 1.f : 0.7f);
+    const std::string shown = seedText.empty() ? "default world" : seedText;
+    ui.text((float)field.x + 12, (float)field.y + 9, shown.c_str(), seedText.empty() ? MenuArt::PALE_DIM : MenuArt::PALE, 1, 1.0f);
+    if (seedFocus && (int)(now * 2) % 2 == 0)
+      ui.rect((float)field.x + 14 + ui.textW(shown.c_str()), (float)field.y + 9, 2, ui.lineH, MenuArt::CYAN);
+    if (ui.over((float)field.x, (float)field.y, (float)field.w, (float)field.h) && ui.mPressed) {
+      seedFocus = true;
+      ui.active = 0x8003u;
+    }
+    const Box roll{ field.x + field.w + 10, field.y, 58, 36 }, clear{ roll.x + 64, field.y, 54, 36 };
+    if (plate(ui, roll, 0x8004u, "Roll", true, true)) seedText = randomSeed();
+    if (plate(ui, clear, 0x8005u, "Clear", true, true)) seedText.clear();
+    y += 46;
+
+    // real settings pages: the world, space, physics and weather
+    static constexpr int TABS[4] = { S::WORLDPAGE, S::PHYSICS, S::DISTANCE, S::WEATHERPAGE };
+    const float tw = (rowW - 3 * 8) / 4;
+    for (int k = 0; k < 4; k++) {
       const Box b{ int(lx + pad + k * (tw + 8)), int(y), int(tw), 34 };
       if (plate(ui, b, 0x8010u + k, S::PAGE[TABS[k]], sandboxTab == TABS[k], true)) sandboxTab = TABS[k];
     }
@@ -425,7 +446,9 @@ private:
     MenuArt::starChart(ui, rx + 14, ly + 14, rw - 28, lh * 0.44f, 97);
     ui.edge(rx + 14, ly + 14, rw - 28, lh * 0.44f, MenuArt::CYAN, 0.35f);
     float ny = ly + lh * 0.44f + 36;
-    const char* facts[] = { "Planet radius: 120 km. Fly up and watch the horizon curve.",
+    char rbuf[96];
+    snprintf(rbuf, sizeof rbuf, "Planet radius: %.0f km. Fly up and watch the horizon curve.", set_.v[S::WORLD_RADIUS]);
+    const char* facts[] = { rbuf,
                             "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
                             "The moon is 2,100 km up. Land, dig, or blow it apart with J.",
                             "Rime and Ember are two voxel planets beyond the moon.",
@@ -498,7 +521,7 @@ private:
                          ? (shaderpack::page(ui, runs == graphics::VULKAN), false)
                          : settingsRows(ui, s, settingsPage, 0, "DLSS by NVIDIA. It needs an RTX card; on others the first kind is used.");
     ui.pageEnd(p, scroll, "Point at a setting to read what it does. Changes are saved at once.");
-    static constexpr int LIST[] = { S::PICTURE, S::PACKPAGE, S::DETAIL, S::DISTANCE, S::PHYSICS, S::LOOK, S::WEATHERPAGE, S::CONTROLS, S::CHEATS };
+    static constexpr int LIST[] = { S::PICTURE, S::PACKPAGE, S::DETAIL, S::DISTANCE, S::PHYSICS, S::LOOK, S::WEATHERPAGE, S::WORLDPAGE, S::CONTROLS, S::CHEATS };
     ui.cy = p.y + 24;
     const int tall = std::min(42, (p.h - 100) / (int)std::size(LIST) - 2);
     for (int k : LIST) {
