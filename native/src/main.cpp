@@ -7,7 +7,7 @@
 #include "../menu/places.h"
 #include "menu_shots.h"
 #include "start_menu.h"
-#include "../beach/app.h"
+#include "../engine/app.h"
 #include "graphics_api.h"
 #include "shader_pack.h"
 #include <shellapi.h>
@@ -278,6 +278,7 @@ static void play(bool survival) {
   SetCursor(LoadCursor(nullptr, IDC_WAIT));
   // before, because the planet looks how much memory is free
   shots.release();
+  if (!survival && !app::loaded() && startMenu.radiusChosen) app::setWorldRadiusKm(startMenu.worldRadiusKm);
   if (app::enter(hwnd, docsDir(), testRun, startMenu.changed, survival, e)) {
     playing = true;
     startMenu.changed = false;

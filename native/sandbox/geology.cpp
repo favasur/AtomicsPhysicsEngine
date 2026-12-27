@@ -119,8 +119,11 @@ bool makeDiscInCell(const WorldAdapter& world, const Cell& c, OreDisc& out) {
   seed = mix64(seed ^ static_cast<uint64_t>(c.i + 1) * 0x9e3779b97f4a7c15ull);
   seed = mix64(seed ^ static_cast<uint64_t>(c.j + 1) * 0xc2b2ae3d27d4eb4full);
   seed = mix64(seed ^ static_cast<uint64_t>(world.body() + 1) * 0x165667b19e3779f9ull);
+  const uint64_t planetSeed = world.planetSeed();
+  if (planetSeed != 0) seed = mix64(seed ^ planetSeed);
   Rng rng(seed);
-  if (rng.unit() > 0.72) return false;
+  const double chance = planetSeed == 0 ? 0.72 : 0.56 + 0.22 * static_cast<double>((planetSeed >> 40) & 255u) / 255.0;
+  if (rng.unit() > chance) return false;
 
   const double cellW = 2.0 / static_cast<double>(GridN);
   const double u0 = -1.0 + 2.0 * static_cast<double>(c.i) / static_cast<double>(GridN);
@@ -195,11 +198,13 @@ RockType strataAt(const WorldAdapter& world, const D3& n, double depth) {
   (void)world;
   if (!(depth > 0.0) || !std::isfinite(depth)) depth = 0.0;
   const D3 nn = normalized(n);
-  const double b1 = std::clamp(34.0 + 14.0 * smoothBump(nn, 2.1, 0x51a3c91d0f2e4b77ull, 0.3, -0.2, 0.5), 18.0, 54.0);
+  const uint64_t planetSeed = world.planetSeed();
+  const uint64_t ps = planetSeed == 0 ? 0 : mix64(planetSeed ^ 0x6a09e667f3bcc909ull);
+  const double b1 = std::clamp(34.0 + 14.0 * smoothBump(nn, 2.1, 0x51a3c91d0f2e4b77ull ^ ps, 0.3, -0.2, 0.5), 18.0, 54.0);
   const double b2 =
-      b1 + std::clamp(84.0 + 26.0 * smoothBump(nn, 1.7, 0x9c4e2a8b13d70f65ull, -0.4, 0.7, -0.1), 45.0, 130.0);
+      b1 + std::clamp(84.0 + 26.0 * smoothBump(nn, 1.7, 0x9c4e2a8b13d70f65ull ^ (ps >> 1), -0.4, 0.7, -0.1), 45.0, 130.0);
   const double b3 =
-      b2 + std::clamp(170.0 + 45.0 * smoothBump(nn, 1.3, 0xd28b6f05a1c39e41ull, 0.8, 0.1, -0.6), 95.0, 260.0);
+      b2 + std::clamp(170.0 + 45.0 * smoothBump(nn, 1.3, 0xd28b6f05a1c39e41ull ^ (ps >> 2), 0.8, 0.1, -0.6), 95.0, 260.0);
   if (depth < b1) return RockType::Sedimentary;
   if (depth < b2) return RockType::Metamorphic;
   if (depth < b3) return RockType::Igneous;

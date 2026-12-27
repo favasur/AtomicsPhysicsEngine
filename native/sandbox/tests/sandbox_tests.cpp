@@ -1,13 +1,17 @@
 // Standalone console tests for the headless sandbox module (PR 1, PR 2 and PR 3).
 // No engine, GPU, window or file access. Exit code 0 means all checks passed.
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -25,10 +29,11 @@
 #include "raycast.h"
 #include "recipes.h"
 #include "sandbox_file.h"
+#include "seasons.h"
 #include "trees.h"
 #include "tunnel.h"
 #include "tunnel_mesh.h"
-#include "../../beach/sandbox_sink.h"
+#include "../../engine/sandbox_sink.h"
 
 namespace {
 
@@ -324,6 +329,19 @@ void testAdapterPlanet() {
 
   const double ground = world.groundHeight(off);
   check(std::isfinite(ground), "untouched ground height is finite");
+}
+
+void testWorldRadius() {
+  using sandbox::AnalyticAdapter;
+  AnalyticAdapter world(0);
+  check(near(world.radius(), 600000.0, 1e-6), "600 km is the default home planet radius");
+  check(sandbox::homePlanetRadius() == world.radius(), "headless home radius matches the adapter");
+  check(sandbox::homePlanetSaveName() == "planet_6_600_5f3759df.bin", "default save name uses version 6 and 600 km");
+  sandbox::setHomePlanetRadius(300000.0);
+  check(near(world.radius(), 300000.0, 1e-6), "headless world radius sets the sandbox planet radius");
+  check(sandbox::homePlanetSaveName() == "planet_6_300_5f3759df.bin", "save name follows the chosen planet radius");
+  sandbox::setHomePlanetRadius(600000.0);
+  check(near(world.radius(), 600000.0, 1e-6), "home radius returns to 600 km");
 }
 
 void testAdapterMoon() {
@@ -6110,11 +6128,104 @@ void testEphemeris() {
         "there is no solar eclipse when the moon is opposite the sun");
 }
 
+void testSeasons() {
+  using namespace sandbox::seasons;
+  using namespace std::chrono;
+  auto utcOf = [](int y, unsigned m, unsigned d, int h = 0, int mi = 0, int s = 0) {
+    const sys_days sd = sys_days(year_month_day(year(y), month(m), day(d)));
+    return duration<double>(sd.time_since_epoch()).count() + h * 3600.0 + mi * 60.0 + s;
+  };
+
+  check(near(OBLIQUITY_DEG, 23.5, 1e-12) && near(OBLIQUITY_RAD, 23.5 * DEG, 1e-6), "axial tilt is 23.5 degrees");
+
+  // real Gregorian day, month and leap-year lengths
+  const UtcCalendar epoch = utcCalendar(0.0);
+  check(epoch.year == 1970 && epoch.month == 1 && epoch.day == 1 && epoch.hour == 0 && epoch.dayOfYear == 0 &&
+            epoch.daysInYear == 365,
+        "Unix zero is January 1 1970");
+  const UtcCalendar leapDay = utcCalendar(utcOf(2024, 2, 29, 12, 34, 56));
+  check(leapDay.year == 2024 && leapDay.month == 2 && leapDay.day == 29 && leapDay.hour == 12 && leapDay.minute == 34 &&
+            leapDay.dayOfYear == 59 && leapDay.daysInYear == 366,
+        "2024 has a leap day and 366 days");
+  check(utcCalendar(utcOf(2023, 3, 1)).day == 1 && utcCalendar(utcOf(2023, 2, 28)).dayOfYear == 58,
+        "a common year has 28 days in February");
+  check(utcCalendar(utcOf(2000, 2, 29)).daysInYear == 366 && utcCalendar(utcOf(1900, 2, 28)).daysInYear == 365,
+        "the century leap-year rule is Gregorian");
+  const UtcCalendar endOfLeap = utcCalendar(utcOf(2024, 12, 31, 23, 59, 59));
+  check(endOfLeap.dayOfYear == 365 && endOfLeap.daysInYear == 366, "December 31 is day 365 in a leap year");
+
+  // equinox anchor and year angle
+  check(std::fabs(yearAngle(utcOf(2026, 3, 20))) < 1e-9, "the March equinox is year angle zero");
+  const double june = yearAngle(utcOf(2026, 6, 21));
+  const double dec = yearAngle(utcOf(2026, 12, 21));
+  check(near(june, PI / 2.0, 0.06) && near(dec, 3.0 * PI / 2.0, 0.06), "June and December solstices are a quarter and three quarters of the year");
+  check(std::fabs(solarDeclination(0.0)) < 1e-12 && std::fabs(solarDeclination(PI)) < 1e-12,
+        "the equinoxes have zero declination");
+  check(near(solarDeclination(PI / 2.0), OBLIQUITY_RAD, 1e-9) && near(solarDeclination(3.0 * PI / 2.0), -OBLIQUITY_RAD, 1e-9),
+        "the solstices have opposite declinations of 23.5 degrees");
+
+  // local solar time and longitude
+  const double noon = utcOf(2026, 3, 20, 12, 0, 0);
+  check(near(localSolarHour(noon, 0.0), 12.0, 1e-12) && near(hourAngleFromUtc(noon, 0.0), 0.0, 1e-12),
+        "at noon UTC the zero meridian has hour angle zero");
+  check(near(localSolarHour(noon, 15.0), 13.0, 1e-12) && near(localSolarHour(noon, -30.0), 10.0, 1e-12),
+        "east longitude moves local solar time forward and west moves it back");
+  check(near(sunAngleFromUtc(noon, 0.0), PI / 2.0, 1e-12), "local noon puts the renderer sun angle at pi/2");
+  check(near(sunAngleFromUtc(utcOf(2026, 3, 20, 0, 0, 0), 0.0), 3.0 * PI / 2.0, 1e-12),
+        "local midnight puts the renderer sun angle at 3pi/2");
+
+  double sx, sy, sz;
+  sunVectorSpin(0.0, 0.0, sx, sy, sz);
+  check(near(sx, 1.0, 1e-12) && near(sy, 0.0, 1e-12) && near(sz, 0.0, 1e-12), "at noon on the equator the equinox sun is overhead");
+  sunVectorSpin(PI / 2.0, 0.0, sx, sy, sz);
+  check(near(sx, 0.0, 1e-12) && near(sy, 1.0, 1e-12) && near(sz, 0.0, 1e-12), "a quarter turn moves the sun to the horizon");
+  sunVectorSpin(0.0, OBLIQUITY_RAD, sx, sy, sz);
+  check(near(sz, std::sin(OBLIQUITY_RAD), 1e-12), "the summer noon sun stands at the declination above the equator");
+  const double noonElevation = std::sin(40.0 * DEG) * sz + std::cos(40.0 * DEG) * sx;
+  check(near(noonElevation, std::cos(40.0 * DEG - OBLIQUITY_RAD), 1e-12),
+        "noon sun height on the summer solstice matches latitude minus declination");
+
+  // Temperature defaults in Celsius
+  const double tEq = seaLevelTemperatureC(0.0, 0.0, 0.0, 0.0, 0.0);
+  check(near(tEq, T_EQUATOR_C + DIURNAL_C * std::cos(-DIURNAL_LAG_RAD), 1e-9), "the equator follows the seasonal baseline");
+  const double winter = seaLevelTemperatureC(std::sin(50.0 * DEG), 3.0 * PI / 2.0 + THERMAL_LAG_RAD, 0.0, 0.0, 0.0);
+  const double summer = seaLevelTemperatureC(std::sin(50.0 * DEG), PI / 2.0 + THERMAL_LAG_RAD, 0.0, 0.0, 0.0);
+  check(summer - winter > 20.0, "mid latitudes swing strongly between summer and winter");
+  const double equatorWinter = seaLevelTemperatureC(0.0, 3.0 * PI / 2.0, 0.6, 0.0, 0.0);
+  const double equatorSummer = seaLevelTemperatureC(0.0, PI / 2.0, 0.6, 0.0, 0.0);
+  check(near(equatorSummer, equatorWinter, 1e-9), "the equator has little seasonal swing");
+
+  const double base = airTemperatureAtLatitudeC(std::sin(30.0 * DEG), 0.0, PI / 2.0, 0.0);
+  const double high = airTemperatureAtLatitudeC(std::sin(30.0 * DEG), 1000.0, PI / 2.0, 0.0);
+  check(near(base - high, 6.5, 1e-9), "the lapse rate is 6.5 degrees Celsius per kilometre");
+  const double afternoon = airTemperatureAtLatitudeC(0.0, 0.0, 0.0, DIURNAL_LAG_RAD, 0.0, 0.0);
+  const double dawn = airTemperatureAtLatitudeC(0.0, 0.0, 0.0, DIURNAL_LAG_RAD + PI, 0.0, 0.0);
+  check(near(afternoon - dawn, 2.0 * DIURNAL_C, 1e-9), "the daily temperature peak lags noon into the afternoon");
+  const double clear = airTemperatureAtLatitudeC(std::sin(30.0 * DEG), 100.0, 0.0, 0.0, 0.0, 0.0);
+  const double overcast = airTemperatureAtLatitudeC(std::sin(30.0 * DEG), 100.0, 0.0, 0.0, 1.0, 1.0);
+  check(clear - overcast >= 5.0, "cloud and rain cool the air");
+
+  const double nz = std::sin(60.0 * DEG);
+  const double fromDir = airTemperatureC(0.0, std::cos(60.0 * DEG), nz, 250.0, noon, 0.4, 0.5, 0.2);
+  const double direct = airTemperatureAtLatitudeC(nz, 250.0, yearAngle(noon), 0.4, 0.5, 0.2);
+  check(near(fromDir, direct, 1e-12), "temperature can be evaluated from direction, height and time");
+  check(near(airTemperatureAtTime(0.0, std::cos(60.0 * DEG), nz, 250.0, noon, 15.0, 0.0, 0.0),
+             airTemperatureAtLatitudeC(nz, 250.0, yearAngle(noon), hourAngleFromUtc(noon, 15.0)), 1e-12),
+        "longitude shifts the daily temperature wave too");
+  check(near(seasonalWarmth(-2.0), 0.0, 1e-12) && near(seasonalWarmth(12.0), 1.0, 1e-12), "warmth is normalised from dormant to growing");
+  check(snowFraction(SNOW_TEMP_C) > 0.4 && snowFraction(SNOW_TEMP_C) < 0.6 && snowFraction(-4.0) == 1.0 && snowFraction(4.0) == 0.0,
+        "precipitation turns to snow around the freezing point");
+  check(airTemperatureAtLatitudeC(std::sin(75.0 * DEG), 0.0, 3.0 * PI / 2.0, 0.0) - DIURNAL_C < FREEZE_TEMP_C,
+        "high latitude winter is below freezing");
+}
+
 }  // namespace
 
 int main() {
   testMaterials();
   testAdapterPlanet();
+  testWorldRadius();
+  testSeasons();
   testAdapterMoon();
   testRecordsAcrossChartChange();
   testRaycastGround();

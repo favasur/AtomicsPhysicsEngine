@@ -20,7 +20,7 @@ static constexpr News NEWS[] = {
   { "Crash repaired", "Changing the interface size or the size of the window could end the game." },
   { "Version 1.9.2", nullptr },
   { "The Sandbox planet is back to its old size",
-    "120 km in radius, as before 1.9, with everything nearer. The world you had before 1.9 is there again." },
+    "600 km in radius, with continents and their gaps scaled in proportion. The world you had before 1.9 is there again." },
   { "Version 1.9.1", nullptr },
   { "Window or full screen", "Under Settings, Picture: play in a window, in a borderless window or in full screen." },
   { "Version 1.9: Survival grows up", nullptr },

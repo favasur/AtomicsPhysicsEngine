@@ -5,8 +5,9 @@
 #include "title_sand.h"
 #include "ui.h"
 #include "whats_new.h"
-#include "../beach/settings.h"
-#include "../beach/settings_rows.h"
+#include "../engine/settings.h"
+#include "../engine/settings_rows.h"
+#include "../engine/shaders/planet_scale.glsl"
 
 struct StartMenu {
   enum Choice { NONE = -1, PLAY, SURVIVAL, SETTINGS_PAGE, PACKS_PAGE, NEWS_PAGE, QUIT, CHOICES };
@@ -20,6 +21,9 @@ struct StartMenu {
   // empty in a test run: then nothing is read or written
   std::wstring settingsFile;
   int screenHz = 60;
+  // headless world-creation radius for a future slider: in kilometres, read before the first sandbox world is made
+  double worldRadiusKm = ATOMICS_PLANET_RADIUS / 1000.0;
+  bool radiusChosen = false;
 
   struct Box {
     int x, y, w, h;
