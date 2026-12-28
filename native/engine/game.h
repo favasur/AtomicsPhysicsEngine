@@ -717,6 +717,10 @@ struct Game {
   int tectEruptions = 0, tectVolcanoExplosive = 0, tectCalderas = 0, tectVolcanoKind = 0;
   double tectNearestVolcanoM = 0, tectVolcanoPressureFrac = 0;
   std::vector<VolcanoLogEntry> tectVolcanoLog;  // newest first
+  std::unique_ptr<sandbox::VortexRingSystem> tectRings;  // steam rings from basaltic vents (real-time)
+  int tectRingsMade = 0, tectRingsActive = 0, tectRingsGone = 0, tectNearestRing = -1;
+  double tectNearestRingM = 0, tectRingRadiusM = 0, tectRingCoreM = 0, tectRingAltitudeM = 0, tectRingCloud = 0,
+         tectRingFormation = 0;
   std::vector<TectonicLogEntry> tectLog;  // newest first
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle

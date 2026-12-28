@@ -36,6 +36,7 @@
 #include "tunnel.h"
 #include "tunnel_mesh.h"
 #include "volcanoes.h"
+#include "vortex_rings.h"
 #include "../../engine/sandbox_sink.h"
 
 namespace {
@@ -7478,6 +7479,492 @@ void testVolcanoes() {
   }
 }
 
+void testVortexRings() {
+  using namespace sandbox;
+  const double Pi = 3.14159265358979323846;
+  auto relNear = [](double a, double b, double tol) {
+    return std::fabs(a - b) <= tol * std::max({ 1e-300, std::fabs(a), std::fabs(b) });
+  };
+
+  // 1. Magnus-Tetens saturation, Kelvin-Saffman speed, ambient profile helpers and state names.
+  const double e20 = magnusTetensSaturationPa(293.15);
+  check(e20 > 2300.0 && e20 < 2380.0, "Magnus-Tetens gives about 2.34 kPa saturation vapor pressure at 20 C");
+  check(magnusTetensSaturationPa(303.15) > e20 && magnusTetensSaturationPa(283.15) < e20,
+        "saturation vapor pressure rises with temperature");
+  check(std::isfinite(magnusTetensSaturationPa(-1000.0)) && std::isfinite(magnusTetensSaturationPa(5000.0)),
+        "Magnus-Tetens returns finite pressure at extreme temperatures");
+  const double q20 = saturationVaporFraction(293.15, 101325.0);
+  check(q20 > 0.0135 && q20 < 0.0155, "saturation vapor mass fraction at 20 C and sea-level pressure is about 0.0145");
+  check(saturationVaporFraction(293.15, 50000.0) > q20, "saturation vapor fraction rises as ambient pressure falls");
+  const double qHot = saturationVaporFraction(600.0, 101325.0);
+  check(qHot > 0.9 && qHot < 1.0, "hot saturation vapor fraction stays below one after clamping e_s to 0.99 P");
+
+  const double ks = kelvinSaffmanSpeedMps(10.0, 2.0, 0.4);
+  check(near(ks, 10.0 / (4.0 * Pi * 2.0) * (std::log(8.0 * 2.0 / 0.4) - 0.25), 1e-12),
+        "Kelvin-Saffman speed follows Gamma / (4 pi R) * (ln(8R/a) - 1/4)");
+  check(kelvinSaffmanSpeedMps(10.0, 2.0, 2.0) >= 0.0 && kelvinSaffmanSpeedMps(0.0, 0.0, 0.0) == 0.0 &&
+            kelvinSaffmanSpeedMps(std::nan(""), 2.0, 0.4) == 0.0,
+        "Kelvin-Saffman is nonnegative for thick rings and zero for degenerate or invalid geometry");
+
+  check(near(ringAmbientPressurePa(0.0, 3000.0, 101325.0, 0.2), 101325.0, 1e-9),
+        "ambient pressure at the surface is the surface pressure");
+  check(near(ringAmbientPressurePa(600.0, 3000.0, 101325.0, 0.2), 101325.0 * std::exp(-1.0), 1e-6),
+        "ambient pressure falls exponentially with one scale height per 0.2 R");
+  check(near(ringAmbientPressurePa(0.01 * 120000.0, 120000.0, 101325.0, 0.2),
+             ringAmbientPressurePa(0.01 * 600000.0, 600000.0, 101325.0, 0.2), 1e-7),
+        "ambient pressure matches at the same altitude fraction on 120 km and 600 km worlds");
+  check(near(ringAmbientTemperatureK(0.0, 3000.0, 290.0, 0.25), 290.0, 1e-12),
+        "ambient temperature at the surface is the surface temperature");
+  check(near(ringAmbientTemperatureK(0.4 * 3000.0, 3000.0, 290.0, 0.25), 290.0 * (1.0 - 0.1), 1e-12),
+        "ambient temperature follows the normalized lapse rate");
+  check(ringAmbientTemperatureK(1000.0 * 3000.0, 3000.0, 290.0, 0.5) == 60.0,
+        "ambient temperature is floored at 60 K");
+
+  check(std::strcmp(vortexRingStateName(true, false), "rising") == 0 &&
+            std::strcmp(vortexRingStateName(false, true), "broken down") == 0 &&
+            std::strcmp(vortexRingStateName(false, false), "faded") == 0,
+        "vortex ring state names cover rising, broken down and faded");
+
+  // 2. Formation-number gating and initial ring state on the 3 km test world.
+  RadiusWorld world(3000.0, 0);
+  PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+  const double R = interior.radiusM();
+  VortexRingParams vp;
+  VolcanoVent vent;
+  vent.kind = VolcanoKind::Shield;
+  vent.radiusFrac = 0.06;
+  vent.craterFrac = 0.10;
+  vent.heightFrac = 0.01;
+  vent.center = normalized(D3{ 0.3, 0.5, 0.8 });
+  const double rv = vp.ventRadiusOfCrater * vent.craterFrac * vent.radiusFrac * R;
+  const double D = 2.0 * rv;
+  auto volumeForFn = [&](const VortexRingParams& p, double radius, const VolcanoVent& v, double fn) {
+    const double ventRadius = p.ventRadiusOfCrater * v.craterFrac * v.radiusFrac * radius;
+    return fn * 2.0 * ventRadius * Pi * ventRadius * ventRadius / p.slugGasFraction;
+  };
+  auto makeEruption = [&](double fn, const VortexRingParams& p, double radius, const VolcanoVent& v) {
+    VolcanoEruption e;
+    e.vent = 0;
+    e.kind = VolcanoKind::Shield;
+    e.style = EruptionStyle::Effusive;
+    e.center = v.center;
+    e.volumeM3 = volumeForFn(p, radius, v, fn);
+    e.viscosityPaS = 100.0;
+    e.sourceTemperatureK = 1300.0;
+    e.gasFraction = 0.1;
+    e.intensity = 0.5;
+    return e;
+  };
+
+  {
+    VortexRingSystem rings(interior, 1234, vp);
+    const VolcanoEruption good = makeEruption(4.0, vp, R, vent);
+    check(!rings.spawnFromEruption(makeEruption(0.5, vp, R, vent), vent),
+          "a slug below the minimum formation number dissipates without a ring");
+    VolcanoEruption bad = good;
+    bad.style = EruptionStyle::Explosive;
+    check(!rings.spawnFromEruption(bad, vent), "an explosive ash eruption does not spawn a vortex ring");
+    VolcanoVent strat = vent;
+    strat.kind = VolcanoKind::Stratovolcano;
+    check(!rings.spawnFromEruption(good, strat), "a stratovolcano vent does not spawn a basaltic vortex ring");
+    bad = good;
+    bad.viscosityPaS = vp.maxViscosityPaS * 2.0;
+    check(!rings.spawnFromEruption(bad, vent), "sticky magma above the viscosity cap rejects a ring");
+    bad = good;
+    bad.viscosityPaS = 0.0;
+    check(!rings.spawnFromEruption(bad, vent), "zero viscosity rejects an invalid eruption");
+    bad = good;
+    bad.volumeM3 = -1.0;
+    check(!rings.spawnFromEruption(bad, vent), "a nonpositive eruption volume rejects a ring");
+    bad = good;
+    bad.center = D3{ 0.0, 0.0, 0.0 };
+    check(!rings.spawnFromEruption(bad, vent), "an eruption with no direction rejects a ring");
+    VolcanoVent badVent = vent;
+    badVent.craterFrac = 0.0;
+    check(!rings.spawnFromEruption(good, badVent), "a zero crater fraction rejects a ring");
+    check(rings.ringCount() == 0 && rings.activeCount() == 0 && rings.totalSpawned() == 0 && rings.totalDissolved() == 0,
+          "rejected eruptions leave the vortex-ring system empty");
+
+    check(rings.spawnFromEruption(good, vent), "a clean effusive shield pulse at formation number 4 spawns a ring");
+    check(rings.ringCount() == 1 && rings.activeCount() == 1 && rings.totalSpawned() == 1 &&
+              rings.totalDissolved() == 0,
+          "spawning records one active ring and increments the spawn counter");
+    const VortexRing& r0 = rings.ring(0);
+    const double pStart = ringAmbientPressurePa(r0.startAltitudeM, R, vp.surfacePressurePa,
+                                                 vp.atmosphereScaleHeightFraction);
+    const double rhoStart = pStart / (vp.gasConstantDry * ringAmbientTemperatureK(
+                                                           r0.startAltitudeM, R, r0.surfaceTemperatureK,
+                                                           vp.temperatureLapseFactor));
+    const double expectedCirculation = 0.5 * vp.gasExitSpeedMps * vp.optimalFormationNumber * D;
+    const double expectedVolume = 2.0 * Pi * Pi * r0.majorRadiusM * r0.coreRadiusM * r0.coreRadiusM;
+    const double expectedTemperature = vp.initialTemperatureFraction * 1300.0;
+    const double expectedDensity = pStart / (vp.gasConstantSteam * expectedTemperature);
+    check(near(r0.ventRadiusM, rv, 1e-12) && near(r0.startAltitudeM, vent.heightFrac * R, 1e-9) &&
+              near(r0.altitudeM, r0.startAltitudeM, 1e-12) && r0.climbM == 0.0,
+          "the vent radius and rim altitude scale with the crater and planet radius");
+    check(near(r0.formationNumber, 4.0, 1e-12) && r0.plumeWakeFraction == 0.0,
+          "the ring records its formation number and no plume wake below the cap");
+    check(near(r0.majorRadiusM, vp.initialRadiusOfVent * rv, 1e-12) &&
+              near(r0.coreRadiusM, vp.initialCoreFraction * r0.majorRadiusM, 1e-12),
+          "initial ring major radius and core radius follow the roll-up fractions of the vent");
+    check(near(r0.circulationM2PerS, expectedCirculation, 1e-9),
+          "initial circulation is one half exit speed times the optimal ring slug length");
+    check(near(r0.temperatureK, expectedTemperature, 1e-9) && near(r0.densityKgM3, expectedDensity, 1e-12) &&
+              near(r0.totalMassKg, expectedDensity * expectedVolume, 1e-9) &&
+              near(r0.vaporMassKg, r0.totalMassKg * vp.initialVaporMassFraction, 1e-9),
+          "the fresh ring carries the steam density, mass, vapor share and source temperature");
+    check(near(r0.impulseKgMps, Pi * rhoStart * expectedCirculation * r0.majorRadiusM * r0.majorRadiusM, 1e-6),
+          "initial impulse follows pi * rho_amb * Gamma * R^2");
+    check(near(dot3(r0.center, vent.center), 1.0, 1e-12) && near(dot3(r0.axis, r0.center), 1.0, 1e-12) &&
+              r0.cloudFraction == 0.0 && r0.alive && !r0.brokeDown && r0.steps == 0 && r0.ageSeconds == 0.0,
+          "a new ring starts transparent and upright above its vent");
+  }
+
+  {
+    VortexRingSystem plume(interior, 7, vp);
+    check(plume.spawnFromEruption(makeEruption(10.0, vp, R, vent), vent) && plume.ringCount() == 1,
+          "a long gas slug still spawns a capped ring");
+    const VortexRing& longRing = plume.ring(0);
+    check(near(longRing.formationNumber, 10.0, 1e-9) &&
+              near(longRing.circulationM2PerS,
+                   0.5 * vp.gasExitSpeedMps * vp.optimalFormationNumber * D, 1e-9) &&
+              near(longRing.plumeWakeFraction, (10.0 - vp.optimalFormationNumber) / 10.0, 1e-9),
+          "a long slug caps the ring slug at the optimal formation number and leaves the rest as plume wake");
+    VortexRingSystem mid(interior, 8, vp);
+    mid.spawnFromEruption(makeEruption(2.0, vp, R, vent), vent);
+    check(near(mid.ring(0).formationNumber, 2.0, 1e-9) &&
+              near(mid.ring(0).circulationM2PerS, 0.5 * vp.gasExitSpeedMps * 2.0 * D, 1e-9) &&
+              mid.ring(0).plumeWakeFraction == 0.0,
+          "a slug between the minimum and optimal formation numbers forms a full uncapped ring");
+  }
+
+  {
+    VortexRingParams nanParams;
+    nanParams.optimalFormationNumber = std::numeric_limits<double>::quiet_NaN();
+    nanParams.formationMax = std::numeric_limits<double>::quiet_NaN();
+    nanParams.formationMin = std::numeric_limits<double>::quiet_NaN();
+    nanParams.maxViscosityPaS = std::numeric_limits<double>::quiet_NaN();
+    nanParams.windSpeedMps = std::numeric_limits<double>::quiet_NaN();
+    nanParams.windShearPerS = std::numeric_limits<double>::quiet_NaN();
+    nanParams.maxAgeSeconds = std::numeric_limits<double>::quiet_NaN();
+    nanParams.surfacePressurePa = std::numeric_limits<double>::quiet_NaN();
+    nanParams.circulationFloorM2PerS = std::numeric_limits<double>::quiet_NaN();
+    VortexRingSystem clamped(interior, 5, nanParams);
+    const VortexRingParams& c = clamped.params();
+    check(c.optimalFormationNumber == 4.0 && c.formationMax == 4.5 && c.formationMin == 0.8 &&
+              c.maxViscosityPaS == 2.0e4 && c.windSpeedMps == 3.0 && c.windShearPerS == 0.01 &&
+              c.maxAgeSeconds == 180.0 && c.surfacePressurePa == 101325.0 &&
+              c.circulationFloorM2PerS == 0.2,
+          "NaN vortex parameters are replaced with finite physical defaults");
+    check(clamped.spawnFromEruption(makeEruption(4.0, c, R, vent), vent),
+          "a world with sanitized parameters still spawns rings");
+  }
+
+  // 3. A short-lived world fills to the ring capacity and recycles broken rings on the next spawn.
+  {
+    VortexRingParams shortLife = vp;
+    shortLife.maxAgeSeconds = 0.1;
+    shortLife.windSpeedMps = 0.0;
+    shortLife.windShearPerS = 0.0;
+    VortexRingSystem cap(interior, 9, shortLife);
+    const VolcanoEruption er = makeEruption(4.0, shortLife, R, vent);
+    int made = 0;
+    for (int i = 0; i < 40; i++)
+      if (cap.spawnFromEruption(er, vent)) made++;
+    check(made == 32 && cap.ringCount() == 32 && cap.activeCount() == 32,
+          "the vortex-ring system caps simultaneous rings at 32");
+    cap.step(0.2);
+    check(cap.activeCount() == 0 && cap.totalDissolved() == 32 && cap.totalSpawned() == 32,
+          "every ring expires once its maximum age passes");
+    check(cap.spawnFromEruption(er, vent) && cap.ringCount() == 1 && cap.activeCount() == 1 &&
+              cap.totalSpawned() == 33,
+          "dead rings are pruned so the ring buffer can spawn again");
+  }
+
+  // 4. Step physics: Kelvin-Saffman climb, entrainment mass and heat mixing, buoyant impulse, condensation.
+  {
+    VortexRingParams calm = vp;
+    calm.windSpeedMps = 0.0;
+    calm.windShearPerS = 0.0;
+    VortexRingSystem steady(interior, 42, calm);
+    steady.spawnFromEruption(makeEruption(4.0, calm, R, vent), vent);
+    const VortexRing initial = steady.ring(0);
+    const double dt = 0.5;
+    const double selfSpeed = kelvinSaffmanSpeedMps(initial.circulationM2PerS, initial.majorRadiusM,
+                                                   initial.coreRadiusM);
+    steady.step(dt);
+    const VortexRing& after = steady.ring(0);
+    check(near(after.altitudeM, initial.altitudeM + selfSpeed * dt, 1e-9) && after.altitudeM > initial.altitudeM &&
+              near(after.ascentSpeedMps, selfSpeed, 1e-9),
+          "a ring climbs by its Kelvin-Saffman self speed");
+    check(near(after.climbM, after.altitudeM - after.startAltitudeM, 1e-12) &&
+              near(after.majorRadiusM, initial.majorRadiusM + calm.entrainmentCoefficient * after.climbM, 1e-12) &&
+              near(after.coreRadiusM, initial.coreRadiusM + calm.coreGrowthCoefficient * after.climbM, 1e-12),
+          "climb distance drives linear major-radius and core-radius entrainment");
+    const double pNow = ringAmbientPressurePa(after.altitudeM, R, calm.surfacePressurePa,
+                                             calm.atmosphereScaleHeightFraction);
+    const double tNow = ringAmbientTemperatureK(after.altitudeM, R, after.surfaceTemperatureK,
+                                                calm.temperatureLapseFactor);
+    const double rhoNow = pNow / (calm.gasConstantDry * tNow);
+    const double volume0 = 2.0 * Pi * Pi * initial.majorRadiusM * initial.coreRadiusM * initial.coreRadiusM;
+    const double volume = 2.0 * Pi * Pi * after.majorRadiusM * after.coreRadiusM * after.coreRadiusM;
+    const double entrained = rhoNow * std::max(0.0, volume - volume0);
+    check(after.totalMassKg > initial.totalMassKg && near(after.totalMassKg, initial.totalMassKg + entrained, 1e-9) &&
+              near(after.vaporMassKg, initial.vaporMassKg + entrained * calm.ambientVaporFraction, 1e-9) &&
+              near(after.densityKgM3, after.totalMassKg / volume, 1e-9),
+          "entrained ambient air adds mass and vapor to the torus volume");
+    check(near(after.temperatureK,
+               (initial.totalMassKg * initial.temperatureK + entrained * tNow) / after.totalMassKg, 1e-9) &&
+              after.temperatureK < initial.temperatureK,
+          "entrained cool air mixes heat into the ring temperature");
+    const double expectedImpulse = std::max(
+        0.0, initial.impulseKgMps + (rhoNow - after.densityKgM3) * after.gravityMps2 * volume * dt);
+    check(after.impulseKgMps > initial.impulseKgMps && near(after.impulseKgMps, expectedImpulse, 1e-6),
+          "warm steam buoyancy adds vertical impulse to the ring");
+    check(near(after.circulationM2PerS,
+               after.impulseKgMps / (Pi * rhoNow * after.majorRadiusM * after.majorRadiusM), 1e-9),
+          "circulation follows impulse divided by pi * rho_amb * R^2");
+    const double qVapor = after.vaporMassKg / after.totalMassKg;
+    check(near(after.cloudFraction,
+               std::clamp(qVapor - saturationVaporFraction(after.temperatureK, pNow), 0.0, 1.0), 1e-12),
+          "cloud fraction is the excess vapor over saturation at the local pressure");
+
+    double maxCloud = 0.0;
+    bool widened = false, cooled = false;
+    for (int i = 0; i < 120 && steady.ring(0).alive; i++) {
+      steady.step(0.5);
+      const VortexRing& r = steady.ring(0);
+      maxCloud = std::max(maxCloud, r.cloudFraction);
+      if (r.majorRadiusM > initial.majorRadiusM * 1.2) widened = true;
+      if (r.temperatureK < initial.temperatureK) cooled = true;
+    }
+    const VortexRing& dead = steady.ring(0);
+    check(maxCloud > 0.0 && maxCloud <= 1.0, "cooling steam condenses into a white cloud inside the ring");
+    check(widened && cooled && !dead.alive && dead.brokeDown && steady.activeCount() == 0 &&
+              steady.totalDissolved() == 1 && near(dead.breakdownAltitudeM, dead.altitudeM, 1e-12) &&
+              std::strcmp(vortexRingStateName(dead.alive, dead.brokeDown), "broken down") == 0,
+          "the ring widens and cools as it rises, then breaks down and records its altitude");
+  }
+
+  // 5. Wind drift and shear tilt versus a calm world.
+  {
+    VortexRingParams calm = vp;
+    calm.windSpeedMps = 0.0;
+    calm.windShearPerS = 0.0;
+    VortexRingSystem still(interior, 77, calm), windy(interior, 77, vp);
+    still.spawnFromEruption(makeEruption(4.0, calm, R, vent), vent);
+    windy.spawnFromEruption(makeEruption(4.0, vp, R, vent), vent);
+    for (int i = 0; i < 40; i++) {
+      still.step(0.5);
+      windy.step(0.5);
+    }
+    const VortexRing& rs = still.ring(0);
+    const VortexRing& rw = windy.ring(0);
+    check(near(dot3(rs.center, vent.center), 1.0, 1e-12) && near(dot3(rs.axis, rs.center), 1.0, 1e-12),
+          "a ring in still air rises straight above its vent");
+    check(dot3(rw.center, vent.center) < 1.0 - 1e-8 &&
+              std::fabs(std::sqrt(dot3(rw.center, rw.center)) - 1.0) < 1e-9,
+          "wind drifts the ring centre across the tangent plane");
+    check(dot3(rw.axis, rw.center) < 0.999 && std::fabs(std::sqrt(dot3(rw.axis, rw.axis)) - 1.0) < 1e-9,
+          "vertical wind shear tilts the ring propagation axis");
+  }
+
+  // 6. Invalid time steps do not advance the rings; clear resets the world.
+  {
+    VortexRingParams calm = vp;
+    calm.windSpeedMps = 0.0;
+    calm.windShearPerS = 0.0;
+    VortexRingSystem guard(interior, 5, calm);
+    guard.spawnFromEruption(makeEruption(4.0, calm, R, vent), vent);
+    guard.step(0.25);
+    const VortexRing before = guard.ring(0);
+    const double tBefore = guard.timeSeconds();
+    guard.step(0.0);
+    guard.step(-0.5);
+    guard.step(std::nan(""));
+    guard.step(std::numeric_limits<double>::infinity());
+    const VortexRing& after = guard.ring(0);
+    check(guard.timeSeconds() == tBefore && after.steps == before.steps && after.ageSeconds == before.ageSeconds &&
+              after.altitudeM == before.altitudeM && after.majorRadiusM == before.majorRadiusM &&
+              after.circulationM2PerS == before.circulationM2PerS &&
+              after.temperatureK == before.temperatureK,
+          "zero, negative, NaN and infinite steps do not advance the vortex rings");
+    guard.clear();
+    check(guard.ringCount() == 0 && guard.activeCount() == 0 && guard.totalSpawned() == 0 &&
+              guard.totalDissolved() == 0 && guard.timeSeconds() == 0.0,
+          "clear removes the rings and resets the vortex-ring counters");
+  }
+
+  // 7. Breakdown paths: core slenderness, circulation floor, maximum age and maximum climb.
+  {
+    VortexRingParams calm = vp;
+    calm.windSpeedMps = 0.0;
+    calm.windShearPerS = 0.0;
+
+    VortexRingParams slender = calm;
+    slender.breakdownSlenderness = 0.21;
+    slender.entrainmentCoefficient = 0.0;
+    slender.coreGrowthCoefficient = 0.5;
+    VortexRingSystem slenderWorld(interior, 11, slender);
+    slenderWorld.spawnFromEruption(makeEruption(4.0, slender, R, vent), vent);
+    slenderWorld.step(0.5);
+    const VortexRing& rs = slenderWorld.ring(0);
+    check(!rs.alive && rs.brokeDown && rs.coreRadiusM / rs.majorRadiusM >= slender.breakdownSlenderness &&
+              near(rs.breakdownAltitudeM, rs.altitudeM, 1e-12) && slenderWorld.totalDissolved() == 1,
+          "a core that grows past the slenderness limit breaks the ring down");
+
+    VortexRingParams floorP = calm;
+    floorP.breakdownSlenderness = 1.0;
+    floorP.circulationFloorM2PerS = 1.0e6;
+    VortexRingSystem floorWorld(interior, 12, floorP);
+    floorWorld.spawnFromEruption(makeEruption(4.0, floorP, R, vent), vent);
+    floorWorld.step(0.1);
+    const VortexRing& rf = floorWorld.ring(0);
+    check(!rf.alive && rf.brokeDown && rf.circulationM2PerS < floorP.circulationFloorM2PerS,
+          "circulation below the noise floor breaks the ring down");
+
+    VortexRingParams ageP = calm;
+    ageP.maxAgeSeconds = 1.0;
+    ageP.breakdownSlenderness = 1.0;
+    ageP.circulationFloorM2PerS = 0.0;
+    VortexRingSystem ageWorld(interior, 13, ageP);
+    ageWorld.spawnFromEruption(makeEruption(4.0, ageP, R, vent), vent);
+    ageWorld.step(0.6);
+    check(ageWorld.ring(0).alive && ageWorld.activeCount() == 1, "a ring stays alive before its maximum age");
+    ageWorld.step(0.6);
+    const VortexRing& ra = ageWorld.ring(0);
+    check(!ra.alive && !ra.brokeDown && near(ra.ageSeconds, 1.2, 1e-12) && ageWorld.totalDissolved() == 1 &&
+              std::strcmp(vortexRingStateName(ra.alive, ra.brokeDown), "faded") == 0,
+          "a ring past its maximum age dissolves quietly as faded");
+    const int deadSteps = ra.steps;
+    ageWorld.step(1.0);
+    check(ageWorld.ring(0).steps == deadSteps && ageWorld.totalDissolved() == 1,
+          "dead rings are skipped by later steps");
+
+    VortexRingParams highP = calm;
+    highP.maxAgeSeconds = 1000.0;
+    highP.maxClimbFraction = 0.01;
+    highP.breakdownSlenderness = 1.0;
+    highP.circulationFloorM2PerS = 0.0;
+    VortexRingSystem highWorld(interior, 14, highP);
+    highWorld.spawnFromEruption(makeEruption(4.0, highP, R, vent), vent);
+    const double limit = highWorld.ring(0).startAltitudeM + highP.maxClimbFraction * R;
+    for (int i = 0; i < 200 && highWorld.ring(0).alive; i++) highWorld.step(0.5);
+    const VortexRing& rh = highWorld.ring(0);
+    check(!rh.alive && !rh.brokeDown && rh.altitudeM > limit && rh.altitudeM < limit + 50.0 &&
+              rh.coreRadiusM / rh.majorRadiusM < highP.breakdownSlenderness && highWorld.totalDissolved() == 1,
+          "a ring fades once it climbs past its maximum climb fraction of the radius");
+  }
+
+  // 8. Determinism: two vortex-ring systems with the same seed and spawns step identically.
+  {
+    VortexRingParams detP = vp;
+    VortexRingSystem a(interior, 20261228ull, detP), b(interior, 20261228ull, detP);
+    for (int k = 0; k < 3; k++) {
+      VolcanoVent v = vent;
+      v.center = normalized(D3{ 1.0, 0.1 * k, -0.2 * k });
+      const VolcanoEruption e = makeEruption(4.0 + k, detP, R, v);
+      a.spawnFromEruption(e, v);
+      b.spawnFromEruption(e, v);
+    }
+    for (int s = 0; s < 60; s++) {
+      a.step(0.25);
+      b.step(0.25);
+    }
+    bool same = a.ringCount() == b.ringCount() && a.totalSpawned() == b.totalSpawned() &&
+                a.totalDissolved() == b.totalDissolved() && a.timeSeconds() == b.timeSeconds();
+    for (int i = 0; i < a.ringCount() && same; i++) {
+      const VortexRing& ra = a.ring(i);
+      const VortexRing& rb = b.ring(i);
+      if (ra.alive != rb.alive || ra.brokeDown != rb.brokeDown || ra.steps != rb.steps ||
+          ra.altitudeM != rb.altitudeM || ra.majorRadiusM != rb.majorRadiusM || ra.coreRadiusM != rb.coreRadiusM ||
+          ra.circulationM2PerS != rb.circulationM2PerS || ra.impulseKgMps != rb.impulseKgMps ||
+          ra.totalMassKg != rb.totalMassKg || ra.temperatureK != rb.temperatureK ||
+          ra.cloudFraction != rb.cloudFraction || ra.center.x != rb.center.x || ra.center.y != rb.center.y ||
+          ra.center.z != rb.center.z || ra.axis.x != rb.axis.x || ra.axis.y != rb.axis.y ||
+          ra.axis.z != rb.axis.z)
+        same = false;
+    }
+    check(same, "two vortex-ring systems with the same seed and spawns step identically");
+  }
+
+  // 9. Radius invariance: 120 km and 600 km worlds spawn proportional rings and keep the same scaled evolution.
+  {
+    RadiusWorld worldS(120000.0, 0), worldL(600000.0, 0);
+    PlanetaryInterior intS(worldS, InteriorMode::EarthAnalogue), intL(worldL, InteriorMode::EarthAnalogue);
+    const double rS = intS.radiusM(), rL = intL.radiusM();
+    const double ratio = rL / rS;
+    VortexRingParams p = vp;
+    VortexRingSystem s(intS, 42, p), l(intL, 42, p);
+    const double volS = volumeForFn(p, rS, vent, 4.0), volL = volumeForFn(p, rL, vent, 4.0);
+    check(near(volL / volS, ratio * ratio * ratio, 1e-9),
+          "vent volume scales with R^3 on 120 km and 600 km worlds");
+    check(s.spawnFromEruption(makeEruption(4.0, p, rS, vent), vent) &&
+              l.spawnFromEruption(makeEruption(4.0, p, rL, vent), vent),
+          "the same formation-number pulse spawns rings on both worlds");
+    const VortexRing& rs = s.ring(0);
+    const VortexRing& rl = l.ring(0);
+    check(near(rl.ventRadiusM / rs.ventRadiusM, ratio, 1e-9) &&
+              near(rl.startAltitudeM / rs.startAltitudeM, ratio, 1e-9) &&
+              near(rl.majorRadiusM / rs.majorRadiusM, ratio, 1e-9) &&
+              near(rl.coreRadiusM / rs.coreRadiusM, ratio, 1e-9) &&
+              near(rl.coreRadiusM / rl.majorRadiusM, rs.coreRadiusM / rs.majorRadiusM, 1e-12),
+          "ring vent, rim altitude, major radius and core radius stay proportional to R");
+    check(near(rl.circulationM2PerS / rs.circulationM2PerS, ratio, 1e-9) &&
+              near(rl.impulseKgMps / rs.impulseKgMps, ratio * ratio * ratio, 1e-9) &&
+              near(rl.totalMassKg / rs.totalMassKg, ratio * ratio * ratio, 1e-9),
+          "circulation scales with R while impulse and mass scale with R^3");
+    check(near(rl.formationNumber, rs.formationNumber, 1e-12) &&
+              near(rl.plumeWakeFraction, rs.plumeWakeFraction, 1e-12) &&
+              near(rl.densityKgM3, rs.densityKgM3, 1e-12) && near(rl.temperatureK, rs.temperatureK, 1e-12) &&
+              near(rl.surfaceTemperatureK, rs.surfaceTemperatureK, 1e-12) &&
+              near(rl.gravityMps2, rs.gravityMps2, 1e-12),
+          "formation number, density, temperature and surface gravity match across radii");
+    const double pAtAltS = ringAmbientPressurePa(0.05 * rS, rS, p.surfacePressurePa, p.atmosphereScaleHeightFraction);
+    const double pAtAltL = ringAmbientPressurePa(0.05 * rL, rL, p.surfacePressurePa, p.atmosphereScaleHeightFraction);
+    check(near(pAtAltS, pAtAltL, 1e-7),
+          "ambient pressure matches at the same altitude fraction on both radii");
+
+    // A neutrally buoyant ring removes gravity from the comparison; with the time step scaled by R the
+    // Kelvin-Saffman climb, entrainment, wind drift and condensation stay self-similar.
+    VortexRingParams sim = p;
+    sim.windShearPerS = 0.0;
+    sim.windSpeedMps = 3.0;
+    sim.atmosphereScaleHeightFraction = 5.0;
+    VortexRingSystem simS(intS, 99, sim), simL(intL, 99, sim);
+    const double neutralSourceT =
+        (sim.gasConstantDry / sim.gasConstantSteam) *
+        ringAmbientTemperatureK(vent.heightFrac * rS, rS, simS.surfaceTemperatureK(),
+                                sim.temperatureLapseFactor) /
+        sim.initialTemperatureFraction;
+    VolcanoEruption eS = makeEruption(4.0, sim, rS, vent);
+    VolcanoEruption eL = makeEruption(4.0, sim, rL, vent);
+    eS.sourceTemperatureK = neutralSourceT;
+    eL.sourceTemperatureK = neutralSourceT;
+    check(simS.spawnFromEruption(eS, vent) && simL.spawnFromEruption(eL, vent),
+          "neutral steam rings spawn on both radii");
+    for (int i = 0; i < 20; i++) {
+      simS.step(0.5);
+      simL.step(0.5 * ratio);
+    }
+    const VortexRing& a = simS.ring(0);
+    const VortexRing& b = simL.ring(0);
+    check(a.alive && b.alive && relNear(a.altitudeM / rS, b.altitudeM / rL, 1e-4) &&
+              relNear(a.climbM / rS, b.climbM / rL, 1e-4) &&
+              relNear(a.majorRadiusM / rS, b.majorRadiusM / rL, 1e-4) &&
+              relNear(a.coreRadiusM / rS, b.coreRadiusM / rL, 1e-4) &&
+              relNear(a.circulationM2PerS / rS, b.circulationM2PerS / rL, 1e-3) &&
+              relNear(a.impulseKgMps / (rS * rS * rS), b.impulseKgMps / (rL * rL * rL), 1e-3) &&
+              relNear(a.totalMassKg / (rS * rS * rS), b.totalMassKg / (rL * rL * rL), 1e-3) &&
+              relNear(a.densityKgM3, b.densityKgM3, 1e-4) && relNear(a.temperatureK, b.temperatureK, 1e-4) &&
+              relNear(a.ascentSpeedMps, b.ascentSpeedMps, 1e-3) &&
+              near(a.cloudFraction, b.cloudFraction, 1e-4) &&
+              near(dot3(a.center, b.center), 1.0, 1e-9),
+          "at time steps scaled with R, neutrally buoyant rings stay self-similar: climb, entrainment, "
+          "impulse, wind drift and condensation all scale with the radius");
+  }
+}
+
 void testPlateEvolution() {
   using namespace sandbox;
   RadiusWorld world(3000.0, 0);
@@ -7656,6 +8143,7 @@ int main() {
   testPlateTectonics();
   testPlateEvolution();
   testVolcanoes();
+  testVortexRings();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

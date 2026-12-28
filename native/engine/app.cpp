@@ -58,6 +58,7 @@
 #include "../sandbox/interior.h"
 #include "../sandbox/tectonics.h"
 #include "../sandbox/volcanoes.h"
+#include "../sandbox/vortex_rings.h"
 #include "../sandbox/inventory.h"
 #include "../sandbox/material_physics.h"
 #include "../sandbox/power_grid.h"

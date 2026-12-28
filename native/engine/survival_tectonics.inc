@@ -35,6 +35,7 @@ constexpr double TectonicMillimetresPerYearPerMps = 3.15576e10;  // 1 m/s in mm 
 
 void Game::tectonicsClear() {
   tectWorld.reset();
+  tectRings.reset();
   planet::tectonicArcCount = 0;  // the ground goes back to its own shape
   planet::volcanoCount = 0;
   tectAccum = tectTime = 0.0;
@@ -59,6 +60,9 @@ void Game::tectonicsClear() {
   tectScarpM = 0.0;
   tectVolcanoes = tectVolcanoMelting = tectVolcanoNearest = 0;
   tectEruptions = tectVolcanoExplosive = tectCalderas = 0;
+  tectRingsMade = tectRingsActive = tectRingsGone = 0;
+  tectNearestRing = -1;
+  tectNearestRingM = tectRingRadiusM = tectRingCoreM = tectRingAltitudeM = tectRingCloud = tectRingFormation = 0.0;
   tectNearestVolcanoM = tectVolcanoPressureFrac = 0.0;
   tectVolcanoKind = 0;
   tectLog.clear();
@@ -114,6 +118,7 @@ void Game::tectonicsInit() {
   params.seed = (planet::worldSeed ? planet::worldSeed : 0x77ec70a1c5eed123ull) ^ static_cast<uint64_t>(planet::R);
   params.maxBoundaries = planet::ARCS;
   tectWorld = std::make_unique<sandbox::PlateTectonics>(interior, params);
+  tectRings = std::make_unique<sandbox::VortexRingSystem>(interior, params.seed ^ 0x5bd1e9955bd1e995ull);
   syncTectonicLandforms();
   tectQuiet = 999.f;
   refreshTectonicSnapshot();
@@ -230,6 +235,32 @@ void Game::refreshTectonicSnapshot() {
       tectVolcanoKind = int(v.kind);
     }
   }
+  // Steam vortex rings: count them and find the one nearest to the player.
+  tectRingsMade = tectRingsActive = tectRingsGone = 0;
+  tectNearestRing = -1;
+  tectNearestRingM = tectRingRadiusM = tectRingCoreM = tectRingAltitudeM = tectRingCloud = tectRingFormation = 0.0;
+  if (tectRings) {
+    tectRingsMade = tectRings->totalSpawned();
+    tectRingsActive = tectRings->activeCount();
+    tectRingsGone = tectRings->totalDissolved();
+    double bestRing = 1e30;
+    for (int i = 0; i < tectRings->ringCount(); i++) {
+      const sandbox::VortexRing& r = tectRings->ring(i);
+      if (!r.alive) continue;
+      const double angle = std::acos(std::clamp(sandbox::dot3(here, r.center), -1.0, 1.0));
+      const double dist = angle * w.radiusM();
+      if (dist < bestRing) {
+        bestRing = dist;
+        tectNearestRing = i;
+        tectNearestRingM = dist;
+        tectRingRadiusM = r.majorRadiusM;
+        tectRingCoreM = r.coreRadiusM;
+        tectRingAltitudeM = r.altitudeM;
+        tectRingCloud = r.cloudFraction;
+        tectRingFormation = r.formationNumber;
+      }
+    }
+  }
 }
 
 // One new earthquake: how hard it is felt depends on its magnitude, its depth and how far its boundary fault is from
@@ -335,6 +366,15 @@ void Game::tectonicsEruption(const sandbox::VolcanoEruption& e) {
   entry.age = 0.f;
   tectVolcanoLog.insert(tectVolcanoLog.begin(), entry);
   if (tectVolcanoLog.size() > TectonicLogSize) tectVolcanoLog.resize(TectonicLogSize);
+  // A clean gas puff from a low-viscosity basaltic vent can form a steam vortex ring.
+  if (tectRings && e.vent >= 0 && e.vent < tectWorld->volcanoes().volcanoCount()) {
+    const sandbox::VolcanoVent& v = tectWorld->volcanoes().volcano(e.vent);
+    if (tectRings->spawnFromEruption(e, v) && closeness > 0.25f && !testing) {
+      char ringMsg[160];
+      snprintf(ringMsg, sizeof ringMsg, "A white steam vortex ring lifts off the volcano %.0f m away.", distanceM);
+      tell(ringMsg, 5.0f);
+    }
+  }
   refreshTectonicSnapshot();
 }
 
@@ -380,6 +420,7 @@ void Game::tectonicsTick(float dt) {
   // too far behind (paused debugger, slow load): drop the backlog rather than spiral
   if (tectAccum > TectonicGeologicalStep * TectonicStepsPerTick) tectAccum = 0.0;
   if (advance > 0.0) tectonicsAdvance(advance);
+  if (tectRings) tectRings->step(realDt);  // rings live in real seconds above the crater, not on the geological clock
 
   tectQuiet += float(realDt);
   for (TectonicLogEntry& l : tectLog) l.age += float(realDt);
@@ -475,6 +516,21 @@ void Game::tectonicsJournal() {
       else
         snprintf(b, sizeof b, "  effusive eruption at a %s, %.3f km3 of lava, %.1f s ago", sandbox::volcanoKindName(kind),
                  l.volumeM3 * 1e-9, l.age);
+      ui.words(b);
+    }
+  }
+  if (tectRings && (tectRingsMade > 0 || tectRingsActive > 0)) {
+    snprintf(b, sizeof b,
+             "%d steam vortex rings have formed above the basaltic vents; %d still rise and %d have broken down.",
+             tectRingsMade, tectRingsActive, tectRingsGone);
+    ui.words(b);
+    if (tectNearestRing >= 0 && tectNearestRing < tectRings->ringCount()) {
+      const sandbox::VortexRing& r = tectRings->ring(tectNearestRing);
+      snprintf(b, sizeof b,
+               "The nearest ring is %.0f m away, %.1f m up: radius %.1f m, core %.2f m, cloud %.2f, formation number "
+               "%.1f, rising %.1f m/s.",
+               tectNearestRingM, r.altitudeM, r.majorRadiusM, r.coreRadiusM, r.cloudFraction, r.formationNumber,
+               r.ascentSpeedMps);
       ui.words(b);
     }
   }
