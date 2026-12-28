@@ -73,6 +73,7 @@ namespace beachgame {
 #include "dive.h"
 
 #include "window.h"
+#include "../src/tickets.h"
 #include "png.h"
 #include "picture.h"
 #include "recorder.h"
@@ -250,6 +251,12 @@ static bool startContext(HWND engineWindow, const std::wstring& docsDir, bool te
 static void showGame(Game* g) {
   if (!testing && game != g) g->give();
   game = g;
+  ticketChar = [](WPARAM w) { if (game && game->ticket.open) game->ticketInput((wchar_t)w, false); };
+  ticketKey = [](WPARAM w) {
+    if (!game || !game->ticket.open) return;
+    if (w == VK_ESCAPE) game->ticketInput(27, false);
+    else if (w == VK_RETURN && (GetKeyState(VK_CONTROL) < 0)) game->ticketInput(13, true);
+  };
   editing = menuOpen = false;
   ready = true;
   fit();
@@ -408,6 +415,7 @@ void leave() {
   mouseTo(parent);
   ready = false;
   game = nullptr;
+  ticketChar = ticketKey = nullptr;
 }
 
 void resize() {
@@ -587,6 +595,7 @@ bool frame() {
 #include "plants_test.inc"
 #include "dive_test.inc"
 #include "menu_test.inc"
+#include "tickets_test.inc"
 #include "trailer.inc"
 #include "tour.inc"
 #include "weather_test.inc"

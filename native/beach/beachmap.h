@@ -45,6 +45,7 @@ std::string testSurvival(void (*pump)());  // the survival game: its planet, too
 std::string testTerrain(void (*pump)());
 // every page of the Esc menu, every quality level with its frame rate, clouds from inside and above
 std::string testMenu(void (*pump)());
+std::string testTickets();  // F1 ticket storage, draft typing and PNG thumbnails
 std::string testScenery(void (*pump)());  // palms, dunes, fields, woods and coves, seen from the ground
 // wind, rain, storm, the way to the moon, its ground and its gravity
 std::string testWeather(void (*pump)(), const wchar_t* only);

@@ -9,9 +9,11 @@
 #include "whats_new.h"
 #include "../beach/settings.h"
 #include "../beach/settings_rows.h"
+#include "../src/tickets.h"
+#include <functional>
 
 struct StartMenu {
-  enum Choice { NONE = -1, PLAY, SURVIVAL, SETTINGS_PAGE, PACKS_PAGE, NEWS_PAGE, QUIT, CHOICES };
+  enum Choice { NONE = -1, PLAY, SURVIVAL, SETTINGS_PAGE, PACKS_PAGE, NEWS_PAGE, QUIT, CHOICES, TICKETS_PAGE = CHOICES };
   enum Screen { HOME, SANDBOX, SURVIVAL_MODE };
 
   // SETTINGS_PAGE, PACKS_PAGE, NEWS_PAGE, or NONE: the two games
@@ -32,6 +34,68 @@ struct StartMenu {
   };
 
   Box startBox_{ 0, 0, 0, 0 };  // where the launch button of the current mode screen stands, for tests
+  Box sandboxPresetBox(UI& ui, int k) const {
+    const int W = ui.wide(), H = ui.tall();
+    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
+    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
+    const float pad = 16, rowW = bw * 0.54f - 2 * pad, pw = (rowW - 16) / 3;
+    return { int(lx + pad + k * (pw + 8)), int(ly + 66 + 24 + 46), int(pw), 34 };
+  }
+  Box sandboxTabBox(UI& ui, int k) const {
+    const int W = ui.wide(), H = ui.tall();
+    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
+    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
+    const float pad = 16, rowW = bw * 0.54f - 2 * pad, tw = (rowW - 24) / 4;
+    return { int(lx + pad + k * (tw + 8)), int(ly + 66 + 24 + 46 + 44), int(tw), 34 };
+  }
+  Box seedFieldBox(UI& ui) const {
+    const int W = ui.wide(), H = ui.tall();
+    const bool sandbox = screen == SANDBOX;
+    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
+    const float lx = (W - bw) / 2 + (sandbox ? 30.f : 34.f), ly = (H - bh) / 2 + (sandbox ? 114.f : 124.f);
+    const float pad = 16, rowW = bw * (sandbox ? 0.54f : 0.54f) - 2 * pad;
+    const float y = sandbox ? ly + 66 + 24 : ly + 18 + 48 + 12 + 44 + 12 + 26;
+    return { int(lx + pad), int(y), int(rowW - 144), sandbox ? 36 : 40 };
+  }
+  Box ticketListBox_{ 0, 0, 0, 0 }, ticketReportBox_{ 0, 0, 0, 0 };  // the Tickets page controls, for tests
+  tickets::Draft ticket;  // F1 issue report typed on the start menu
+  int ticketScroll = 0;
+  int ticketSelected = 0;
+  std::function<void(const std::wstring&)> capture;  // main.cpp reads the OpenGL frame into a PNG path
+  std::wstring thumbLoaded;
+  int tab() const { return sandboxTab; }
+  const Settings& options() const { return set_; }
+  void ticketInput(wchar_t ch, bool submit = false) {
+    if (!ticket.open) return;
+    if (ch == 27) {
+      ticketCancel();
+      return;
+    }
+    if (ch == 13 && submit) {
+      ticketSave();
+      return;
+    }
+    ticket.typeChar(ch, false);
+  }
+
+  Box sandboxTicketsBox(UI& ui) const {
+    const int W = ui.wide(), H = ui.tall();
+    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
+    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
+    const float pad = 16, rowW = bw * 0.54f - 2 * pad, b3 = (rowW - 16) / 3;
+    return { int(lx + pad + b3 + 8), int(ly + (bh - 150) - 64), int(b3), 40 };
+  }
+  Box footerTicketsBox(UI& ui) const {
+    const int W = ui.wide(), H = ui.tall();
+    return { (W - 150) / 2, int(float(H) - ui.lineH - 21), 150, ui.lineH + 14 };
+  }
+
+  void reportNow() {
+    const int id = tickets::nextId();
+    const std::wstring p = tickets::shotPath(id);
+    if (capture) capture(p);
+    report(id, p);
+  }
 
   // where the parts stand, for a window of W x H units
   struct Layout {
@@ -99,12 +163,28 @@ struct StartMenu {
     return b;
   }
 
-  bool typing() const { return (screen == SURVIVAL_MODE || screen == SANDBOX) && seedFocus; }
+  bool typing() const { return ticket.open || (screen == SURVIVAL_MODE || screen == SANDBOX) && seedFocus; }
+  bool ticketOpen() const { return ticket.open; }
+
+  // F1 on the start menu: the capture is already on disk, so open the box over this frame
+  void report(int id, const std::wstring& shot) {
+    ticket.id = id;
+    ticket.shot = shot;
+    ticket.open = true;
+    ticket.body.clear();
+    ticket.category = "Bug";
+    ticketScroll = 0;
+    key = 0;
+  }
 
   void typeChar(wchar_t w) {
+    if (ticket.open) {
+      ticketInput(w, false);
+      return;
+    }
     if (w == 8 && !seedText.empty()) seedText.pop_back();
     else if (w == 27) seedFocus = false;
-    else if (w == 13) seedFocus = false, startNow = true;
+    else if (w == 13) seedFocus = false;  // leaving the seed field does not launch the world
     else if (w >= 32 && w < 127 && (isalnum((unsigned char)w) || w == '-' || w == '_') && seedText.size() < 16)
       seedText.push_back((char)w);
     key = 0;
@@ -117,11 +197,21 @@ struct StartMenu {
     const Layout l(W, H);
     int go = NONE;
     if (key == VK_ESCAPE) {
+      key = 0;
+      if (ticket.open) {
+        ticketCancel();
+        return NONE;
+      }
+      if (page != NONE) {
+        page = NONE;
+        screen = returnScreen;
+        returnScreen = HOME;
+        return NONE;
+      }
       if (screen != HOME) {
         screen = HOME;
         returnScreen = HOME;
         seedFocus = false;
-        key = 0;
         return NONE;
       }
       page = NONE;
@@ -131,7 +221,9 @@ struct StartMenu {
       else if (screen == SURVIVAL_MODE) go = survivalScreen(ui, now, started);
       else go = home(ui, now, started, place);
     } else if (page == NEWS_PAGE) news(ui, l.open());
+    else if (page == TICKETS_PAGE) ticketsPage(ui, l.open());
     else settings(ui, l.open());
+    if (ticket.open) ticketModal(ui, now);
     if (trouble) {
       const int w = std::min(620, W - 60), h = ui.paragraph(0, 0, w - 74, trouble, UI::WHITE, 1, false);
       const float x = (W - w) / 2.f, y = (float)H - h - 60;
@@ -141,7 +233,7 @@ struct StartMenu {
     }
     saveSettings();
     key = 0;
-    if (go == NEWS_PAGE || go == SETTINGS_PAGE || go == PACKS_PAGE) {
+    if (go == NEWS_PAGE || go == SETTINGS_PAGE || go == PACKS_PAGE || go == TICKETS_PAGE) {
       returnScreen = screen;
       open(go);
       return NONE;
@@ -187,7 +279,7 @@ private:
       if (on) ui.edge((float)b.x + 2, y + 2, (float)b.w - 4, (float)b.h - 4, MenuArt::SAND, 0.9f);
       ui.text((float)b.x + 18, y + ((float)b.h - ui.lineH * big) / 2, label, MenuArt::INK, 1, big);
     }
-    return hit && on;
+    return hit;  // on is only how the plate looks; an unselected choice must still be clickable
   }
 
   int home(UI& ui, double now, bool started, const char* place) {
@@ -200,7 +292,7 @@ private:
     ui.text((float)l.left + 10, l.title + 101.f, "A whole planet of sand, water and stone. Dig, build, blow it up.", MenuArt::INK, 1, 1.0f);
     const int go = buttons(ui, l, started);
     MenuArt::canvas(ui, l.left - 10, (float)H - ui.lineH - 26, std::min((float)W - 2 * l.left + 20, 900.f), ui.lineH + 20.f, 47);
-    footer(ui, l, place);
+    if (const int t = footer(ui, l, place); t != NONE) return t;
     return go;
   }
 
@@ -337,6 +429,7 @@ private:
       set_.dirty = true;
     }
     if (plate(ui, row(42), 0x7021u, "All settings", true)) return SETTINGS_PAGE;
+    if (plate(ui, row(42), 0x7023u, "Tickets (F1)", true)) return TICKETS_PAGE;
     if (plate(ui, row(42), 0x7022u, "Back (Esc)", true)) screen = HOME;
 
     // field notes on stitched canvas
@@ -363,30 +456,58 @@ private:
   }
 
   // ---- the Sandbox orbital console
+  void sandboxPreset(int k) {
+    using S = Settings;
+    if (k == 0) {  // Calm beach
+      set_.v[S::WEATHER] = 0;
+      set_.v[S::WAVES] = 0.2f;
+      set_.v[S::WIND] = 0.2f;
+      set_.v[S::CLOUDCOVER] = -0.6f;
+      set_.v[S::GRAVITY] = S::D[S::GRAVITY].normal;
+      seedText.clear();
+      seedFocus = false;
+    } else if (k == 1) {  // Low gravity
+      set_.v[S::GRAVITY] = 1.62f;
+    } else if (k == 2) {  // Storm world
+      set_.v[S::WEATHER] = 3;
+      set_.v[S::WAVES] = 2.6f;
+      set_.v[S::WIND] = 2.5f;
+      set_.v[S::CLOUDCOVER] = 0.7f;
+    }
+    set_.dirty = true;
+    changed = true;
+  }
+
   int sandboxScreen(UI& ui, double now, bool started) {
     using S = Settings;
     const int W = ui.wide(), H = ui.tall();
     const float bw = std::min(W - 60.f, 1200.f), bh = std::min(H - 60.f, 760.f), bx = (W - bw) / 2, by = (H - bh) / 2;
-    const float lx = bx + 30, ly = by + 124, lw = bw * 0.54f, lh = bh - 166;
+    const float lx = bx + 30, ly = by + 114, lw = bw * 0.54f, lh = bh - 150;
     const float rx = lx + lw + 20, rw = bx + bw - 30 - rx;
+    // No ui.wantsMouse here: plate() needs the mouse for every button on this console.
     ui.rect(bx - 6, by - 6, bw + 12, bh + 12, MenuArt::SPACE, 0.85f);
     MenuArt::starChart(ui, bx, by, bw, bh, 91);
     ui.edge(bx, by, bw, bh, MenuArt::CYAN, 0.75f);
-    ui.rect(bx + 20, by + 22, bw - 40, 80, MenuArt::STEEL, 0.95f);
-    ui.rect(bx + 20, by + 22, 3, 80, MenuArt::CYAN);
-    ui.text(bx + 38, by + 30, "SANDBOX", MenuArt::PALE, 1, 1.7f);
-    ui.text(bx + 38, by + 64, "Every power, every planet, no limits.", MenuArt::CYAN, 1);
-    ui.roundPicture(bx + bw - 140, by + 28, 104, 68, 2, 0, 0, 1, 1, 0.9f);
+    ui.rect(bx + 20, by + 22, bw - 40, 76, MenuArt::STEEL, 0.95f);
+    ui.rect(bx + 20, by + 22, 3, 76, MenuArt::CYAN);
+    ui.text(bx + 38, by + 28, "SANDBOX", MenuArt::PALE, 1, 1.7f);
+    static constexpr const char* SKIES[4] = { "Clear", "Cloudy", "Rain", "Storm" };
+    char head[220];
+    snprintf(head, sizeof head, "Seed: %-10s   Radius: %.0f km   Weather: %s   Gravity: %.2f",
+             seedText.empty() ? "default" : seedText.c_str(), set_.v[S::WORLD_RADIUS],
+             SKIES[std::clamp((int)std::lround(set_.v[S::WEATHER]), 0, 3)], set_.v[S::GRAVITY]);
+    ui.text(bx + 38, by + 66, head, MenuArt::CYAN, 1);
+    ui.roundPicture(bx + bw - 140, by + 28, 104, 62, 2, 0, 0, 1, 1, 0.9f);
 
     ui.rect(lx, ly, lw, lh, MenuArt::STEEL, 0.94f);
     ui.edge(lx, ly, lw, lh, MenuArt::CYAN, 0.45f);
     const float pad = 16, rowW = lw - 2 * pad;
-    if (plate(ui, { int(lx + pad), int(ly + 16), int(rowW), 48 }, 0x8001u,
+    if (plate(ui, { int(lx + pad), int(ly + 12), int(rowW), 44 }, 0x8001u,
               started ? "Continue Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
       return PLAY;
 
     // the world seed, shared with Survival
-    float y = ly + 74;
+    float y = ly + 66;
     ui.text(lx + pad, y, "World seed", MenuArt::PALE, 1, 1.0f);
     ui.text(lx + pad + 170, y, "Empty: the original world", MenuArt::CYAN, 0.85f);
     y += 24;
@@ -407,6 +528,15 @@ private:
     if (plate(ui, clear, 0x8005u, "Clear", true, true)) seedText.clear();
     y += 46;
 
+    // quick presets that write real settings
+    static constexpr const char* PRESETS[3] = { "Calm beach", "Low gravity", "Storm world" };
+    const float pw = (rowW - 2 * 8) / 3;
+    for (int k = 0; k < 3; k++) {
+      const Box b{ int(lx + pad + k * (pw + 8)), int(y), int(pw), 34 };
+      if (plate(ui, b, 0x8008u + k, PRESETS[k], true, true)) sandboxPreset(k);
+    }
+    y += 44;
+
     // real settings pages: the world, space, physics and weather
     static constexpr int TABS[4] = { S::WORLDPAGE, S::PHYSICS, S::DISTANCE, S::WEATHERPAGE };
     const float tw = (rowW - 3 * 8) / 4;
@@ -415,7 +545,7 @@ private:
       if (plate(ui, b, 0x8010u + k, S::PAGE[TABS[k]], sandboxTab == TABS[k], true)) sandboxTab = TABS[k];
     }
     y += 44;
-    const float listBottom = ly + lh - 96;
+    const float listBottom = ly + lh - 80;
     ui.clipped = true;
     ui.clipX0 = lx + 6;
     ui.clipY0 = y - 4;
@@ -430,48 +560,217 @@ private:
     ui.labelW = lwKeep;
     ui.rowH = rhKeep;
     ui.clipped = false;
-    (void)now_;
-    if (plate(ui, { int(lx + pad), int(ly + lh - 80), int(rowW / 2 - 4), 40 }, 0x8020u, "All settings", true, true)) {
+    if (now_) set_.dirty = true;
+    const float b3 = (rowW - 2 * 8) / 3;
+    if (plate(ui, { int(lx + pad), int(ly + lh - 64), int(b3), 40 }, 0x8020u, "All settings", true, true)) {
       returnScreen = SANDBOX;
       page = SETTINGS_PAGE;
       settingsPage = S::PICTURE;
       scroll = 0;
       read();
     }
-    if (plate(ui, { int(lx + pad + rowW / 2 + 4), int(ly + lh - 80), int(rowW / 2 - 4), 40 }, 0x8021u, "Back (Esc)", true, true))
+    if (plate(ui, { int(lx + pad + b3 + 8), int(ly + lh - 64), int(b3), 40 }, 0x8022u, "Tickets", true, true))
+      return TICKETS_PAGE;
+    if (plate(ui, { int(lx + pad + 2 * (b3 + 8)), int(ly + lh - 64), int(b3), 40 }, 0x8021u, "Back (Esc)", true, true))
       screen = HOME;
 
-    // the right panel: a star chart and real numbers from the world
+    // the right panel: orbital chart, live world gauge, numbers and a compact control guide
     ui.rect(rx, ly, rw, lh, MenuArt::SPACE, 0.92f);
-    MenuArt::starChart(ui, rx + 14, ly + 14, rw - 28, lh * 0.44f, 97);
-    ui.edge(rx + 14, ly + 14, rw - 28, lh * 0.44f, MenuArt::CYAN, 0.35f);
-    float ny = ly + lh * 0.44f + 36;
-    char rbuf[96];
-    snprintf(rbuf, sizeof rbuf, "Planet radius: %.0f km. Fly up and watch the horizon curve.", set_.v[S::WORLD_RADIUS]);
-    const char* facts[] = { rbuf,
-                            "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
-                            "The moon is 2,100 km up. Land, dig, or blow it apart with J.",
-                            "Rime and Ember are two voxel planets beyond the moon.",
-                            "Space: twice to take off, F to land, Tab for the powers." };
-    for (const char* t : facts) ny += ui.paragraph((int)(rx + 20), (int)ny, (int)(rw - 40), t, MenuArt::PALE) + 12;
-    startBox_ = { int(lx + pad), int(ly + 16), int(rowW), 48 };
-    if (startNow || key == VK_RETURN) {
+    const float chartH = lh * 0.38f;
+    MenuArt::starChart(ui, rx + 14, ly + 12, rw - 28, chartH, 97);
+    ui.edge(rx + 14, ly + 12, rw - 28, chartH, MenuArt::CYAN, 0.35f);
+    char rbuf[96], gbuf[64];
+    snprintf(rbuf, sizeof rbuf, "%.0f km", set_.v[S::WORLD_RADIUS]);
+    snprintf(gbuf, sizeof gbuf, "%.2f m/s2", set_.v[S::GRAVITY]);
+    const float gy = ly + chartH + 24;
+    MenuArt::orbitalGauge(ui, rx + 14, gy, rw - 28, 54, (set_.v[S::WORLD_RADIUS] - 60.f) / 180.f, "Planet radius", rbuf);
+    MenuArt::orbitalGauge(ui, rx + 14, gy + 62, rw - 28, 54, set_.v[S::GRAVITY] / 25.f, "Gravity", gbuf);
+    float ny = gy + 130;
+    const char* guide[] = {
+      "Space twice: take off. F: land. Tab: powers.",
+      "F2 / F3 / F4: sandbox tools. F1: report an issue.",
+      "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
+      "The moon is 2,100 km up. Rime and Ember wait beyond it."
+    };
+    for (const char* t : guide) ny += ui.paragraph((int)(rx + 18), (int)ny, (int)(rw - 36), t, MenuArt::PALE) + 10;
+    if (ui.over(lx, y, lw, listBottom - y)) ui.wantsMouse = true;  // the wheel belongs to the clipped settings list
+    startBox_ = { int(lx + pad), int(ly + 12), int(rowW), 44 };
+    if (startNow || (key == VK_RETURN && !seedFocus)) {
       startNow = false;
       return PLAY;
     }
     return NONE;
   }
 
-  static void footer(UI& ui, const Layout& l, const char* place) {
+  // ---- F1 tickets on the start menu
+
+  void ticketSave() {
+    if (!ticket.open) return;
+    char m[240];
+    snprintf(m, sizeof m, "Start menu, seed=%s, radius=%.0f km", seedText.empty() ? "default" : seedText.c_str(),
+             set_.v[Settings::WORLD_RADIUS]);
+    tickets::save(ticket, m);
+    ticket.open = false;
+    ticketSelected = 0;
+  }
+
+  void ticketCancel() {
+    if (!ticket.open) return;
+    ticket.open = false;
+    _wremove(ticket.shot.c_str());
+  }
+
+  static std::string ticketFile(const std::wstring& p) {
+    const size_t cut = p.find_last_of(L"\\/");
+    return tickets::narrow(cut == std::wstring::npos ? p : p.substr(cut + 1));
+  }
+
+  void ticketThumb(UI& ui, const std::wstring& path) {
+    if (path == thumbLoaded) return;
+    thumbLoaded = path;
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    if (!tickets::readPng(path, w, h, rgba) || w < 2 || h < 2) {
+      ui.backTex[7] = 0;
+      return;
+    }
+    if (!ui.backTex[7]) glGenTextures(1, &ui.backTex[7]);
+    glBindTexture(GL_TEXTURE_2D, ui.backTex[7]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+
+  void ticketModal(UI& ui, double now) {
+    ui.wantsMouse = true;
+    const int W = ui.wide(), H = ui.tall();
+    const float bw = std::min((float)W - 40.f, 880.f), bh = std::min((float)H - 40.f, 560.f);
+    const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
+    const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };
+    ui.glass(bx, by, bw, bh, 0.98f);
+    ui.rect(bx + 1, by + 1, bw - 2, 3, MenuArt::CYAN);
+    ui.text(bx + 24, by + 20, "Report an issue (F1)", UI::WHITE, 1, 1.7f);
+    ui.text(bx + 24, by + 62, ("Picture saved with this ticket: " + ticketFile(ticket.shot)).c_str(), UI::SOFT);
+    static const char* CAT[] = { "Bug", "Visual", "Performance", "Idea" };
+    ui.cx = (int)tx;
+    ui.cy = (int)by + 96;
+    for (const char* c : CAT)
+      if (ui.button(c, ticket.category == c, 130, 34)) ticket.category = c;
+    const float ty = by + 146, th = bh - 240;
+    ui.rect(tx, ty, tw, th, deep, 0.98f);
+    ui.rect(tx, ty, tw, 1, MenuArt::CYAN);
+    ui.text(tx + 12, ty + 10, "Description (Enter for a new line, Ctrl+Enter to save, Esc to cancel)", UI::SOFT, 0.9f);
+    std::vector<std::string> lines;
+    std::string line;
+    for (const char* p = ticket.body.c_str(); *p; p++) {
+      if (*p == '\n') {
+        lines.push_back(line);
+        line.clear();
+      } else {
+        const std::string next = line + *p;
+        if (!line.empty() && ui.textW(next.c_str()) > (int)tw - 28) {
+          lines.push_back(line);
+          line = std::string(1, *p);
+        } else line = next;
+      }
+    }
+    lines.push_back(line);
+    const float rowH = ui.lineH + 4.f;
+    const int show = std::max(1, int((th - 46) / rowH));
+    ticketScroll = std::clamp(ticketScroll, 0, std::max(0, (int)lines.size() - show));
+    ui.clipped = true;
+    ui.clipX0 = tx + 2;
+    ui.clipY0 = ty + 34;
+    ui.clipX1 = tx + tw - 2;
+    ui.clipY1 = ty + th - 2;
+    for (int i = ticketScroll; i < (int)lines.size() && i < ticketScroll + show; i++)
+      ui.text(tx + 12, ty + 36 + (i - ticketScroll) * rowH, lines[i].c_str(), UI::WHITE);
+    const int caretRow = (int)lines.size() - 1 - ticketScroll;
+    if (caretRow >= 0 && caretRow < show && (int)(now * 2) % 2 == 0)
+      ui.rect(tx + 12 + ui.textW(lines.back().c_str()), ty + 36 + caretRow * rowH, 2, (float)ui.lineH, UI::ACCENT);
+    ui.clipped = false;
+    ui.cx = (int)tx;
+    ui.cy = (int)by + (int)bh - 56;
+    const bool saved = ui.button("Save ticket", true, 150, 40);
+    const bool cancel = ui.button("Cancel", false, 110, 40);
+    const bool folder = ui.button("Open folder", false, 150, 40);
+    ui.text(bx + bw - 260, by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+    if (saved) ticketSave();
+    else if (cancel) ticketCancel();
+    else if (folder) ShellExecuteW(nullptr, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
+
+  void ticketsPage(UI& ui, const UI::Page& p) {
+    ui.wantsMouse = true;
+    ui.pageBegin(p, "Tickets", scroll);
+    const auto all = tickets::list();
+    const float x = (float)p.left(), y = (float)p.y + UI::Page::HEAD, w = (float)p.wide(), h = (float)p.h - UI::Page::HEAD - UI::Page::FOOT;
+    const float lw = std::min(320.f, w * 0.38f), rx = x + lw + 18, rw = w - lw - 18;
+    const float rowH = 66.f;
+    const int show = std::max(1, int(h / rowH));
+    scroll = std::clamp(scroll, 0, std::max(0, (int)all.size() - show));
+    ui.rect(x, y, lw, h, MenuArt::SPACE, 0.9f);
+    ui.edge(x, y, lw, h, MenuArt::CYAN, 0.45f);
+    ticketListBox_ = { int(x), int(y), int(lw), int(h) };
+    if (ui.over(x, y, lw, h)) scroll -= ui.wheel;
+    for (int i = scroll; i < (int)all.size() && i < scroll + show; i++) {
+      const float ry = y + (i - scroll) * rowH;
+      const bool on = i == ticketSelected;
+      if (ui.over(x + 4, ry, lw - 8, rowH - 4) && ui.mPressed) {
+        ticketSelected = i;
+        ui.active = 0x9100u + i;
+      }
+      ui.round(x + 4, ry, lw - 8, rowH - 4, on ? MenuArt::STEEL_LIGHT : MenuArt::STEEL, 0.95f);
+      if (on) ui.rect(x + 4, ry, 3, rowH - 4, MenuArt::CYAN, 1);
+      char b[180];
+      snprintf(b, sizeof b, "T-%04d  %s  %s", all[i].id, all[i].when.c_str(), all[i].category.c_str());
+      ui.text(x + 14, ry + 8, b, on ? UI::WHITE : MenuArt::PALE);
+      const size_t nl = all[i].body.find('\n');
+      ui.text(x + 14, ry + 34, all[i].body.substr(0, nl).c_str(), MenuArt::PALE, 0.9f);
+    }
+    if (all.empty()) ui.text(x + 14, y + 14, "No tickets yet. Press F1 to report an issue.", MenuArt::PALE);
+    ui.rect(rx, y, rw, h, MenuArt::STEEL, 0.92f);
+    ui.edge(rx, y, rw, h, MenuArt::CYAN, 0.4f);
+    ticketSelected = std::clamp(ticketSelected, 0, std::max(0, (int)all.size() - 1));
+    if (!all.empty()) {
+      const auto& t = all[ticketSelected];
+      const float th = std::min(220.f, h * 0.46f);
+      ticketThumb(ui, t.shot);
+      if (ui.backTex[7]) ui.roundPicture(rx + 16, y + 16, rw - 32, th, 7, 0, 0, 1, 1, 1);
+      float dy = y + th + 28;
+      char b[240];
+      snprintf(b, sizeof b, "T-%04d  %s  %s", t.id, t.when.c_str(), t.category.c_str());
+      ui.text(rx + 16, dy, b, UI::WHITE, 1, 1.1f);
+      dy += ui.lineH + 12;
+      ui.text(rx + 16, dy, t.meta.c_str(), MenuArt::PALE, 0.9f);
+      dy += ui.lineH + 14;
+      ui.paragraph((int)(rx + 16), (int)dy, (int)(rw - 32), t.body.c_str(), MenuArt::PALE);
+    } else ui.text(rx + 16, y + 16, "Every report keeps the picture you saw and what you wrote.", MenuArt::PALE);
+    ui.pageEnd(p, scroll, "");
+    ui.cx = p.left();
+    ui.cy = p.y + p.h - 54;
+    ticketReportBox_ = { p.left(), p.y + p.h - 54, 230, 40 };
+    if (ui.button("Report an issue (F1)", true, 230, 40)) reportNow();
+    if (ui.button("Open folder", false, 150, 40)) ShellExecuteW(nullptr, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    back(ui, p);
+  }
+
+  int footer(UI& ui, const Layout& l, const char* place) {
     const float y = float(l.H - ui.lineH - 16);
     // the credit NVIDIA's DLSS licence asks for
     const std::string credit = std::string(NEWS[0].title) + "     NVIDIA DLSS by NVIDIA";
     ui.text((float)l.left + 6, y, credit.c_str(), MenuArt::INK, 0.85f);
+    const Box b{ (l.W - 150) / 2, int(y - 5), 150, ui.lineH + 14 };
+    if (plate(ui, b, 0x6001u, "Tickets (F1)", true)) return TICKETS_PAGE;
     if (*place) {
       const float x = (float)l.W - l.left - ui.textW(place);
       ui.sign(UI::PEAKS, x - 32, y - 3, MenuArt::INK);
       ui.text(x, y, place, MenuArt::INK, 0.95f);
     }
+    return NONE;
   }
 
   // the way back, in the lower corner of the rail

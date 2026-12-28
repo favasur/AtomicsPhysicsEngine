@@ -47,6 +47,8 @@ struct Game {
   float tool[2] = {};
   bool stamp = false, held = false, mute = false;
   std::wstring shot;
+  tickets::Draft ticket;  // F1 report: screenshot, category and what the player wrote
+  int ticketScroll = 0;
   vk::Buffer* film = nullptr;
   bool cine = false;
   Sound sound;
@@ -520,6 +522,11 @@ struct Game {
   // panels.inc
   void panels();
   void marker(int w, int h);
+  void ticketDialog(UI& ui, int W, int H);
+  void ticketInput(wchar_t ch, bool submit = false);
+  void ticketSave();
+  void ticketCancel();
+  void ticketOpen();
 
   // ---- the Pull tool: the ground you took hold of follows the mouse, in the upright plane that faces you
   static constexpr int PULL = 20;

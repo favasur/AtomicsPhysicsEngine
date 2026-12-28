@@ -72,6 +72,7 @@ void Game::options(Globals& g) {
   }
   g.lens[0] = 0.014f * s[S::FOCUS];
   g.lens[1] = focusAt;
+  g.lens[2] = s[Settings::CLOSE_DETAIL];
   g.opt[8][2] = waveHigh;
   g.opt[8][3] = s[S::CLOUDS];
   blast = 0;
@@ -180,6 +181,9 @@ void Game::menu(int W, int H) {
   ui.cy += 14;
   tabs(SET, nSet);
   ui.cx = p.x + 14;
+  ui.cy = p.y + p.h - 146;
+  const bool report = ui.button("Report an issue (F1)", false, p.rail - 28, 40);
+  ui.cx = p.x + 14;
   ui.cy = p.y + p.h - 100;
   const bool resume = ui.button("Resume (Esc)", true, p.rail - 28, 40);
   ui.cx = p.x + 14;
@@ -191,6 +195,7 @@ void Game::menu(int W, int H) {
     give();
   }
   if (resume || leave) setMenu(false);
+  if (report) ticketOpen();
   if (leave) {
     capture(false);
     wantMenu = true;

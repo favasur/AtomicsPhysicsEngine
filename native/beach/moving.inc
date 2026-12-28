@@ -2,6 +2,20 @@
 // of struct Game (game.h).
 
 void Game::control(float dt) {
+  if (ticket.open) {
+    capture(false);
+    panels();
+    ui.end();
+    in.dx = in.dy = in.wheel = 0;
+    memset(in.key, 0, sizeof in.key);
+    memset(in.hit, 0, sizeof in.hit);
+    return;
+  }
+  if (in.hit[VK_F1] && !plain) {
+    in.hit[VK_F1] = false;
+    ticketOpen();
+    return;
+  }
   if (dive.on && !menuOpen && !in.hit[VK_ESCAPE]) {
     diveOn(dt);
     return;

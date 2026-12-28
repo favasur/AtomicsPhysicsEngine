@@ -242,6 +242,35 @@ std::string testMenu(void (*pump)()) {
     in.hit[VK_ESCAPE] = true;
     run(1);
     log += !menuOpen && !wantMenu ? "Esc closes it ok\n" : "Esc closes it FAILED\n";
+    {
+      auto sizeOf = [](const std::wstring& p) {
+        FILE* f = _wfopen(p.c_str(), L"rb");
+        if (!f) return -1;
+        fseek(f, 0, SEEK_END);
+        const long n = ftell(f);
+        fclose(f);
+        return (int)n;
+      };
+      const int id = tickets::nextId();
+      in.hit[VK_F1] = true;
+      run(1);
+      log += G.ticket.open && G.ticket.id == id ? "F1 opens the ticket box ok\n" : "F1 opens the ticket box FAILED\n";
+      log += sizeOf(G.ticket.shot) > 100 ? "F1 writes its screenshot ok\n" : "F1 writes its screenshot FAILED\n";
+      const std::wstring png = G.ticket.shot, txt = tickets::textPath(id);
+      for (wchar_t c : std::wstring(L"Bug x")) G.ticketInput(c);
+      G.ticketInput(8);
+      G.ticket.category = "Visual";
+      log += G.ticket.body == "Bug " ? "ticket typing and Backspace ok\n" : "ticket typing and Backspace FAILED\n";
+      G.ticketInput(13, true);
+      log += !G.ticket.open && sizeOf(txt) > 20 && sizeOf(png) > 100 ? "ticket saved with its PNG ok\n"
+                                                                      : "ticket saved with its PNG FAILED\n";
+      in.hit[VK_F1] = true;
+      run(1);
+      G.ticketInput(L'X');
+      G.ticketInput(27);
+      log += !G.ticket.open && sizeOf(G.ticket.shot) < 0 ? "Esc cancels the ticket and drops the PNG ok\n"
+                                                          : "Esc cancels the ticket and drops the PNG FAILED\n";
+    }
     for (int l = 0; l < S::LEVELS; l++) {
       set_.preset(l);
       G.give();

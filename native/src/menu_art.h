@@ -241,6 +241,11 @@ inline void starChart(UI& ui, float x, float y, float w, float h, float seed) {
   }
   ui.rect(x + w * 0.5f, y, 1, h, CYAN, 0.12f);
   ui.rect(x, cy, w, 1, CYAN, 0.12f);
+  // horizon arc and soft light along the curve
+  for (int k = 0; k < 48; k++) {
+    const float a = 3.14159265f * k / 47.f, hx = cx - std::cos(a) * R * 1.15f, hy = cy - std::sin(a) * R * 0.46f;
+    ui.rect(hx, hy, 2, 2, CYAN, 0.18f + 0.35f * std::sin(a));
+  }
   // a planet on the chart, lit from the left
   ui.round(cx - R * 0.30f, cy - R * 0.30f, R * 0.60f, R * 0.60f, STEEL_LIGHT, 0.95f, UI::LARGE);
   ui.round(cx - R * 0.24f, cy - R * 0.26f, R * 0.34f, R * 0.48f, CYAN, 0.28f, UI::LARGE);
@@ -248,6 +253,24 @@ inline void starChart(UI& ui, float x, float y, float w, float h, float seed) {
     const float a = k * 6.2831853f / 12;
     ui.rect(cx + std::cos(a) * R * 0.85f, cy + std::sin(a) * R * 0.36f, 3, 3, AMBER, 0.75f);
   }
+  // two orbital tracks with a satellite on the outer one
+  const float sweep = rnd(seed, 71) * 6.2831853f;
+  ui.rect(cx + std::cos(sweep) * R * 1.05f - 2, cy + std::sin(sweep) * R * 0.45f - 2, 5, 5, PALE, 0.95f);
+}
+
+// A graduated bar for a world number: fraction 0..1 of the dial, with tick marks and a bright marker.
+inline void orbitalGauge(UI& ui, float x, float y, float w, float h, float fraction, const char* label, const char* value) {
+  fraction = std::clamp(fraction, 0.f, 1.f);
+  ui.rect(x, y, w, h, STEEL, 0.92f);
+  ui.edge(x, y, w, h, CYAN, 0.35f);
+  ui.text(x + 12, y + 8, label, PALE, 1, 1.0f);
+  const float tw = ui.textW(value ? value : "");
+  ui.text(x + w - tw - 12, y + 8, value ? value : "", AMBER, 1, 1.0f);
+  const float by = y + h - 18, bw = w - 24;
+  ui.rect(x + 12, by, bw, 3, STEEL_LIGHT, 0.8f);
+  for (int k = 0; k <= 10; k++)
+    ui.rect(x + 12 + bw * k / 10.f, by + 4, 1, k % 5 == 0 ? 7 : 4, CYAN, 0.45f);
+  ui.rect(x + 12 + bw * fraction - 2, by - 4, 4, 11, AMBER, 0.95f);
 }
 
 }  // namespace MenuArt
