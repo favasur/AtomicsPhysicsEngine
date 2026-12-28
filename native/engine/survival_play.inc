@@ -31,6 +31,7 @@ void Game::hurt(float much, const char* why) {
   for (int i = 0; i < Sv::ITEMS; i++)
     if (!Sv::held(i)) s.have[i] /= 2;
   s.health = 1;
+  s.breath = 1;
   s.food = s.drink = 0.6f;
   if (s.inCave) leaveCave();
   s.at = s.bed;
@@ -798,7 +799,7 @@ void Game::creative(float dt) {
   }
   if (!on) return;
   for (int i = 0; i < Sv::ITEMS; i++) s.have[i] = Sv::held(i) ? 1 : 999;
-  s.health = s.food = s.drink = s.warmth = 1;
+  s.health = s.food = s.drink = s.warmth = s.breath = 1;
   s.torchLeft = 300;
   s.lanternLeft = 600;
 }
@@ -814,9 +815,17 @@ void Game::survive(float dt, const Input& mine) {
   const float slow = s.rested > 0 ? 0.6f : 1.f;  // rested by your own fire
   s.food = std::max(0.f, s.food - dt / 1500 * (runs ? 1.8f : 1) * slow);
   s.drink = std::max(0.f, s.drink - dt / 900 * (runs ? 1.8f : 1) * slow);
+  // breath: 12 s under water, then you drown; it fills again when your head is out
+  const bool under = headUnderWater();
+  if (under && !s.creative) {
+    s.breath = std::max(0.f, s.breath - dt / 12.f);
+    if (s.breath <= 0.f && (s.health -= dt * 0.125f) <= 0.f) hurt(0.01f, "You drowned");
+  } else {
+    s.breath = std::min(1.f, s.breath + dt / 4.f);
+  }
   if (s.food <= 0 || s.drink <= 0) {
     if ((s.health -= dt / 120) <= 0) hurt(0.01f, s.food <= 0 ? "You starved" : "You died of thirst");
-  } else if (s.food > 0.3f && s.drink > 0.3f) s.health = std::min(1.f, s.health + dt / 150);
+  } else if (!under && s.food > 0.3f && s.drink > 0.3f) s.health = std::min(1.f, s.health + dt / 150);
   for (Sv::Fire& f : s.fires) f.left -= dt;
   std::erase_if(s.fires, [](const Sv::Fire& f) { return f.left < -120 && !f.logs && !f.coal; });
   if (s.chart != W.chart.id) {  // the ground has another map now: what moves comes along
@@ -1217,7 +1226,8 @@ void Game::survivalWords(int w, int h) {
     ui.text(x, y, told, 1, 1, 1, std::clamp(toldFor * 2, 0.f, 1.f));
   }
   if (s.dark > 0) ui.rect(0, 0, (float)w, (float)h, 0, 0, 0, std::min(1.f, 1.4f * s.dark));
-  const float bw = 150, x0 = 16, y0 = h - 74.f;
+  const bool showBreath = !s.creative && s.breath < 0.999f;
+  const float bw = 150, x0 = 16, y0 = h - (showBreath ? 93.f : 74.f);
 
   struct Bar {
     const char* name;
@@ -1226,7 +1236,7 @@ void Game::survivalWords(int w, int h) {
                       { "Food", s.food, 0.82f, 0.60f, 0.24f },
                       { "Water", s.drink, 0.30f, 0.60f, 0.84f } };
 
-  ui.chip(x0 - 8, y0 - 8, bw + 78.f, 70, 0.5f);
+  ui.chip(x0 - 8, y0 - 8, bw + 78.f, showBreath ? 89.f : 70.f, 0.5f);
   if (s.creative) {
     ui.text(x0, y0 - 2, "Creative mode", 1, 0.92f, 0.70f, 0.95f);
     ui.text(x0, y0 + 17, s.inCave ? "Everything is free" : fly ? "F: land" : "Space twice: fly", 0.86f, 0.88f, 0.86f, 0.9f);
@@ -1237,6 +1247,13 @@ void Game::survivalWords(int w, int h) {
     ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
     ui.rect(x0 + 58, y + 4, bw * std::clamp(bars[i].v, 0.f, 1.f), 6, bars[i].r, bars[i].g, bars[i].b,
             bars[i].v < 0.2f ? 0.6f + 0.4f * std::sin(6 * (float)s.lived) : 0.95f);
+  }
+  if (showBreath) {
+    const float y = y0 + 57;
+    ui.text(x0, y - 2, "Breath", 0.86f, 0.88f, 0.86f, 0.9f);
+    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
+    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.breath, 0.f, 1.f), 6, 0.55f, 0.82f, 0.96f,
+            s.breath < 0.25f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
   }
   // what you own, by number
   float x = x0 + bw + 88, up = 0;
@@ -1267,6 +1284,7 @@ void Game::survivalWords(int w, int h) {
                      : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
                                            : "";
   std::string line = !prompt.empty() ? prompt : help;
+  if (prompt.empty() && !s.inCave && groundAt(eye.x, eye.z) < -1.3f) line = "Space  swim up     Ctrl  dive";
   if (s.hand == Sv::BOW || s.hand == Sv::CROSSBOW) line += "   " + std::to_string(s.have[Sv::ARROW]) + " arrows";
   if (s.making >= 0) {
     const Sv::Recipe& r = Sv::BOOK[s.making];

@@ -24,6 +24,8 @@
 #include "interaction.h"
 #include "interior.h"
 #include "inventory.h"
+#include "landslides.h"
+#include "liquefaction.h"
 #include "material.h"
 #include "power_grid.h"
 #include "prospect.h"
@@ -7965,6 +7967,743 @@ void testVortexRings() {
   }
 }
 
+void testLandslides() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  constexpr double Deg = Pi / 180.0;
+
+  // 1. Infinite-slope factor of safety from Mohr-Coulomb strength.
+  InfiniteSlopeInput in;
+  in.thicknessM = 4.0;
+  in.slopeAngleRad = 30.0 * Deg;
+  in.bulkDensityKgM3 = 1800.0;
+  in.waterDensityKgM3 = 1000.0;
+  in.waterHeightM = 1.5;
+  in.effectiveCohesionPa = 8000.0;
+  in.staticFriction = 0.6;
+  const double g = 9.81;
+  const InfiniteSlopeResult res = evaluateInfiniteSlope(in, g);
+  const double c30 = std::cos(30.0 * Deg), s30 = std::sin(30.0 * Deg);
+  const double sigma = 1800.0 * g * 4.0 * c30 * c30;
+  const double tau = 1800.0 * g * 4.0 * s30 * c30;
+  const double pore = 1000.0 * g * 1.5 * c30 * c30;
+  const double strength = 8000.0 + 0.6 * std::max(0.0, sigma - pore);
+  const double fs = strength / std::max(tau, 1.0);
+  check(near(res.normalStressPa, sigma, 1e-9) && near(res.drivingStressPa, tau, 1e-9) &&
+            near(res.porePressurePa, pore, 1e-9) && near(res.resistingStressPa, strength, 1e-9) &&
+            near(res.factorOfSafety, fs, 1e-9),
+        "infinite-slope normal stress, driving stress, pore pressure, strength and FS follow the formula");
+  check(res.stable && res.factorOfSafety > 1.0 &&
+            near(res.criticalAccelerationMps2, (fs - 1.0) * g * s30, 1e-12),
+        "FS > 1 is stable and gives a_c = (FS - 1) g sin(beta)");
+
+  InfiniteSlopeInput wet = in;
+  wet.waterHeightM = 4.0;
+  const InfiniteSlopeResult wetRes = evaluateInfiniteSlope(wet, g);
+  check(wetRes.factorOfSafety < res.factorOfSafety && wetRes.porePressurePa > res.porePressurePa,
+        "a higher perched water table raises pore pressure and lowers FS");
+  InfiniteSlopeInput wetOver = wet;
+  wetOver.waterHeightM = 50.0;
+  check(near(evaluateInfiniteSlope(wetOver, g).factorOfSafety, wetRes.factorOfSafety, 1e-12),
+        "water height is clamped to the regolith thickness H");
+  InfiniteSlopeInput stronger = in;
+  stronger.effectiveCohesionPa = 14000.0;
+  stronger.staticFriction = 0.75;
+  check(evaluateInfiniteSlope(stronger, g).factorOfSafety > res.factorOfSafety,
+        "more cohesion or friction raises FS");
+  InfiniteSlopeInput weak = wet;
+  weak.effectiveCohesionPa = 0.0;
+  const InfiniteSlopeResult weakRes = evaluateInfiniteSlope(weak, g);
+  check(weakRes.factorOfSafety < 1.0 && !weakRes.stable && weakRes.criticalAccelerationMps2 == 0.0,
+        "FS <= 1 is unstable, starts sliding and needs no critical acceleration");
+
+  InfiniteSlopeInput flat = in;
+  flat.slopeAngleRad = 0.0;
+  flat.waterHeightM = 0.0;
+  flat.staticFriction = 0.0;
+  flat.effectiveCohesionPa = 500.0;
+  const InfiniteSlopeResult flatRes = evaluateInfiniteSlope(flat, g);
+  check(flatRes.drivingStressPa == 0.0 && near(flatRes.factorOfSafety, 500.0, 1e-12),
+        "level ground divides by max(tau_drv, 1.0) and stays stable through cohesion");
+  InfiniteSlopeInput invalid = in;
+  invalid.thicknessM = -4.0;
+  invalid.slopeAngleRad = std::numeric_limits<double>::quiet_NaN();
+  invalid.effectiveCohesionPa = std::numeric_limits<double>::infinity();
+  invalid.staticFriction = -1.0;
+  const InfiniteSlopeResult invalidRes = evaluateInfiniteSlope(invalid, std::numeric_limits<double>::quiet_NaN());
+  check(std::isfinite(invalidRes.factorOfSafety) && invalidRes.factorOfSafety == 0.0 && !invalidRes.stable,
+        "invalid slope inputs are sanitized to finite zeros");
+
+  // 2. Rain infiltration and perched water.
+  check(near(infiltrationRateMps(2.0e-5, 1.0e-5), 1.0e-5, 1e-15) &&
+            near(infiltrationRateMps(4.0e-6, 1.0e-5), 4.0e-6, 1e-15) &&
+            infiltrationRateMps(-1.0, 1.0e-5) == 0.0 && infiltrationRateMps(1.0e-5, -2.0) == 0.0,
+        "infiltration is capped at min(rainfall, K_sat) and stays non-negative");
+  {
+    const double h0 = 0.5, H = 3.0, beta = 30.0 * Deg, rain = 2.0e-5, ksat = 1.0e-5, n = 0.25, dt = 3600.0;
+    const double expectedRate = (std::min(rain, ksat) - ksat * std::sin(beta)) / n;
+    const double h1 = perchedWaterStep(h0, H, beta, rain, ksat, n, dt);
+    check(near(h1, std::clamp(h0 + expectedRate * dt, 0.0, H), 1e-12),
+          "perched water follows dh_w/dt = (I_infil - K_sat sin(beta)) / max(n_eff, 0.05)");
+    check(near(perchedWaterStep(h0, H, beta, 1.0e9, ksat, n, 10.0),
+               perchedWaterStep(h0, H, beta, ksat, ksat, n, 10.0), 1e-15),
+          "heavy rain cannot infiltrate faster than K_sat");
+    check(perchedWaterStep(1.0, H, beta, 0.0, ksat, n, 3600.0) < 1.0,
+          "with no rain perched water drains laterally downslope");
+    check(near(perchedWaterStep(2.9, H, beta, ksat, ksat, n, 1.0e9), H, 1e-12) &&
+              perchedWaterStep(0.1, H, beta, 0.0, ksat, n, 1.0e9) == 0.0,
+          "perched water is clamped to [0, H]");
+    check(near(perchedWaterStep(h0, H, beta, ksat, ksat, 0.0, 10.0),
+               perchedWaterStep(h0, H, beta, ksat, ksat, 0.05, 10.0), 1e-15),
+          "drainable porosity has a floor of 0.05");
+    check(perchedWaterStep(1.0, H, beta, rain, ksat, n, 0.0) == 1.0 &&
+              perchedWaterStep(1.0, H, beta, rain, ksat, n, std::numeric_limits<double>::quiet_NaN()) == 1.0,
+          "non-positive or non-finite rain time leaves perched water unchanged");
+  }
+  check(rockRelativePermeability(RockType::Sedimentary) > rockRelativePermeability(RockType::Metamorphic) &&
+            rockRelativePermeability(RockType::Metamorphic) > rockRelativePermeability(RockType::Igneous) &&
+            rockRelativePermeability(RockType::Igneous) > rockRelativePermeability(RockType::DeepBasalt),
+        "sedimentary regolith is more permeable than metamorphic, igneous and deep basalt bedrock");
+
+  // 3. Peak ground acceleration from Mw and hypocentral distance, and the Newmark block.
+  const double rSmall = 120000.0, rLarge = 600000.0;
+  const double gStd = 9.80665;
+  const double pga6 = peakGroundAccelerationMps2(6.0, 0.05 * rSmall, rSmall, gStd);
+  const double pga6Large = peakGroundAccelerationMps2(6.0, 0.05 * rLarge, rLarge, gStd);
+  check(near(pga6, pga6Large, 1e-12) && pga6 > 0.0,
+        "PGA for the same magnitude and r_hyp / R is the same on 120 km and 600 km worlds");
+  check(peakGroundAccelerationMps2(7.0, 0.05 * rSmall, rSmall, gStd) > pga6 &&
+            peakGroundAccelerationMps2(6.0, 0.20 * rSmall, rSmall, gStd) < pga6,
+        "PGA grows with magnitude and decays with distance");
+  check(peakGroundAccelerationMps2(std::numeric_limits<double>::quiet_NaN(), 1000.0, rSmall, gStd) == 0.0 &&
+            std::isfinite(peakGroundAccelerationMps2(9.0, 0.0, rSmall, gStd)) &&
+            peakGroundAccelerationMps2(9.0, 0.0, rSmall, gStd) <= 2.0 * gStd + 1e-9,
+        "PGA sanitizes invalid magnitudes and caps extreme near-field shaking at 2 g");
+  const GroundMotion motion = groundMotionForEarthquake(6.0, 0.05 * rSmall, rSmall, gStd);
+  const GroundMotion motionLarge = groundMotionForEarthquake(6.0, 0.05 * rLarge, rLarge, gStd);
+  check(near(motion.peakAccelerationMps2, pga6, 1e-12) &&
+            near(motionLarge.peakAccelerationMps2, pga6, 1e-12) && motion.durationSeconds > 0.0 &&
+            motionLarge.durationSeconds > motion.durationSeconds &&
+            near(motionLarge.durationSeconds / motion.durationSeconds, std::sqrt(5.0), 1e-9),
+        "ground motion carries the PGA and its duration scales as sqrt(R / g)");
+  check(groundAccelerationMps2(motion, 0.0) == 0.0 &&
+            groundAccelerationMps2(motion, motion.durationSeconds) == 0.0 &&
+            near(groundAccelerationMps2(motion, 0.5 * motion.durationSeconds), motion.peakAccelerationMps2, 1e-12),
+        "ground acceleration is a zero-ended pulse that reaches its peak at mid-duration");
+
+  NewmarkState block;
+  stepNewmarkBlock(block, 1.0, 5.0, 2.0);
+  check(near(block.displacementM, 1.5, 1e-12) && near(block.velocityMps, 3.0, 1e-12),
+        "Newmark integrates d2D/dt2 = max(0, |a_h| - a_c) when shaking exceeds a_c");
+  stepNewmarkBlock(block, 1.0, 5.0, 2.0);
+  check(near(block.displacementM, 6.0, 1e-12) && near(block.velocityMps, 6.0, 1e-12),
+        "continuing exceedance keeps accelerating the sliding block");
+  NewmarkState quiet;
+  stepNewmarkBlock(quiet, 1.0, 1.5, 2.0);
+  check(quiet.displacementM == 0.0 && quiet.velocityMps == 0.0,
+        "shaking below the critical acceleration leaves the slope undisturbed");
+  NewmarkState reverse;
+  stepNewmarkBlock(reverse, 0.5, -5.0, 2.0);
+  check(near(reverse.displacementM, 0.375, 1e-12) && near(reverse.velocityMps, 1.5, 1e-12),
+        "Newmark uses the absolute value of horizontal ground acceleration");
+  stepNewmarkBlock(reverse, 0.5, 0.0, 2.0);
+  check(reverse.velocityMps == 0.0 && near(reverse.displacementM, 0.375, 1e-12),
+        "an exceedance ending brings the block to rest without losing permanent displacement");
+  GroundMotion pulse;
+  pulse.peakAccelerationMps2 = 6.0;
+  pulse.durationSeconds = 4.0;
+  const double dn = newmarkDisplacementM(pulse, 2.0, 0.01);
+  GroundMotion pulseHigher = pulse;
+  pulseHigher.peakAccelerationMps2 = 7.0;
+  check(dn > 0.0 && newmarkDisplacementM(pulseHigher, 2.0, 0.01) > dn &&
+            newmarkDisplacementM(pulse, 7.0, 0.01) == 0.0 &&
+            std::fabs(newmarkDisplacementM(pulse, 2.0, 0.001) - dn) <= 0.02 * dn,
+        "Newmark displacement grows with peak acceleration, vanishes below a_c and converges with dt");
+
+  // 4. Combined rain + quake hazard: a soaked slope (FS ~ 1.05) fails under a tiny tremor that a dry slope (FS ~ 1.8)
+  // ignores.
+  {
+    const double beta = 24.0 * Deg;
+    const double H = 4.0, rho = 1800.0, mu = 0.6;
+    const double sinB = std::sin(beta), cosB = std::cos(beta);
+    const double cohesion = (1.8 - mu / std::tan(beta)) * rho * g * H * sinB * cosB;
+    InfiniteSlopeInput dryIn = in;
+    dryIn.slopeAngleRad = beta;
+    dryIn.thicknessM = H;
+    dryIn.bulkDensityKgM3 = rho;
+    dryIn.waterHeightM = 0.0;
+    dryIn.effectiveCohesionPa = cohesion;
+    dryIn.staticFriction = mu;
+    const InfiniteSlopeResult dry = evaluateInfiniteSlope(dryIn, g);
+    InfiniteSlopeInput soaked = dryIn;
+    soaked.waterHeightM = H;
+    const InfiniteSlopeResult soak = evaluateInfiniteSlope(soaked, g);
+    check(near(dry.factorOfSafety, 1.8, 0.01) && near(soak.factorOfSafety, 1.05, 0.01),
+          "the combined-hazard setup gives a dry FS near 1.8 and a soaked FS near 1.05");
+    GroundMotion tremor;
+    tremor.peakAccelerationMps2 = 0.03 * g;
+    tremor.durationSeconds = 3.0;
+    check(tremor.peakAccelerationMps2 > soak.criticalAccelerationMps2 &&
+              tremor.peakAccelerationMps2 < dry.criticalAccelerationMps2,
+          "a tiny tremor exceeds the soaked slope's a_c but stays below the dry slope's a_c");
+    const double movedSoaked = newmarkDisplacementM(tremor, soak.criticalAccelerationMps2, 0.005);
+    const double movedDry = newmarkDisplacementM(tremor, dry.criticalAccelerationMps2, 0.005);
+    check(movedSoaked > 1e-3 && movedDry == 0.0,
+          "the soaked slope releases a large landslide under the tremor while the dry slope barely moves");
+
+    RadiusWorld small(3000.0, 0);
+    PlanetaryInterior smallInterior(small, InteriorMode::EarthAnalogue);
+    LandslideParams cp;
+    cp.thicknessFraction = 1.0e-4;
+    const double kDry = (1.8 - mu / std::tan(beta)) * sinB * cosB;  // C / (rho g H) for dry FS 1.8
+    cp.baseCohesionFraction = 0.5 * kDry * cp.thicknessFraction;
+    cp.rootCohesionFraction = 0.5 * kDry * cp.thicknessFraction;
+    LandslideModel lm(smallInterior, small, cp);
+    const D3 dir = dir3(0.3, 0.8, -0.5);
+    LandslideState dryState = lm.makeState(dir), wetState = lm.makeState(dir);
+    lm.refresh(dryState, beta, true);
+    wetState.waterHeightM = wetState.thicknessM;
+    lm.refresh(wetState, beta, true);
+    check(near(dryState.factorOfSafety, 1.8, 0.01) && near(wetState.factorOfSafety, 1.05, 0.01),
+          "the landslide model reproduces the dry and soaked factors of safety from radius-scaled cohesion");
+    const double wetMoved = lm.applyEarthquake(wetState, 6.0, 0.05 * lm.radiusM(), beta, true);
+    const double dryMoved = lm.applyEarthquake(dryState, 6.0, 0.05 * lm.radiusM(), beta, true);
+    check(wetMoved > 0.0 && wetState.failed && wetState.runoutM > 0.0 && wetState.depositThicknessM > 0.0 &&
+              wetState.mudflow && dryMoved == 0.0 && !dryState.failed,
+          "model applyEarthquake slides the soaked slope as a mudflow and leaves the dry slope untouched");
+  }
+
+  // 5. Angle of repose, runout and deposition.
+  {
+    const double dryRep = 35.0 * Deg, wetRep = 16.0 * Deg;
+    check(near(dryWetAngleOfReposeRad(dryRep, wetRep, 0.0), dryRep, 1e-12) &&
+              near(dryWetAngleOfReposeRad(dryRep, wetRep, 1.0), wetRep, 1e-12) &&
+              near(dryWetAngleOfReposeRad(dryRep, wetRep, 0.5), 0.5 * (dryRep + wetRep), 1e-12),
+          "angle of repose interpolates from dry rubble to wet mudflow with h_w / H");
+    const LandslideRunout dryRun = landslideRunout(4.0, 0.0, 30.0 * Deg, 1.0, dryRep, wetRep);
+    const LandslideRunout wetRun = landslideRunout(4.0, 4.0, 30.0 * Deg, 1.0, dryRep, wetRep);
+    check(!dryRun.mudflow && wetRun.mudflow && wetRun.angleOfReposeRad < dryRun.angleOfReposeRad,
+          "a saturated slide has a lower repose angle and counts as a mudflow");
+    check(wetRun.runoutM > dryRun.runoutM && wetRun.depositThicknessM < dryRun.depositThicknessM &&
+              near(dryRun.moundCrossSectionM2, 4.0, 1e-12),
+          "a wetter slide runs farther and spreads into a thinner deposit for the same displaced volume");
+    const double expectedSpread = std::sqrt(2.0 * 4.0 * 1.0 / std::tan(dryRep));
+    check(near(dryRun.runoutM, std::cos(30.0 * Deg) + expectedSpread, 1e-9) &&
+              near(dryRun.depositThicknessM, expectedSpread * std::tan(dryRep), 1e-9),
+          "runout is downslope travel plus the triangular deposit wedge at the angle of repose");
+    const LandslideRunout half = landslideRunout(4.0, 2.0, 30.0 * Deg, 1.0, dryRep, wetRep);
+    const LandslideRunout still = landslideRunout(4.0, 0.0, 30.0 * Deg, 0.0, dryRep, wetRep);
+    check(half.angleOfReposeRad > wetRun.angleOfReposeRad && half.angleOfReposeRad < dryRun.angleOfReposeRad &&
+              still.runoutM == 0.0 && still.depositThicknessM == 0.0,
+          "partial saturation sits between the dry and wet repose angles and no displacement makes no deposit");
+  }
+
+  // 6. Geology strata boundary acts as less-permeable bedrock.
+  {
+    RadiusWorld world(600000.0, 0);
+    PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+    LandslideParams bp;
+    bp.thicknessFraction = 1.0e-4;  // 60 m, deeper than the sedimentary layer
+    LandslideModel capped(interior, world, bp);
+    const D3 dir = dir3(0.3, -0.7, 0.5);
+    const double bed = bedrockDepthM(world, dir, 60.0);
+    check(bed > 5.0 && bed < 60.0 && near(capped.bedrockDepthM(dir), bed, 1e-9) &&
+              capped.thicknessM(dir) <= bed + 1e-9 && capped.thicknessM(dir) < 60.0,
+          "regolith thickness stops at the first less-permeable geology stratum");
+    check(near(bedrockDepthM(world, dir, 0.5), 0.5, 1e-12),
+          "bedrockDepthM returns the search depth when only permeable regolith is present");
+    bp.capThicknessAtBedrock = false;
+    LandslideModel uncapped(interior, world, bp);
+    check(near(uncapped.thicknessM(dir), 60.0, 1e-9),
+          "bedrock capping can be disabled for a pure regolith column");
+    LandslideState state = capped.makeState(dir);
+    state.waterHeightM = 1000.0;
+    capped.refresh(state, 25.0 * Deg, true);
+    check(near(state.waterHeightM, state.thicknessM, 1e-12) && state.thicknessM < 60.0,
+          "perched water clamps to the bedrock-limited regolith thickness");
+  }
+
+  // 7. Tree roots add cohesion; logging the hillside makes it fail much sooner; long rain triggers a slide.
+  {
+    RadiusWorld world(120000.0, 0);
+    PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+    LandslideParams rp;
+    rp.thicknessFraction = 1.0e-5;
+    rp.saturatedConductivityFractionPerS = 1.0e-11;
+    rp.maxDisplacementFraction = 0.0005;
+    const double beta = 24.0 * Deg;
+    const double sinB = std::sin(beta), cosB = std::cos(beta);
+    const double kRooted = (1.8 - 0.6 / std::tan(beta)) * sinB * cosB;  // C / (rho g H) for dry FS 1.8
+    rp.baseCohesionFraction = 0.44 * kRooted * rp.thicknessFraction;
+    rp.rootCohesionFraction = 0.56 * kRooted * rp.thicknessFraction;
+    LandslideModel model(interior, world, rp);
+    const D3 dir = dir3(-0.2, 0.9, 0.3);
+    LandslideState rooted = model.makeState(dir), logged = model.makeState(dir);
+    model.refresh(rooted, beta, true);
+    model.refresh(logged, beta, false);
+    check(model.effectiveCohesionPa(true) > model.effectiveCohesionPa(false) &&
+              near(model.effectiveCohesionPa(true) - model.effectiveCohesionPa(false), model.rootCohesionPa(), 1e-9) &&
+              rooted.factorOfSafety > logged.factorOfSafety && near(rooted.factorOfSafety, 1.8, 0.02),
+          "roots add cohesion, raising FS; logging removes root cohesion and lowers FS");
+    int loggedFail = -1, rootedFail = -1;
+    for (int i = 0; i < 60; i++) {
+      model.stepRain(rooted, 36000.0, 1.0e9, beta, true);
+      model.stepRain(logged, 36000.0, 1.0e9, beta, false);
+      if (loggedFail < 0 && logged.factorOfSafety <= 1.0) loggedFail = i;
+      if (rootedFail < 0 && rooted.factorOfSafety <= 1.0) rootedFail = i;
+    }
+    check(loggedFail >= 0 && (rootedFail < 0 || rootedFail > loggedFail) &&
+              logged.failed && logged.displacementM > 0.0 && logged.runoutM > 0.0 && rooted.factorOfSafety > 1.0,
+          "multi-day rain makes the logged slope fail and slide first while the rooted slope stays above FS 1");
+
+    LandslideParams weaker = rp;
+    const double kWeak = (1.65 - 0.6 / std::tan(beta)) * sinB * cosB;  // full saturation falls below FS 1
+    weaker.baseCohesionFraction = 0.44 * kWeak * weaker.thicknessFraction;
+    weaker.rootCohesionFraction = 0.56 * kWeak * weaker.thicknessFraction;
+    LandslideModel rainModel(interior, world, weaker);
+    LandslideState rainState = rainModel.makeState(dir);
+    int stepsToFail = -1;
+    for (int i = 0; i < 60 && stepsToFail < 0; i++) {
+      rainModel.stepRain(rainState, 36000.0, 1.0e9, beta, true);
+      if (rainState.factorOfSafety <= 1.0) stepsToFail = i;
+    }
+    for (int i = 0; i < 3; i++) rainModel.stepRain(rainState, 60.0, 1.0e9, beta, true);
+    check(stepsToFail >= 0 && rainState.failed && rainState.displacementM > 0.0 && rainState.runoutM > 0.0 &&
+              rainState.mudflow,
+          "long-lasting rain alone brings a weak rooted slope past FS 1 and starts a mudflow");
+  }
+
+  // 8. Determinism, shaking step and invalid inputs.
+  {
+    RadiusWorld world(120000.0, 0);
+    PlanetaryInterior interior(world, InteriorMode::EarthAnalogue);
+    LandslideParams p;
+    p.thicknessFraction = 1.0e-5;
+    p.baseCohesionFraction = 1.0e-7;
+    p.rootCohesionFraction = 1.0e-7;
+    p.maxDisplacementFraction = 0.01;
+    LandslideModel a(interior, world, p), b(interior, world, p);
+    const D3 dir = dir3(0.4, 0.3, -0.86);
+    const double beta = 30.0 * Deg;
+    LandslideState sa = a.makeState(dir), sb = b.makeState(dir);
+    for (int i = 0; i < 10; i++) {
+      a.stepRain(sa, 600.0, 5.0e-6, beta, true);
+      b.stepRain(sb, 600.0, 5.0e-6, beta, true);
+    }
+    check(sa.waterHeightM == sb.waterHeightM && sa.factorOfSafety == sb.factorOfSafety,
+          "two landslide models with the same parameters evolve identically in rain");
+    const double da = a.applyEarthquake(sa, 7.0, 0.08 * a.radiusM(), beta, true);
+    const double db = b.applyEarthquake(sb, 7.0, 0.08 * b.radiusM(), beta, true);
+    check(da > 0.0 && da == db && sa.displacementM == sb.displacementM && sa.runoutM == sb.runoutM,
+          "applyEarthquake is deterministic and reports the added Newmark displacement");
+    LandslideState bad = a.makeState(dir);
+    a.applyEarthquake(bad, std::numeric_limits<double>::quiet_NaN(), 1000.0, beta, true);
+    a.applyEarthquake(bad, 6.0, std::numeric_limits<double>::quiet_NaN(), beta, true);
+    a.stepShaking(bad, 0.0, 100.0, beta, true);
+    a.stepShaking(bad, 1.0, std::numeric_limits<double>::quiet_NaN(), beta, true);
+    check(bad.displacementM == 0.0 && std::isfinite(bad.factorOfSafety) && bad.waterHeightM == 0.0,
+          "invalid earthquake and shaking inputs leave the state finite and unmoved");
+    bad.waterHeightM = bad.thicknessM;
+    a.refresh(bad, beta, true);
+    const double ac = bad.criticalAccelerationMps2;
+    a.stepShaking(bad, 1.0, ac + 2.0, beta, true);
+    check(ac >= 0.0 && bad.displacementM > 0.0 && bad.failed && bad.runoutM > 0.0 && bad.mudflow,
+          "stepShaking above critical acceleration moves the saturated slope and forms a mudflow deposit");
+  }
+
+  // 9. Radius invariance: 120 km and 600 km worlds keep normalized geometry, water, displacement and runout.
+  {
+    RadiusWorld worldS(120000.0, 0), worldL(600000.0, 0);
+    PlanetaryInterior intS(worldS, InteriorMode::EarthAnalogue), intL(worldL, InteriorMode::EarthAnalogue);
+    const double rS = intS.radiusM(), rL = intL.radiusM();
+    const double ratio = rL / rS;
+    LandslideParams p;
+    p.thicknessFraction = 1.0e-5;
+    p.saturatedConductivityFractionPerS = 1.0e-11;
+    const double beta = 24.0 * Deg;
+    const double sinB = std::sin(beta), cosB = std::cos(beta);
+    const double kRooted = (1.8 - 0.6 / std::tan(beta)) * sinB * cosB;
+    p.baseCohesionFraction = 0.44 * kRooted * p.thicknessFraction;
+    p.rootCohesionFraction = 0.56 * kRooted * p.thicknessFraction;
+    LandslideModel s(intS, worldS, p), l(intL, worldL, p);
+    const D3 dir = dir3(0.4, 0.3, -0.86);
+    LandslideState ss = s.makeState(dir), ls = l.makeState(dir);
+    check(near(ls.thicknessM / ss.thicknessM, ratio, 1e-9) &&
+              near(l.stressScalePa() / s.stressScalePa(), ratio, 1e-9) &&
+              near(l.effectiveCohesionPa(true) / s.effectiveCohesionPa(true), ratio, 1e-9) &&
+              near(l.saturatedConductivityMps() / s.saturatedConductivityMps(), ratio, 1e-9) &&
+              near(l.gravityMps2(), s.gravityMps2(), 1e-12),
+          "regolith thickness, stress scale, cohesion and conductivity scale linearly with R while gravity matches");
+    s.refresh(ss, beta, true);
+    l.refresh(ls, beta, true);
+    check(near(ss.factorOfSafety, ls.factorOfSafety, 1e-9) && near(ss.factorOfSafety, 1.8, 0.02),
+          "the same dimensionless parameters give the same dry factor of safety on both worlds");
+
+    // Rain rate scales with R (like conductivity), so the same time steps build the same h_w / H.
+    const double rainS = 3.0e-6, rainL = rainS * ratio;
+    for (int i = 0; i < 10; i++) {
+      s.stepRain(ss, 1800.0, rainS, beta, true);
+      l.stepRain(ls, 1800.0, rainL, beta, true);
+    }
+    check(ss.waterHeightM > 0.0 && ss.waterHeightM < ss.thicknessM &&
+              near(ls.waterHeightM / ss.waterHeightM, ratio, 1e-9) &&
+              near(ls.waterHeightM / ls.thicknessM, ss.waterHeightM / ss.thicknessM, 1e-12) &&
+              near(ls.factorOfSafety, ss.factorOfSafety, 1e-9),
+          "scaled rain builds the same perched water fraction and FS on both radii");
+    const double movedS = s.applyEarthquake(ss, 8.0, 0.05 * rS, beta, true);
+    const double movedL = l.applyEarthquake(ls, 8.0, 0.05 * rL, beta, true);
+    check(movedS > 0.0 && movedL > 0.0 && near(ls.displacementM / ss.displacementM, ratio, 1e-4) &&
+              near(ls.runoutM / ss.runoutM, ratio, 1e-4) &&
+              near(ls.depositThicknessM / ss.depositThicknessM, ratio, 1e-4) &&
+              near(ls.angleOfReposeRad, ss.angleOfReposeRad, 1e-9) &&
+              near(ls.factorOfSafety, ss.factorOfSafety, 1e-9) && ls.mudflow == ss.mudflow,
+          "s120 and s600 keep runout, deposit thickness and displacement proportional to R under the same Mw");
+  }
+}
+
+void testLiquefaction() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  constexpr double Deg = Pi / 180.0;
+
+  // 1. Seed-Idriss curves: MSF, CRR and the radius-invariant depth reduction factor.
+  LiquefactionParams p;
+  const double msf6 = magnitudeScalingFactor(6.0, p);
+  const double msf75 = magnitudeScalingFactor(7.5, p);
+  const double msf85 = magnitudeScalingFactor(8.5, p);
+  check(near(msf75, 1.0, 1e-12) && msf6 > 1.0 && msf85 < 1.0 && near(msf6, std::pow(7.5 / 6.0, 2.5), 1e-12),
+        "MSF is 1 at Mw 7.5, above 1 for short Mw < 7.5 quakes and below 1 for long Mw > 7.5 quakes");
+  check(near(cyclicResistanceRatio(0.0, 7.5, p), 0.08, 1e-12) &&
+            near(cyclicResistanceRatio(1.0, 7.5, p), 0.35, 1e-12) &&
+            cyclicResistanceRatio(0.5, 7.5, p) > cyclicResistanceRatio(0.2, 7.5, p) &&
+            near(cyclicResistanceRatio(0.4, 8.0, p),
+                 (0.08 + 0.27 * 0.4) * magnitudeScalingFactor(8.0, p), 1e-12),
+        "CRR scales from 0.08 (very loose) to 0.35 (dense) with D_r and is multiplied by MSF");
+  {
+    const double rS = 120000.0, rL = 600000.0;
+    const double zS = 10.0 * rS / EarthRadiusM, zL = 10.0 * rL / EarthRadiusM;
+    const double rd = std::clamp(1.0 - 0.00765 * 10.0, 0.5, 1.0);
+    check(near(depthStressReductionFactor(zS, rS), rd, 1e-12) &&
+              near(depthStressReductionFactor(zL, rL), rd, 1e-12) &&
+              near(depthStressReductionFactor(zS, rS), depthStressReductionFactor(zL, rL), 1e-15),
+          "z_eq = z (R_earth / R_p) keeps r_d radius-invariant on 120 km and 600 km worlds");
+    const double deep = 100.0 * rS / EarthRadiusM;
+    check(depthStressReductionFactor(deep, rS) == 0.5 && depthStressReductionFactor(0.0, rS) == 1.0 &&
+              depthStressReductionFactor(-3.0, rS) == 1.0,
+          "depth reduction r_d is clamped to [0.5, 1.0] and negative depth is sanitized");
+  }
+
+  // 2. CSR, FS_liq and pore-pressure total follow the simplified Seed-Idriss equations.
+  RadiusWorld worldS(120000.0, 0), worldL(600000.0, 0);
+  PlanetaryInterior intS(worldS, InteriorMode::EarthAnalogue), intL(worldL, InteriorMode::EarthAnalogue);
+  LiquefactionModel modelS(intS, p), modelL(intL, p);
+  const double gS = modelS.gravityMps2();
+  const double rS = modelS.radiusM(), rL = modelL.radiusM();
+  LiquefactionInput in;
+  in.depthM = 5.0 * rS / EarthRadiusM;
+  in.layerThicknessM = 10.0 * rS / EarthRadiusM;
+  in.waterHeightM = in.layerThicknessM;
+  in.relativeDensity = 0.4;
+  in.finesFraction = 0.05;
+  in.initialPorePressurePa = 0.25 * p.bulkDensityKgM3 * gS * in.depthM;  // 25 % of total vertical stress
+  in.peakHorizontalAccelerationMps2 = 3.2;
+  in.momentMagnitude = 7.0;
+  in.shakeEnv = 1.0;
+  {
+    const double sigmaV = p.bulkDensityKgM3 * gS * in.depthM;
+    const double sigmaV0 = std::max(sigmaV - in.initialPorePressurePa, 1.0);
+    const double rd = depthStressReductionFactor(in.depthM, rS);
+    const double csr = 0.65 * (in.peakHorizontalAccelerationMps2 / gS) * (sigmaV / sigmaV0) * rd;
+    const double crr = cyclicResistanceRatio(in.relativeDensity, in.momentMagnitude, p);
+    const double ru = 0.6;
+    const LiquefactionStressResult sr = evaluateLiquefactionStress(in, gS, rS, ru, p);
+    check(near(sr.verticalStressPa, sigmaV, 1e-9) &&
+              near(sr.initialEffectiveVerticalStressPa, sigmaV0, 1e-9) &&
+              near(sr.cyclicStressRatio, csr, 1e-12) && near(sr.cyclicResistanceRatio, crr, 1e-12) &&
+              near(sr.factorOfSafetyLiq, crr / std::max(csr, 1e-6), 1e-12) &&
+              near(sr.excessPorePressurePa, ru * sigmaV0, 1e-9) &&
+              near(sr.totalPorePressurePa, in.initialPorePressurePa + ru * sigmaV0, 1e-9),
+          "sigma_v, sigma_v0, r_d, CSR, CRR, FS_liq and P_f = P_f0 + r_u sigma_v0 follow the formulas");
+    check(sr.eligibility.eligible && sr.eligibility.saturated && sr.eligibility.looseGranular &&
+              sr.eligibility.shallowOverburden,
+          "a saturated, loose, shallow sand layer passes all three liquefaction gates");
+    check(near(cyclicStressRatio(in, gS, rS, p), csr, 1e-12), "standalone CSR matches the stress result");
+  }
+
+  // 3. Eligibility gates: saturation, loose granular sediment, and shallow overburden.
+  {
+    LiquefactionInput dry = in;
+    dry.waterHeightM = 0.0;
+    dry.degreeOfSaturation = 0.40;
+    const LiquefactionEligibility eDry = liquefactionEligibility(dry, rS, p);
+    check(!eDry.eligible && !eDry.saturated && eDry.gate == LiquefactionGate::NotSaturated &&
+              std::strcmp(liquefactionGateName(eDry.gate), "not saturated") == 0,
+          "dry or unsaturated sand is rejected at the saturation gate and settles instead");
+    LiquefactionInput srOnly = in;
+    srOnly.waterHeightM = 0.0;
+    srOnly.degreeOfSaturation = 0.96;
+    check(liquefactionEligibility(srOnly, rS, p).eligible,
+          "degree of saturation S_r >= 0.95 satisfies the saturation gate without h_w covering the layer");
+    LiquefactionInput dense = in;
+    dense.relativeDensity = 0.85;
+    const LiquefactionEligibility eDense = liquefactionEligibility(dense, rS, p);
+    check(!eDense.eligible && eDense.saturated && !eDense.looseGranular &&
+              eDense.gate == LiquefactionGate::TooCohesiveOrDense,
+          "dense sand is rejected at the loose granular gate");
+    LiquefactionInput clay = in;
+    clay.finesFraction = 0.45;
+    check(!liquefactionEligibility(clay, rS, p).eligible, "clay-rich sediment is rejected at the loose granular gate");
+    LiquefactionInput deep = in;
+    deep.depthM = 25.0 * rS / EarthRadiusM;
+    LiquefactionInput shallow = in;
+    shallow.depthM = 0.4 * rS / EarthRadiusM;
+    const LiquefactionEligibility eDeep = liquefactionEligibility(deep, rS, p);
+    const LiquefactionEligibility eShallow = liquefactionEligibility(shallow, rS, p);
+    check(!eDeep.eligible && eDeep.gate == LiquefactionGate::TooShallowOrDeep && !eShallow.eligible &&
+              eShallow.gate == LiquefactionGate::TooShallowOrDeep,
+          "overburden outside the radius-scaled upper 1-20 m zone is rejected");
+  }
+
+  // 4. Pore-pressure buildup and drainage ODE.
+  {
+    LiquefactionParams noDrain = p;
+    noDrain.consolidationCoefficientM2PerS = 0.0;
+    const double fsLow = 0.5;  // 1/FS - 0.7 = 1.3
+    const double dt = 10.0;
+    const double expected = p.generationRatePerS * (1.0 / fsLow - 0.7) * dt;
+    check(near(porePressureRatioStep(0.0, fsLow, 1.0, 10.0, dt, noDrain, true), expected, 1e-12) &&
+              porePressureRatioStep(0.0, fsLow, 1.0, 10.0, dt, noDrain, false) == 0.0,
+          "dr_u/dt generation term follows r_gen max(0, 1/FS_liq - 0.7) shake_env and respects eligibility");
+    const double drain = p.consolidationCoefficientM2PerS / 4.0;  // H_drain = 2 m
+    const double decayed = porePressureRatioStep(0.8, fsLow, 0.0, 2.0, 5.0, p, true);
+    check(near(decayed, 0.8 - drain * 0.8 * 5.0, 1e-12) &&
+              porePressureRatioStep(0.8, fsLow, 1.0, 4.0, 5.0, p, true) >
+                  porePressureRatioStep(0.8, fsLow, 1.0, 2.0, 5.0, p, true),
+          "with shake_env 0 the drainage term decays r_u and a thicker drainage path drains more slowly");
+    check(porePressureRatioStep(0.9, 0.1, 1.0, 5.0, 1.0e9, p, true) == 1.0 &&
+              porePressureRatioStep(0.1, 10.0, 0.0, 5.0, 1.0e9, p, true) == 0.0 &&
+              porePressureRatioStep(0.4, 0.5, 1.0, 5.0, 0.0, p, true) == 0.4 &&
+              porePressureRatioStep(0.4, 0.5, 1.0, 5.0, std::numeric_limits<double>::quiet_NaN(), p, true) == 0.4,
+          "r_u is clamped to [0, 1] and non-positive or non-finite time leaves it unchanged");
+  }
+
+  // 5. Feedback into Section 1 / Section 6 Mohr-Coulomb: tau_res = (1 - r_u) C_eff + mu_s sigma_eff.
+  {
+    InfiniteSlopeInput slope;
+    slope.thicknessM = 5.0;
+    slope.waterHeightM = 2.0;
+    slope.slopeAngleRad = 3.0 * Deg;
+    slope.bulkDensityKgM3 = 1800.0;
+    slope.waterDensityKgM3 = 1000.0;
+    slope.effectiveCohesionPa = 9000.0;
+    slope.staticFriction = 0.6;
+    const double g = 9.80665;
+    const InfiniteSlopeResult base = evaluateInfiniteSlope(slope, g);
+    const InfiniteSlopeResult zeroRu = evaluateInfiniteSlopeLiquefied(slope, 0.0, 50000.0, g);
+    check(near(zeroRu.factorOfSafety, base.factorOfSafety, 1e-12) &&
+              near(zeroRu.resistingStressPa, base.resistingStressPa, 1e-9) &&
+              zeroRu.excessPorePressurePa == 0.0,
+          "with r_u = 0 the liquefied slope result is exactly the Section 6 infinite-slope result");
+    const double ru = 0.7, sigmaV0 = 45000.0;
+    const InfiniteSlopeResult sr = evaluateInfiniteSlopeLiquefied(slope, ru, sigmaV0, g);
+    const double pf = base.porePressurePa + ru * sigmaV0;
+    const double sigmaEff = std::max(0.0, base.normalStressPa - pf);
+    const double tauRes = (1.0 - ru) * slope.effectiveCohesionPa + slope.staticFriction * sigmaEff;
+    check(near(sr.porePressurePa, pf, 1e-9) && near(sr.effectiveNormalStressPa, sigmaEff, 1e-9) &&
+              near(sr.excessPorePressurePa, ru * sigmaV0, 1e-9) &&
+              near(sr.resistingStressPa, tauRes, 1e-9) &&
+              near(sr.factorOfSafety, tauRes / std::max(base.drivingStressPa, 1.0), 1e-12) &&
+              sr.factorOfSafety < base.factorOfSafety,
+          "P_f = P_f0 + r_u sigma_v0 drives tau_res = (1 - r_u) C_eff + mu_s sigma_eff and lowers FS");
+    const InfiniteSlopeResult gentle = evaluateInfiniteSlopeLiquefied(slope, 1.0, 1.0e9, g);
+    check(gentle.effectiveNormalStressPa == 0.0 && near(gentle.resistingStressPa, 0.0, 1e-12) &&
+              gentle.factorOfSafety <= 1.0 && !gentle.stable,
+          "at r_u -> 1 on a 3 degree slope effective stress vanishes and the slope slides sideways");
+
+    // The same r_u enters LandslideModel's stability, refresh and sliding state.
+    LandslideParams lp;
+    lp.thicknessFraction = 1.0e-5;
+    lp.saturatedConductivityFractionPerS = 1.0e-11;
+    lp.capThicknessAtBedrock = false;
+    const double beta = 24.0 * Deg;
+    const double sinB = std::sin(beta), cosB = std::cos(beta);
+    const double kRooted = (1.8 - 0.6 / std::tan(beta)) * sinB * cosB;
+    lp.baseCohesionFraction = 0.44 * kRooted * lp.thicknessFraction;
+    lp.rootCohesionFraction = 0.56 * kRooted * lp.thicknessFraction;
+    LandslideModel slideModel(intS, worldS, lp);
+    LandslideState ls = slideModel.makeState(dir3(0.3, 0.4, -0.86));
+    slideModel.refresh(ls, beta, true);
+    const double dryFs = ls.factorOfSafety;
+    ls.porePressureRatio = 0.85;
+    ls.referenceEffectiveVerticalStressPa = 1.0e9;
+    slideModel.refresh(ls, beta, true);
+    check(dryFs > 1.0 && ls.excessPorePressurePa > 0.0 && ls.factorOfSafety < dryFs && ls.failed &&
+              ls.factorOfSafety <= 1.0,
+          "LandslideModel feeds the liquefaction pore-pressure ratio into stability and marks the slope failed");
+    ls.porePressureRatio = 0.0;
+    ls.referenceEffectiveVerticalStressPa = 0.0;
+    slideModel.refresh(ls, beta, true);
+    check(near(ls.factorOfSafety, dryFs, 1e-12) && ls.excessPorePressurePa == 0.0,
+          "removing r_u restores the dry Section 6 factor of safety");
+  }
+
+  // 6. Model state: sand boils, bearing capacity, post-shake settlement and densification.
+  {
+    RadiusWorld earth(6371000.0, 0);
+    PlanetaryInterior earthInterior(earth, InteriorMode::EarthAnalogue);
+    LiquefactionParams mp;
+    mp.generationRatePerS = 0.05;
+    mp.consolidationCoefficientM2PerS = 1.0e-4;
+    LiquefactionModel model(earthInterior, mp);
+    LiquefactionInput layer;
+    layer.depthM = 5.0;
+    layer.layerThicknessM = 10.0;
+    layer.waterHeightM = 10.0;
+    layer.degreeOfSaturation = 1.0;
+    layer.relativeDensity = 0.4;
+    layer.finesFraction = 0.05;
+    layer.initialPorePressurePa = 5000.0;
+    layer.drainagePathM = 10.0;
+    layer.lowPermeabilityCap = true;
+    LiquefactionState st = model.makeState(layer);
+    check(st.eligible && st.porePressureRatio == 0.0 && st.settlementM == 0.0 && st.bearingCapacityFactor == 1.0,
+          "a fresh eligible layer starts with no excess pore pressure, settlement or bearing loss");
+    // Strong shaking builds r_u past the sand-boil threshold (a_peak = 4 m/s^2 gives FS_liq < 1).
+    for (int i = 0; i < 60; i++) model.step(st, 1.0, 4.0 * model.gravityMps2() / 9.80665, 1.0, 6.5);
+    check(st.porePressureRatio > 0.85 && st.factorOfSafetyLiq < 1.0 && st.liquefied && st.sandBoil &&
+              st.sandBoilConeHeightM > 0.0 && st.bearingCapacityFactor < 0.2 &&
+              st.settlementM == 0.0,
+          "strong shaking builds r_u, triggers a sand boil under a low-permeability cap and cuts bearing capacity");
+    check(near(st.bearingCapacityFactor, 1.0 - st.porePressureRatio, 1e-12) &&
+              bearingCapacityScale(0.75, 0.8) == 1.0 && near(bearingCapacityScale(0.9, 0.8), 0.1, 1e-12) &&
+              bearingCapacityScale(1.0, 0.8) == 0.0,
+          "bearing capacity is unchanged up to r_u = 0.8 and scales as (1 - r_u) above it");
+    LiquefactionState noCap = st;
+    noCap.input.lowPermeabilityCap = false;
+    model.step(noCap, 0.0, 0.0, 1.0, 6.5);
+    check(!noCap.sandBoil && noCap.sandBoilConeHeightM == 0.0 && st.sandBoil,
+          "a sand boil needs both r_u >= 0.85 and a thin low-permeability cap above the sand");
+
+    // Fast drainage after shaking stops: settlement and densification.
+    LiquefactionParams drainParams = mp;
+    drainParams.consolidationCoefficientM2PerS = 1.0;
+    LiquefactionModel drainModel(earthInterior, drainParams);
+    LiquefactionState d = drainModel.makeState(layer);
+    d.porePressureRatio = 1.0;
+    d.peakPorePressureRatio = 1.0;
+    d.input.relativeDensity = 0.4;
+    drainModel.step(d, 1.0, 0.0, 1.0, 6.5);
+    check(d.settlementM == 0.0, "no post-shake settlement occurs while shaking is still active");
+    d.porePressureRatio = 1.0;
+    d.input.relativeDensity = 0.4;
+    d.settlementM = 0.0;
+    const double epsVol = liquefactionVolumetricStrain(0.4, drainParams);
+    drainModel.step(d, 1000.0, 0.0, 0.0, 6.5);
+    check(d.porePressureRatio == 0.0 && near(d.settlementM, epsVol * layer.layerThicknessM, 1e-12) &&
+              d.input.relativeDensity > 0.4 && near(d.input.relativeDensity, 0.4 + epsVol, 1e-12) &&
+              epsVol >= drainParams.minVolumetricStrain && epsVol <= drainParams.maxVolumetricStrain,
+          "draining r_u after shaking settles by eps_vol H_layer and raises D_r slightly");
+    check(liquefactionVolumetricStrain(0.0, mp) > liquefactionVolumetricStrain(1.0, mp) &&
+              near(liquefactionVolumetricStrain(0.0, mp), mp.maxVolumetricStrain, 1e-12) &&
+              near(liquefactionVolumetricStrain(1.0, mp), mp.minVolumetricStrain, 1e-12),
+          "post-shake volumetric strain runs from 0.5 % for dense sand to 3 % for very loose sand");
+  }
+
+  // 7. Earthquake integration: strong shaking liquefies loose saturated sand but not dry sand.
+  {
+    LiquefactionParams ep;
+    ep.generationRatePerS = 5.0;
+    ep.consolidationCoefficientM2PerS = 0.0;
+    LiquefactionModel eqS(intS, ep);
+    LiquefactionInput wet;
+    wet.depthM = 5.0 * rS / EarthRadiusM;
+    wet.layerThicknessM = 10.0 * rS / EarthRadiusM;
+    wet.waterHeightM = wet.layerThicknessM;
+    wet.relativeDensity = 0.4;
+    wet.finesFraction = 0.05;
+    wet.lowPermeabilityCap = true;
+    LiquefactionInput dry = wet;
+    dry.waterHeightM = 0.0;
+    dry.degreeOfSaturation = 0.4;
+    LiquefactionState ws = eqS.makeState(wet), ds = eqS.makeState(dry);
+    const LiquefactionStressResult wr = eqS.applyEarthquake(ws, 7.5, 0.03 * rS);
+    eqS.applyEarthquake(ds, 7.5, 0.03 * rS);
+    check(ws.porePressureRatio > 0.0 && ws.eligible && std::isfinite(wr.factorOfSafetyLiq) &&
+              ds.porePressureRatio == 0.0,
+          "a strong shallow earthquake builds excess pore pressure in saturated loose sand but not dry sand");
+    LiquefactionState ws2 = eqS.makeState(wet);
+    LiquefactionState ds2 = eqS.makeState(dry);
+    const LiquefactionStressResult wr2 = eqS.applyEarthquake(ws2, 7.5, 0.03 * rS);
+    eqS.applyEarthquake(ds2, 7.5, 0.03 * rS);
+    check(ws.porePressureRatio == ws2.porePressureRatio && wr.factorOfSafetyLiq == wr2.factorOfSafetyLiq &&
+              ds.porePressureRatio == ds2.porePressureRatio,
+          "liquefaction earthquake integration is deterministic");
+  }
+
+  // 8. Radius invariance on s120 and s600: same CSR, CRR, FS_liq, r_u; settlements scale with R.
+  {
+    LiquefactionInput a, b;
+    a.depthM = 5.0 * rS / EarthRadiusM;
+    a.layerThicknessM = 10.0 * rS / EarthRadiusM;
+    a.waterHeightM = a.layerThicknessM;
+    a.relativeDensity = 0.4;
+    a.finesFraction = 0.05;
+    a.peakHorizontalAccelerationMps2 = 2.5;
+    a.momentMagnitude = 7.0;
+    a.lowPermeabilityCap = true;
+    b = a;
+    b.depthM = 5.0 * rL / EarthRadiusM;
+    b.layerThicknessM = 10.0 * rL / EarthRadiusM;
+    b.waterHeightM = b.layerThicknessM;
+    const LiquefactionStressResult sra = evaluateLiquefactionStress(a, gS, rS, 0.5, p);
+    const LiquefactionStressResult srb = evaluateLiquefactionStress(b, modelL.gravityMps2(), rL, 0.5, p);
+    check(sra.eligibility.eligible && srb.eligibility.eligible &&
+              near(sra.depthReduction, srb.depthReduction, 1e-12) &&
+              near(sra.cyclicStressRatio, srb.cyclicStressRatio, 1e-12) &&
+              near(sra.cyclicResistanceRatio, srb.cyclicResistanceRatio, 1e-12) &&
+              near(sra.factorOfSafetyLiq, srb.factorOfSafetyLiq, 1e-12),
+          "s120 and s600 give the same CSR, CRR and FS_liq for radius-scaled depth and layer thickness");
+    check(near(srb.verticalStressPa / sra.verticalStressPa, rL / rS, 1e-9),
+          "total vertical stress scales with the radius-scaled overburden depth");
+
+    LiquefactionParams rp = p;
+    rp.consolidationCoefficientM2PerS = 1.0e6;  // drains fully in one step on both worlds
+    LiquefactionModel ma(intS, rp), mb(intL, rp);
+    LiquefactionState sa = ma.makeState(a), sb = mb.makeState(b);
+    sa.porePressureRatio = 1.0;
+    sb.porePressureRatio = 1.0;
+    ma.step(sa, 1000.0, 0.0, 0.0, 7.0);
+    mb.step(sb, 1000.0, 0.0, 0.0, 7.0);
+    check(sa.porePressureRatio == 0.0 && sb.porePressureRatio == 0.0 &&
+              near(sb.settlementM / sa.settlementM, rL / rS, 1e-9) &&
+              near(sb.settlementM / b.layerThicknessM, sa.settlementM / a.layerThicknessM, 1e-12) &&
+              near(sb.input.relativeDensity, sa.input.relativeDensity, 1e-12),
+          "post-liquefaction settlement is proportional to R while strain and densification match");
+  }
+
+  // 9. Invalid inputs are sanitized to finite state.
+  {
+    LiquefactionInput bad = in;
+    bad.depthM = std::numeric_limits<double>::quiet_NaN();
+    bad.layerThicknessM = std::numeric_limits<double>::infinity();
+    bad.waterHeightM = -100.0;
+    bad.degreeOfSaturation = std::numeric_limits<double>::quiet_NaN();
+    bad.relativeDensity = 9.0;
+    bad.finesFraction = -2.0;
+    bad.initialPorePressurePa = std::numeric_limits<double>::quiet_NaN();
+    bad.drainagePathM = std::numeric_limits<double>::quiet_NaN();
+    bad.peakHorizontalAccelerationMps2 = std::numeric_limits<double>::infinity();
+    bad.momentMagnitude = std::numeric_limits<double>::quiet_NaN();
+    LiquefactionState st = modelS.makeState(bad);
+    modelS.step(st, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
+                std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
+    check(std::isfinite(st.porePressureRatio) && std::isfinite(st.factorOfSafetyLiq) &&
+              std::isfinite(st.settlementM) && std::isfinite(st.totalPorePressurePa) &&
+              st.input.waterHeightM >= 0.0 && st.input.relativeDensity <= 1.0,
+          "NaN, infinite and negative liquefaction inputs stay finite and clamped");
+  }
+}
+
 void testPlateEvolution() {
   using namespace sandbox;
   RadiusWorld world(3000.0, 0);
@@ -8144,6 +8883,8 @@ int main() {
   testPlateEvolution();
   testVolcanoes();
   testVortexRings();
+  testLandslides();
+  testLiquefaction();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

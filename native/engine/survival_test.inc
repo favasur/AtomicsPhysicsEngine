@@ -3265,5 +3265,124 @@ std::string testSurvival(void (*pump)()) {
       say("a broken bed is no place to wake any more", got && planet::dot(s.bed, s.bed) < 0.5);
     }
   }
+  if (wcsstr(GetCommandLineW(), L" hazards")) {
+    // ---- earthquakes crack and bring down what you built, and deep water can be swum and drowned in
+    Survival& s = *G.surv;
+    using Sv = Survival;
+    using P = Sv::Piece;
+    run(30);
+    s.hand = -1;
+    if (G.fly) G.fly = false;
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    s.inCave = false;
+    s.creative = false;
+    s.safeFor = 0;
+    s.health = s.food = s.drink = s.breath = 1;
+    s.houses.push_back({ G.under(), G.groundAt(G.eye.x, G.eye.z), 0.f });
+    s.pieces.push_back({ 0, Sv::S_FLOOR, 0, 0, 0, 0 });
+    s.pieces.push_back({ 0, Sv::S_FLOOR, 1, 0, 0, 0 });
+    s.pieces.push_back({ 0, Sv::S_FLOOR, 2, 0, 0, 0 });
+    Sv::Thing bench;
+    bench.shape = Sv::B_WORKBENCH;
+    bench.n = G.under();
+    bench.y = G.groundAt(G.eye.x, G.eye.z);
+    s.things.push_back(bench);
+    const size_t p0 = s.pieces.size(), t0 = s.things.size();
+    const int cr0 = G.tectStructuresCracked, cl0 = G.tectStructuresCollapsed;
+    G.tectonicsShakeStructures(0.05f, 3.0f);
+    say("a faint tremor leaves what you built untouched",
+        s.pieces.size() == p0 && s.things.size() == t0 && G.tectStructuresCracked == cr0 &&
+            s.pieces[0].integrity == 1.f && s.things[0].integrity == 1.f);
+    s.pieces[0].integrity = s.pieces[1].integrity = s.things[0].integrity = 1.f;
+    G.tectonicsShakeStructures(0.5f, 4.0f);
+    const float lowPiece = s.pieces[0].integrity, lowThing = s.things[0].integrity;
+    s.pieces[0].integrity = s.pieces[1].integrity = s.things[0].integrity = 1.f;
+    G.tectonicsShakeStructures(0.5f, 7.5f);
+    const float highPiece = s.pieces[0].integrity, highThing = s.things[0].integrity;
+    note("  one quake at s 0.5: M 4.0 leaves piece %.2f and thing %.2f; M 7.5 leaves piece %.2f and thing %.2f\n", lowPiece, lowThing,
+         highPiece, highThing);
+    say("a stronger earthquake takes more integrity", lowPiece < 1.f && highPiece < lowPiece && highThing < lowThing);
+    int quakes = 0;
+    while (s.pieces.size() == p0 && quakes < 20) {
+      G.tectonicsShakeStructures(0.9f, 6.5f);
+      quakes++;
+    }
+    run(5);
+    note("  after %d strong quakes: %d of %d pieces, %d of %d things, %d cracked, %d down, %d falling\n", quakes,
+         (int)s.pieces.size(), (int)p0, (int)s.things.size(), (int)t0, G.tectStructuresCracked, G.tectStructuresCollapsed,
+         (int)s.falls.size());
+    say("strong shaking breaks your building and brings it down",
+        s.pieces.size() < p0 && G.tectStructuresCollapsed >= cl0 + 3 && G.tectStructuresCracked > cr0);
+    // damage and breath are kept by the save
+    s.pieces.push_back({ 0, Sv::S_FLOOR, 3, 0, 0, 0 });
+    s.pieces.back().integrity = 0.42f;
+    s.breath = 0.37f;
+    const std::wstring hzFile = docs + L"\\survival_hazard_test.txt";
+    s.save(hzFile);
+    Survival again;
+    const bool readAgain = again.load(hzFile);
+    DeleteFileW(hzFile.c_str());
+    say("structure damage and breath are saved and read",
+        readAgain && !again.pieces.empty() && std::fabs(again.pieces.back().integrity - 0.42f) < 1e-4f &&
+            std::fabs(again.breath - 0.37f) < 1e-4f);
+
+    // ---- swimming and drowning in deep water
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    const D3 home = G.home[1];
+    const D3 e1 = std::fabs(home.x) < 0.75 ? D3{ 1, 0, 0 } : D3{ 0, 0, 1 };
+    const D3 ax = planet::unit(e1 - home * planet::dot(e1, home)), az = planet::cross(ax, home);
+    D3 sea{};
+    double bestDepth = 0;
+    for (double r = 10; r < 4000 && bestDepth > -4.0; r += 8)
+      for (int k = 0; k < 96; k++) {
+        const double a = k * 0.06544985;
+        const D3 n = planet::unit(home + ax * (r * std::cos(a) / planet::R) + az * (r * std::sin(a) / planet::R));
+        const double y = planet::height(n, true);
+        if (y < bestDepth) {
+          bestDepth = y;
+          sea = n;
+          if (y < -12) break;
+        }
+      }
+    note("  deepest water nearby: %.1f m\n", bestDepth);
+    say("there is deep water to swim in", bestDepth < -1.8);
+    if (bestDepth < -1.8) {
+      double px = 0, pz = 0;
+      G.W.chart.at(sea, px, pz);
+      G.eye = { (float)px, 0.2f, (float)pz };
+      G.vel = {};
+      G.airborne = false;
+      G.fly = false;
+      s.breath = 1;
+      s.health = 1;
+      s.food = s.drink = 1;
+      s.safeFor = 0;
+      run(90);
+      const float floatY = G.eye.y;
+      const bool floating = G.groundAt(G.eye.x, G.eye.z) < -1.8f && floatY > -0.6f && floatY < 0.05f && s.breath > 0.99f;
+      say("you float at the surface with your head in the air", floating);
+      in.key[VK_CONTROL] = true;
+      run(60);
+      const float diveY = G.eye.y, breathDived = s.breath;
+      in.key[VK_CONTROL] = false;
+      note("  float %.2f m, dive %.2f m, breath %.2f after 1 s under\n", floatY, diveY, breathDived);
+      say("Ctrl dives below the surface and breath starts to run out", diveY < floatY - 0.3f && diveY < -0.5f && breathDived < 0.99f);
+      in.key[VK_CONTROL] = true;
+      run(60 * 13);  // 13 more seconds: breath reaches zero and drowning starts
+      in.key[VK_CONTROL] = false;
+      const float breathGone = s.breath, healthDrowned = s.health;
+      run(60);
+      const float healthMore = s.health;
+      note("  breath %.2f, health %.2f then %.2f after drowning\n", breathGone, healthDrowned, healthMore);
+      say("breath runs out and you drown", breathGone == 0.f && healthMore < healthDrowned && healthMore < 0.99f);
+      in.key[VK_SPACE] = true;
+      run(150);
+      in.key[VK_SPACE] = false;
+      run(120);
+      const float upY = G.eye.y, breathBack = s.breath;
+      note("  back at %.2f m, breath %.2f\n", upY, breathBack);
+      say("Space swims back up to the surface and breath returns", upY > -0.6f && upY < -0.1f && breathBack > 0.4f);
+    }
+  }
   return log;
 }

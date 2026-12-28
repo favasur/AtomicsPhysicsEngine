@@ -8,6 +8,8 @@ add_library(sandbox STATIC
   interior.cpp
   interaction.cpp
   inventory.cpp
+  landslides.cpp
+  liquefaction.cpp
   material_physics.cpp
   power_grid.cpp
   prospect.cpp

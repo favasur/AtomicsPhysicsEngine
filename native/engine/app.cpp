@@ -56,6 +56,8 @@
 #include "../sandbox/geology.h"
 #include "../sandbox/interaction.h"
 #include "../sandbox/interior.h"
+#include "../sandbox/landslides.h"
+#include "../sandbox/liquefaction.h"
 #include "../sandbox/tectonics.h"
 #include "../sandbox/volcanoes.h"
 #include "../sandbox/vortex_rings.h"

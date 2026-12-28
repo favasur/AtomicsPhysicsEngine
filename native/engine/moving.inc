@@ -215,6 +215,8 @@ void Game::control(float dt) {
                                  : 1.8f) *
              (fly ? 2.f : 1.f),
         n = std::hypot(f, r);
+  // in deep water, swimming is slower than walking
+  if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.3f) sp *= 0.55f;
   Vec3 d = fwd();
   if (n > 0) {
     f /= n;
@@ -357,6 +359,14 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   }
 }
 
+// true while your head is under the water: in a flooded cave, or in deep water when you dive with Ctrl
+bool Game::headUnderWater() const {
+  if (!surv) return false;
+  if (surv->inCave) return surv->cave_.water > -1e8f && surv->caveEye.y < surv->cave_.water - 0.12f;
+  if (surv->creative) return false;
+  return groundAt(eye.x, eye.z) < -1.8f && eye.y < -0.28f;
+}
+
 void Game::planetGround(float dt, bool low) {
   // nothing is simulated here yet: the formula says where the ground is
   const float g = float(std::max(planet::height(under()), fly ? 0.0 : -1.4) - W.datum);
@@ -366,6 +376,21 @@ void Game::planetGround(float dt, bool low) {
       vel.y = std::max(vel.y, 0.f);
     }
     return;
+  }
+  // Deep water: you float at the surface with your eyes just above it. Space swims up, Ctrl dives.
+  if (surv && !surv->inCave) {
+    const float ground = groundAt(eye.x, eye.z), depth = -ground;
+    if (depth > 1.8f) {
+      const float top = -0.25f, bottom = ground + 0.5f;
+      const float dir = float(in.key[VK_SPACE]) - float(in.key[VK_CONTROL]);
+      if (dir != 0.f) eye.y += dir * 2.4f * dt;
+      else eye.y += (top - eye.y) * (1.f - std::exp(-dt * 2.0f));
+      eye.y = std::clamp(eye.y, std::min(bottom, top), top);
+      airborne = false;
+      jump = 0;
+      vel.y = 0;
+      return;
+    }
   }
   // you come down fast from high up and gently at the end
   const float target = g + (low ? 0.6f : 1.6f), gap = target - eye.y, most = dt * std::max(8.f, std::fabs(gap) * 1.4f);

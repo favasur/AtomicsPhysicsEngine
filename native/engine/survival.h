@@ -450,6 +450,7 @@ struct Survival {
   int bag[ITEMS] = {};
   float safeFor = 0;  // nothing hurts for so long after it
   float health = 1, food = 1, drink = 1, torchLeft = 300;
+  float breath = 1;  // air left while your head is under water
   double lived = 0;
   // where you were, for the next time
   planet::D3 at{ 0, 0, 0 };
@@ -703,6 +704,7 @@ struct Survival {
     int house = 0, shape = S_FLOOR, i = 0, j = 0, k = 0, side = 0;  // side: which edge; for roofs and stairs how it is turned
     int half = 0;       // half storeys up or down: foundations step along a slope, and what stands on them goes along
     bool open = false;  // a door
+    float integrity = 1.f;  // 1: whole, 0: broken by an earthquake
 
     enum { FLOORS, EDGES, ROOFS, GABLES, STAIRS, POSTS };
 
@@ -742,6 +744,7 @@ struct Survival {
     float t = 0;
     int hold[4] = { -1, -1, -1, -1 };
     float eased = -1;  // how, as it is drawn: it swings there
+    float integrity = 1.f;  // 1: whole, 0: broken by an earthquake
 
     bool marked() const { return how != 0 || a || b || t != 0 || hold[0] >= 0 || hold[1] >= 0 || hold[2] >= 0 || hold[3] >= 0; }
   };
@@ -988,6 +991,11 @@ struct Survival {
       if (const Thing& o = things[i]; o.marked())
         fprintf(h, "home %d %g %d %d %g %d %d %d %d\n", (int)i, o.how, o.a, o.b, o.t, o.hold[0], o.hold[1], o.hold[2], o.hold[3]);
     if (rested > 0) fprintf(h, "rested %g\n", rested);
+    for (size_t i = 0; i < pieces.size(); i++)
+      if (pieces[i].integrity < 0.999f) fprintf(h, "pinteg %d %g\n", (int)i, pieces[i].integrity);
+    for (size_t i = 0; i < things.size(); i++)
+      if (things[i].integrity < 0.999f) fprintf(h, "tinteg %d %g\n", (int)i, things[i].integrity);
+    if (breath < 0.999f) fprintf(h, "breath %g\n", breath);
     // thermal state follows all older keys
     for (auto& [id, o] : furnaces)
       if (o.chargeT >= 0) fprintf(h, "furnaceT %llu %g %g\n", (unsigned long long)id, o.chargeT, o.melted);
@@ -1100,7 +1108,16 @@ struct Survival {
           o.wireT = std::clamp(o.wireT, 200.f, 1500.f);
           generators[id] = o;
         }
-      } else break;
+      } else if (!strcmp(k, "pinteg")) {
+        float v = 1;
+        good = fscanf(h, "%d %f", &n, &v) == 2;
+        if (good && n >= 0 && n < (int)pieces.size()) pieces[n].integrity = std::clamp(v, 0.f, 1.f);
+      } else if (!strcmp(k, "tinteg")) {
+        float v = 1;
+        good = fscanf(h, "%d %f", &n, &v) == 2;
+        if (good && n >= 0 && n < (int)things.size()) things[n].integrity = std::clamp(v, 0.f, 1.f);
+      } else if (!strcmp(k, "breath")) good = fscanf(h, "%f", &breath) == 1;
+      else break;
     }
     fclose(h);
     warmth = std::clamp(warmth, 0.f, 1.f);
@@ -1108,6 +1125,7 @@ struct Survival {
     health = std::clamp(health, 0.05f, 1.f);
     food = std::clamp(food, 0.f, 1.f);
     drink = std::clamp(drink, 0.f, 1.f);
+    breath = std::clamp(breath, 0.f, 1.f);
     if (hand < 0 || !held(hand) || !have[hand]) hand = -1;
     return good;
   }

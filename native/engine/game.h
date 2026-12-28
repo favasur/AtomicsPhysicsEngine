@@ -722,6 +722,19 @@ struct Game {
   double tectNearestRingM = 0, tectRingRadiusM = 0, tectRingCoreM = 0, tectRingAltitudeM = 0, tectRingCloud = 0,
          tectRingFormation = 0;
   std::vector<TectonicLogEntry> tectLog;  // newest first
+  // The local hillside patch near the player: rain builds perched water and quakes add Newmark displacement.
+  std::unique_ptr<sandbox::AnalyticAdapter> tectAdapter;       // world interface for the geology strata
+  std::unique_ptr<sandbox::LandslideModel> tectSlopeModel;     // Section 6 infinite-slope, rain and Newmark model
+  std::unique_ptr<sandbox::LiquefactionModel> tectLiquefaction;  // Section 7 cyclic pore-pressure and sand-boil model
+  bool tectSlopeReady = false, tectSlopeRooted = true;
+  bool tectLiquefiedAnnounced = false, tectSandBoilSeen = false;
+  sandbox::LandslideState tectSlope;
+  sandbox::LiquefactionState tectLiquefied;
+  double tectSlopeAngleRad = 0;
+  int tectSlides = 0, tectSandBoils = 0;
+  double tectLastSlideDisplacementM = 0, tectLastSlideRunoutM = 0, tectLastSlideDepositM = 0;
+  float tectLastSlideAge = -1.f;  // real seconds since the last slide, negative when none
+  int tectStructuresCracked = 0, tectStructuresCollapsed = 0;  // player-built pieces and things hurt or lost to quakes
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
   struct Solid {
@@ -855,6 +868,7 @@ struct Game {
   void gain(int item, int n);
   void hurt(float much, const char* why);
   void lookRound();
+  bool headUnderWater() const;
   void flyBirds(float dt);
   void swimFish(float dt);
   void flyThings(float dt);
@@ -954,8 +968,12 @@ struct Game {
   void tectonicsTick(float dt);
   void tectonicsFelt(const sandbox::TectonicEvent& e);
   void tectonicsEruption(const sandbox::VolcanoEruption& e);
+  void tectonicsShakeStructures(float s, double magnitude);
   void syncTectonicLandforms();
   void refreshTectonicSnapshot();
+  void tectonicsLandslideAnchor();
+  void tectonicsLandslide(double realDt);
+  void tectonicsLandslideReport(bool shaken);
   void tectonicsJournal();
   std::vector<Thing> forgeThings();
   bool goalDone(int i) const;
