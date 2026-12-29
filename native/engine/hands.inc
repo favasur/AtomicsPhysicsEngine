@@ -18,11 +18,10 @@ void Game::stretchOrb(float) {
     if (in.loose) {
       keepOrb = true;
       capture(false);
-      POINT q;
-      GetCursorPos(&q);
-      ScreenToClient(hwnd, &q);
-      ui.px = q.x - ctx.boxX;
-      ui.py = q.y - ctx.boxY;
+      int x = 0, y = 0;
+      platform::cursorInWindow(hwnd, x, y);
+      ui.px = x - ctx.boxX;
+      ui.py = y - ctx.boxY;
       if (!strand) {
         orbBase = std::cbrt(std::max(0.01f, beach.stateAt(12)[0]) * 0.001f / 4.19f);
         const float z = 0.85f + 2 * orbBase;

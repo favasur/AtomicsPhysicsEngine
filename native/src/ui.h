@@ -249,11 +249,17 @@ struct UI {
     if (!lib && FT_Init_FreeType(&lib) != 0) return a;
     const int size[FONTS] = { 16, 20, 30, 104 };
     const bool bold[FONTS] = { false, true, true, true };
-    static const char* const REG[] = { "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    static const char* const REG[] = { "/System/Library/Fonts/Helvetica.ttc",
+                                       "/System/Library/Fonts/Supplemental/Arial.ttf",
+                                       "/Library/Fonts/Arial.ttf",
+                                       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                                        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
                                        "/usr/share/fonts/TTF/DejaVuSans.ttf",
                                        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", nullptr };
-    static const char* const BLD[] = { "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    static const char* const BLD[] = { "/System/Library/Fonts/Helvetica.ttc",
+                                       "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                                       "/Library/Fonts/Arial Bold.ttf",
+                                       "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                                        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
                                        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
                                        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf", nullptr };
@@ -537,10 +543,10 @@ struct UI {
 
   bool init(platform::DeviceContext refDC) {
     letters(refDC);
-    const char* vs = R"(#version 450
+    const char* vs = R"(#version 410
 layout(location=0) in vec2 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aC; uniform vec2 uScreen; out vec2 vUV; out vec4 vC;
 void main(){ vUV = aUV; vC = aC; gl_Position = vec4(aP.x/uScreen.x*2.0-1.0, 1.0-aP.y/uScreen.y*2.0, 0.0, 1.0); })";
-    const char* fs = R"(#version 450
+    const char* fs = R"(#version 410
 in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[4]; out vec4 o;
 void main(){
   vec2 dx = dFdx(vUV), dy = dFdy(vUV);

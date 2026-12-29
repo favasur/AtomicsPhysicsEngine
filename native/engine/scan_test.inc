@@ -111,15 +111,15 @@ std::string testScan(void (*pump)()) {
   {
     Scan t = s;
     const std::wstring f = docs + L"\\scan_test.txt";
-    t.file = f;
+    t.file = platform::pathOf(f);
     t.level = 3;
     t.area = 1440000;
     t.save();
     Scan u = s;
-    const bool same = u.load(f) && u.level == 3 && u.area == 1440000;
+    const bool same = u.load(platform::pathOf(f)) && u.level == 3 && u.area == 1440000;
     Scan v = s;
     v.card = "Another card";
-    const bool other = !v.load(f) && v.level < 0;
+    const bool other = !v.load(platform::pathOf(f)) && v.level < 0;
     platform::removeFile(f);
     say("the same PC is known again, another card is not", same && other);
   }
@@ -130,10 +130,10 @@ std::string testScan(void (*pump)()) {
       fputs("scale 0.67\nshadows 24\n", h);
       fclose(h);
     }
-    a.load(f);
+    a.load(platform::pathOf(f));
     platform::removeFile(f);
     Settings c;
-    c.load(docs + L"\\no_such_file.txt");
+    c.load(platform::pathOf(docs + L"\\no_such_file.txt"));
     say("settings from before this are taken for the player's own, none are not", a.old && !c.old && c.on(S::AUTOPICK));
   }
   G.shot = docs + L"\\scan_said.png";

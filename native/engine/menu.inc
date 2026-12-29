@@ -34,11 +34,10 @@ void Game::setMenu(bool on) {
   if (on) {
     take();
     capture(false);
-    POINT p;
-    GetCursorPos(&p);
-    ScreenToClient(hwnd, &p);
-    ui.px = p.x - ctx.boxX;
-    ui.py = p.y - ctx.boxY;
+    int x = 0, y = 0;
+    platform::cursorInWindow(hwnd, x, y);
+    ui.px = x - ctx.boxX;
+    ui.py = y - ctx.boxY;
   } else {
     give();
     set_.save();

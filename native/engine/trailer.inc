@@ -16,7 +16,7 @@ struct Film {
   Film(Game& g, void (*p)()) : G(g), pump(p) {
     dir = docs + L"\\..\\trailer";
     platform::createDirectory(dir);
-    SetWindowPos(hwnd, nullptr, 0, 0, W, H, SWP_NOZORDER | SWP_NOACTIVATE);
+    platform::setWindowFrameSize(hwnd, W, H);
     ctx.resized = true;
     G.cine = true;
     G.hint = 0;
@@ -66,7 +66,7 @@ struct Film {
              L"ffmpeg -hide_banner -loglevel error -y -f rawvideo -pix_fmt rgba -s %dx%d -r 60 -i - -c:v h264_nvenc -preset p6 "
              L"-rc vbr -cq 15 -b:v 0 -maxrate 120M -bufsize 240M -pix_fmt yuv420p \"%s\\%02d.mp4\"",
              W, H, dir.c_str(), n);
-    v = _wpopen(b, L"wb");
+    v = platform::popenW(b, "wb");
     swprintf(b, 900, L"%s\\%02d.pcm", dir.c_str(), n);
     a = platform::fopen(b, "wb");
     t = 0;
@@ -75,7 +75,7 @@ struct Film {
 
   void stop() {
     on = false;
-    if (v) _pclose(v);
+    if (v) platform::pcloseW(v);
     if (a) fclose(a);
     v = a = nullptr;
   }

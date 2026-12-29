@@ -4,9 +4,9 @@
 void Game::panels() {
   if (const float s = UI::scaleFor(ctx.box.width, ctx.box.height, set_[Settings::UISIZE]); s != ui.scale && !ui.mDown) {
     ui.scale = s;
-    HDC dc = GetDC(hwnd);
+    platform::DeviceContext dc = platform::windowDC(hwnd);
     beach.letters(ui.raster(dc));
-    ReleaseDC(hwnd, dc);
+    platform::releaseDC(hwnd, dc);
   }
   ui.begin(ctx.box.width, ctx.box.height);
   const int W = ui.wide(), H = ui.tall();

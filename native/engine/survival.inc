@@ -16,7 +16,7 @@ void Game::mode(bool survival) {
   if (survival) planet::survive();
   else planet::thrive();
   for (Lost& l : lost) l = {};
-  if (!testing) W.load(docs + (survival ? L"\\..\\saves\\survival_1.bin" : L"\\..\\saves\\" + planet::saveFile()));
+  if (!testing) W.load(platform::pathOf(docs + (survival ? L"\\..\\saves\\survival_1.bin" : L"\\..\\saves\\" + planet::saveFile())));
   clockInit = false;
   seat = -1;
   mapOpen = beach.indoors = false;
@@ -26,7 +26,7 @@ void Game::mode(bool survival) {
   }
   if (survival) {
     surv = new Survival;
-    if (!testing) surv->load(survivalFile());
+    if (!testing) surv->load(platform::pathOf(survivalFile()));
     planet::cleared = [](planet::D3 n) { return clearedBy && clearedBy->cleared(n); };
     clearedBy = surv;
   } else clearedBy = nullptr;
@@ -90,7 +90,7 @@ void Game::saveSurvival() {
   surv->at = under();
   surv->atYaw = yaw;
   if (surv->inCave) surv->digs[surv->caveIs] = surv->cave_.edits();
-  surv->save(survivalFile());
+  surv->save(platform::pathOf(survivalFile()));
 }
 
 // ---- where things are

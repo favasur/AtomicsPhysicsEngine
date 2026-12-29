@@ -8,6 +8,13 @@
 #include <algorithm>
 #include <functional>
 
+#ifdef __APPLE__
+extern "C" {
+void* atomicsMetalViewForWindow(SDL_Window* window);
+void atomicsMetalViewShow(void* layer, bool show);
+}
+#endif
+
 namespace platform {
 namespace sdl {
 
@@ -18,6 +25,11 @@ inline std::function<void(const SDL_Event&)> engineEvent;
 inline NativeWindow nativeWindow() {
   NativeWindow w;
   if (!window) return w;
+#ifdef __APPLE__
+  // A CAMetalLayer-backed subview sits above the OpenGL menu view.
+  w.display = atomicsMetalViewForWindow(window);
+  w.window = 0;
+#else
   SDL_SysWMinfo info;
   SDL_VERSION(&info.version);
   if (!SDL_GetWindowWMInfo(window, &info)) return w;
@@ -26,6 +38,7 @@ inline NativeWindow nativeWindow() {
     w.display = info.info.x11.display;
     w.window = static_cast<unsigned long>(info.info.x11.window);
   }
+#endif
 #endif
   return w;
 }
@@ -131,6 +144,15 @@ inline void captureMouse(NativeWindow w, bool on) {
 }
 
 inline NativeWindow rootWindow(NativeWindow w) { return w; }
+
+inline void showEngineView(NativeWindow w, bool show) {
+#ifdef __APPLE__
+  atomicsMetalViewShow(w.display, show);
+#else
+  (void)w;
+  (void)show;
+#endif
+}
 
 inline void cursorInWindow(NativeWindow w, int& x, int& y) {
   (void)w;

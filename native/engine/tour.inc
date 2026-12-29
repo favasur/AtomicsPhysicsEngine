@@ -88,7 +88,7 @@ struct Tour {
     snprintf(b, sizeof b, "%02d %-42s %5.1f s, %4.0f ms a picture  %s\n", n, what, seconds, (now() - t0) * 1000 / all,
              good ? "ok" : "FAILED");
     log += b;
-    if (FILE* f = platform::fopen(platform::Path(dir) / "log.txt", "a")) {
+    if (FILE* f = platform::fopen(platform::pathOf(dir) / "log.txt", "a")) {
       fputs(b, f);
       fclose(f);
     }

@@ -127,6 +127,9 @@ private:
     app.apiVersion = VK_API_VERSION_1_3;
     const char* layer = "VK_LAYER_KHRONOS_validation";
     Names ext = { VK_KHR_SURFACE_EXTENSION_NAME, platform::vulkanSurfaceExtension() };
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (platform::vulkanPortabilityEnumeration()) ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
     addKnown(ext, forDlss,
              listOf<VkExtensionProperties>([](auto n, auto to) { vkEnumerateInstanceExtensionProperties(nullptr, n, to); }));
     VkDebugUtilsMessengerCreateInfoEXT dm{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
@@ -195,8 +198,12 @@ private:
     if (best < 0)
       die(dx12::on     ? "No graphics card found that can do it."
           : opengl::on ? "The graphics driver does not know OpenGL 4.6. A newer one may."
-
-                       : "No graphics card with Vulkan 1.3 found. A newer driver from NVIDIA, AMD or Intel may bring it.");
+#ifdef __APPLE__
+                       : "No Metal device with Vulkan 1.3 (MoltenVK) found. A newer macOS and MoltenVK may bring it."
+#else
+                       : "No graphics card with Vulkan 1.3 found. A newer driver from NVIDIA, AMD or Intel may bring it."
+#endif
+      );
   }
 
   void pickSimQueue() {
@@ -231,8 +238,7 @@ private:
     Names ext = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     if (coarse) ext.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
 #ifdef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
-    if (platform::vulkanNeedsPortabilitySubset() && has(have, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
-      ext.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+    if (has(have, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) ext.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
 #endif
     addKnown(ext, forDlss, have);
 
@@ -248,19 +254,50 @@ private:
     markers = careful && has(have, VK_AMD_BUFFER_MARKER_EXTENSION_NAME);  // it slows the frames down, so only after a crash
     if (markers) addKnown(ext, { VK_AMD_BUFFER_MARKER_EXTENSION_NAME }, have);
 
+    // Query what the card really supports instead of asking for features it may not have (MoltenVK and portability subset).
+    VkPhysicalDeviceFeatures have10{};
+    vkGetPhysicalDeviceFeatures(gpu, &have10);
+    VkPhysicalDeviceVulkan13Features sup13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceVulkan12Features sup12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    sup13.pNext = &sup12;
+    VkPhysicalDeviceFeatures2 fq{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    fq.pNext = &sup13;
+    vkGetPhysicalDeviceFeatures2(gpu, &fq);
+
+    std::string missing;
+    auto need = [&](bool ok, const char* name) {
+      if (!ok) missing += std::string(missing.empty() ? "" : ", ") + name;
+    };
+    need(sup13.dynamicRendering, "dynamicRendering");
+    need(sup13.synchronization2, "synchronization2");
+    need(sup12.bufferDeviceAddress, "bufferDeviceAddress");
+    need(sup12.scalarBlockLayout, "scalarBlockLayout");
+    need(sup12.hostQueryReset, "hostQueryReset");
+    need(sup12.timelineSemaphore, "timelineSemaphore");
+    if (!missing.empty())
+      die(std::string("The graphics device lacks required Vulkan 1.3 features: ") + missing +
+          (props.deviceName[0] ? std::string(" (") + props.deviceName + ")" : std::string()));
+
     VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-    f13.dynamicRendering = f13.synchronization2 = f13.shaderDemoteToHelperInvocation = VK_TRUE;
+    f13.dynamicRendering = sup13.dynamicRendering;
+    f13.synchronization2 = sup13.synchronization2;
+    f13.shaderDemoteToHelperInvocation = sup13.shaderDemoteToHelperInvocation;
     if (coarse) f13.pNext = &fsr;
     if (faults) {
       ff.pNext = f13.pNext;
       f13.pNext = &ff;
     }
     VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-    f12.bufferDeviceAddress = f12.scalarBlockLayout = f12.hostQueryReset = f12.timelineSemaphore = VK_TRUE;
+    f12.bufferDeviceAddress = sup12.bufferDeviceAddress;
+    f12.scalarBlockLayout = sup12.scalarBlockLayout;
+    f12.hostQueryReset = sup12.hostQueryReset;
+    f12.timelineSemaphore = sup12.timelineSemaphore;
     f12.pNext = &f13;
     VkPhysicalDeviceFeatures f10{};
-    f10.independentBlend = f10.shaderStorageImageExtendedFormats = f10.multiDrawIndirect = f10.drawIndirectFirstInstance =
-        VK_TRUE;
+    f10.independentBlend = have10.independentBlend;
+    f10.shaderStorageImageExtendedFormats = have10.shaderStorageImageExtendedFormats;
+    f10.multiDrawIndirect = have10.multiDrawIndirect;
+    f10.drawIndirectFirstInstance = have10.drawIndirectFirstInstance;
 
     const float priority[2] = { 1, 1 };
     const bool sameFamily = canAsync && simFamily == family;

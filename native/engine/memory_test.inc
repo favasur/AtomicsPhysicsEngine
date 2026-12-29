@@ -22,13 +22,10 @@ std::string testMemory(void (*pump)()) {
 
   auto size = [] {
     vkDeviceWaitIdle(ctx.dev);
-    PROCESS_MEMORY_COUNTERS_EX m{};
-    m.cb = sizeof m;
-    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof m);
-    return Size{ m.PrivateUsage / 1048576.0, ctx.held / 1048576.0 };
+    return Size{ platform::processPrivateMemoryBytes() / 1048576.0, ctx.held / 1048576.0 };
   };
-  RECT full;
-  GetWindowRect(parent, &full);
+  int fullW = 0, fullH = 0;
+  platform::windowFrameSize(parent, fullW, fullH);
   const D3 home = G.home[1];
   D3 cx, cz;
   planet::Chart::of(home).axes(home, cx, cz);
@@ -44,8 +41,7 @@ std::string testMemory(void (*pump)()) {
       G.boom({ G.eye.x + 4, G.eye.y - 2, G.eye.z }, 1.5f);
       run(20);
     }
-    SetWindowPos(parent, nullptr, 0, 0, r & 1 ? full.right - full.left : 1100, r & 1 ? full.bottom - full.top : 700,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    platform::setWindowFrameSize(parent, r & 1 ? fullW : 1100, r & 1 ? fullH : 700);
     run(15);
     G.shot = docs + L"\\memory.png";
     run(3);
@@ -54,7 +50,7 @@ std::string testMemory(void (*pump)()) {
              s.back().card, G.W.kept.size());
     log += b;
   }
-  SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  platform::setWindowFrameSize(parent, fullW, fullH);
   run(5);
   // the window is small in odd rounds: compare like with like, and only once the drivers have filled their own stores
   const double more = (s[ROUNDS - 1].mine - s[9].mine) / 14, card = s[ROUNDS - 1].card - s[9].card;

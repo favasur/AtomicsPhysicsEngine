@@ -204,7 +204,7 @@ std::string testSurvival(void (*pump)()) {
   // a save written by the game before the caves changed (saves\old_survival.txt): all is read but what was dug in them
   if (wcsstr(platform::commandLineC(), L" oldsave")) {
     Survival old;
-    const bool read = old.load(docs + L"\\..\\saves\\old_survival.txt");
+    const bool read = old.load(platform::pathOf(docs + L"\\..\\saves\\old_survival.txt"));
     int things = 0;
     for (int i = 0; i < Survival::ITEMS; i++) things += old.have[i];
     note("  read: %d things, %d houses, %d pieces, %d taken, %d caves dug\n", things, (int)old.houses.size(), (int)old.pieces.size(),
@@ -237,11 +237,11 @@ std::string testSurvival(void (*pump)()) {
     say("nothing hurts, and you are not hungry", s.health == 1 && s.food > 0.99f);
     run(60);
     pic(L"cr1_ground");
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival back;
-    back.load(file);
+    back.load(platform::pathOf(file));
     say("the save keeps your own things", back.have[Survival::STICK] == 3 && back.have[Survival::KNIFE] == 1 && !back.have[Survival::IRON_AXE]);
-    _wremove(file.c_str());
+    platform::removeFile(file);
     G.fly = false;
     testing = false;  // as it is played
     tap(VK_SPACE), run(4), tap(VK_SPACE);
@@ -616,9 +616,9 @@ std::string testSurvival(void (*pump)()) {
     }
     // saved and read again
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    say("it can be saved and read", again.load(file) && !memcmp(again.have, s.have, sizeof s.have) &&
+    say("it can be saved and read", again.load(platform::pathOf(file)) && !memcmp(again.have, s.have, sizeof s.have) &&
                                         again.pieces.size() == s.pieces.size() && again.taken.size() == s.taken.size());
     platform::removeFile(file);
   }
@@ -1101,15 +1101,13 @@ std::string testSurvival(void (*pump)()) {
       return done();
     };
     // the window: so many dots inside its frame
-    HWND parent = GetAncestor(hwnd, GA_ROOT);
-    RECT full, in_;
-    GetWindowRect(parent, &full);
+    platform::NativeWindow parent = platform::rootWindow(hwnd);
+    int fullW = 0, fullH = 0, frameW = 0, frameH = 0, clientW = 0, clientH = 0;
+    platform::windowFrameSize(parent, fullW, fullH);
     auto size = [&](int w, int h) {
-      RECT o_;
-      GetWindowRect(parent, &o_);
-      GetClientRect(parent, &in_);
-      SetWindowPos(parent, nullptr, 0, 0, w + (o_.right - o_.left) - in_.right, h + (o_.bottom - o_.top) - in_.bottom,
-                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      platform::windowFrameSize(parent, frameW, frameH);
+      platform::windowClientSize(parent, clientW, clientH);
+      platform::setWindowFrameSize(parent, w + frameW - clientW, h + frameH - clientH);
       run(20);
     };
     size(1920, 1080);
@@ -1362,7 +1360,7 @@ std::string testSurvival(void (*pump)()) {
     set_.v[Settings::CREATIVE] = 0;
     run(5);
     say("and your own things come back", s.have[Sv::STONE] < 900);
-    SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    platform::setWindowFrameSize(parent, fullW, fullH);
     run(5);
     return log;
   }
@@ -1672,9 +1670,9 @@ std::string testSurvival(void (*pump)()) {
     s.furnaces.begin()->second.ores = 2;
     s.furnaces.begin()->second.ore = Sv::IRON;
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    say("it can be saved and read", again.load(file) && !memcmp(again.have, s.have, sizeof s.have) &&
+    say("it can be saved and read", again.load(platform::pathOf(file)) && !memcmp(again.have, s.have, sizeof s.have) &&
                                         again.pieces.size() == s.pieces.size() && again.furnaces.size() == s.furnaces.size() &&
                                         again.chests.size() == s.chests.size() && again.pages == s.pages &&
                                         again.work.shape == 3 && again.notch[Sv::SWORD] == 1 && again.fires.size() == s.fires.size());
@@ -1684,7 +1682,7 @@ std::string testSurvival(void (*pump)()) {
     fprintf(o, "survival 1\nbody 0.5 0.5 0.5 100 10\nhand -1\nhave 0 3\nfire 1 0 0 2 100\n");
     fclose(o);
     Survival old;
-    say("an old save still loads", old.load(file) && old.have[0] == 3 && old.fires.size() == 1 && !old.pages);
+    say("an old save still loads", old.load(platform::pathOf(file)) && old.have[0] == 3 && old.fires.size() == 1 && !old.pages);
     platform::removeFile(file);
   }
   if (wcsstr(platform::commandLineC(), L" fish")) {
@@ -2477,9 +2475,9 @@ std::string testSurvival(void (*pump)()) {
 
     // saved and read again
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    bool same = again.load(file) && again.things.size() == s.things.size() && again.pieces.size() == s.pieces.size() &&
+    bool same = again.load(platform::pathOf(file)) && again.things.size() == s.things.size() && again.pieces.size() == s.pieces.size() &&
                 std::fabs(again.rested - s.rested) < 1 && again.chests == s.chests;
     for (size_t i = 0; same && i < s.things.size(); i++) {
       const Sv::Thing &a = s.things[i], &b = again.things[i];
@@ -3044,9 +3042,9 @@ std::string testSurvival(void (*pump)()) {
     int halves = 0, opened = 0;
     for (const P& p : s.pieces) halves += p.half != 0, opened += p.open;
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    bool same = again.load(file) && again.pieces.size() == s.pieces.size() && again.things.size() == s.things.size();
+    bool same = again.load(platform::pathOf(file)) && again.pieces.size() == s.pieces.size() && again.things.size() == s.things.size();
     for (size_t i = 0; same && i < s.pieces.size(); i++) {
       const P &p = s.pieces[i], &q = again.pieces[i];
       same = p == q && p.shape == q.shape && p.side == q.side && p.half == q.half && p.open == q.open;
@@ -3202,10 +3200,10 @@ std::string testSurvival(void (*pump)()) {
       s.furnaces[fk].ore = Sv::IRON;
       s.furnaces[fk].ores = 2;
       const std::wstring yardFile = docs + L"\\survival_test2.txt";
-      s.save(yardFile);
+      s.save(platform::pathOf(yardFile));
       s.houses.clear(), s.pieces.clear(), s.things.clear(), s.fires.clear(), s.chests.clear(), s.racks.clear(),
           s.furnaces.clear();
-      const bool read = s.load(yardFile);
+      const bool read = s.load(platform::pathOf(yardFile));
       platform::removeFile(yardFile);
       run(3);
       say("after loading, the contents are still in their stations",
@@ -3318,9 +3316,9 @@ std::string testSurvival(void (*pump)()) {
     s.pieces.back().integrity = 0.42f;
     s.breath = 0.37f;
     const std::wstring hzFile = docs + L"\\survival_hazard_test.txt";
-    s.save(hzFile);
+    s.save(platform::pathOf(hzFile));
     Survival again;
-    const bool readAgain = again.load(hzFile);
+    const bool readAgain = again.load(platform::pathOf(hzFile));
     platform::removeFile(hzFile);
     say("structure damage and breath are saved and read",
         readAgain && !again.pieces.empty() && std::fabs(again.pieces.back().integrity - 0.42f) < 1e-4f &&

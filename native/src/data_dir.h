@@ -10,7 +10,11 @@ struct DataDir {
   DataDir() {
     const platform::Path exeDir = platform::executableDirectory();
     cache = exeDir;
+#ifdef _WIN32
     root = exeDir.parent_path().parent_path();  // native/bin -> project root
+#else
+    root = exeDir;  // beside the program: docs, saves and shaderpacks
+#endif
     if (platform::canWriteDirectory(cache)) return;
 #ifdef _WIN32
     const platform::Path local = platform::environmentPath("LOCALAPPDATA");

@@ -3,6 +3,11 @@
 // The shader pack that is chosen, from its file to its first picture. It is made ready beside the game, which goes on looking as
 // it does until then; and wherever a pack knows nothing of the place (a cave, under water, high above the planet), it looks so too
 void Game::packPart(Globals& g) {
+#ifndef _WIN32
+  (void)g;
+  beach.packed = false;
+  return;
+#else
   auto& want = shaderpack::choice;
   static int turn = 0;
   static std::vector<std::unique_ptr<pack::Running>> old;
@@ -55,6 +60,7 @@ void Game::packPart(Globals& g) {
   if (!beach.packed) return;
   // what it does itself, or does not know: our mirrors, contact shade, rays, mist and clouds
   g.opt[1][2] = g.opt[2][0] = g.opt[2][2] = g.opt[3][0] = g.opt[9][0] = 0;
+#endif
 }
 
 void Game::picturePart(Globals& g, double dt) {

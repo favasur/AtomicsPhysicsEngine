@@ -44,6 +44,7 @@
 #include <cwchar>
 #include <dlfcn.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #if (defined(__x86_64__) || defined(__i386__)) && defined(__SSE__)
 #include <xmmintrin.h>
@@ -88,7 +89,24 @@ inline std::string narrow(const std::wstring& w) {
 #else
   std::string s;
   s.reserve(w.size());
-  for (wchar_t c : w) s.push_back(c >= 0 && c < 128 ? static_cast<char>(c) : '?');
+  for (wchar_t c : w) {
+    const uint32_t v = static_cast<uint32_t>(c);
+    if (v < 0x80) {
+      s.push_back(static_cast<char>(v));
+    } else if (v < 0x800) {
+      s.push_back(static_cast<char>(0xC0 | (v >> 6)));
+      s.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+    } else if (v < 0x10000) {
+      s.push_back(static_cast<char>(0xE0 | (v >> 12)));
+      s.push_back(static_cast<char>(0x80 | ((v >> 6) & 0x3F)));
+      s.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+    } else {
+      s.push_back(static_cast<char>(0xF0 | (v >> 18)));
+      s.push_back(static_cast<char>(0x80 | ((v >> 12) & 0x3F)));
+      s.push_back(static_cast<char>(0x80 | ((v >> 6) & 0x3F)));
+      s.push_back(static_cast<char>(0x80 | (v & 0x3F)));
+    }
+  }
   return s;
 #endif
 }
@@ -103,7 +121,23 @@ inline std::wstring widen(const std::string& s) {
 #else
   std::wstring w;
   w.reserve(s.size());
-  for (unsigned char c : s) w.push_back(static_cast<wchar_t>(c));
+  for (size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i++]);
+    uint32_t v = c;
+    if (c >= 0xF0 && i + 2 < s.size()) {
+      v = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i]) & 0x3Fu) << 12) |
+          ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+      i += 3;
+    } else if (c >= 0xE0 && i + 1 < s.size()) {
+      v = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i]) & 0x3Fu) << 6) |
+          (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+      i += 2;
+    } else if (c >= 0xC0 && i < s.size()) {
+      v = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i]) & 0x3Fu);
+      i += 1;
+    }
+    w.push_back(static_cast<wchar_t>(v));
+  }
   return w;
 #endif
 }
@@ -112,7 +146,10 @@ inline Path pathOf(const std::wstring& w) {
 #ifdef _WIN32
   return Path(w);
 #else
-  return Path(narrow(w));
+  std::string s = narrow(w);
+  for (char& c : s)
+    if (c == '\\') c = '/';
+  return Path(s);
 #endif
 }
 
@@ -284,7 +321,11 @@ inline void openExternal(const Path& p) {
     if (c == '\'') quoted += "'\\''";
     else quoted += c;
   }
+#ifdef __APPLE__
+  const std::string cmd = "open '" + quoted + "' >/dev/null 2>&1 &";
+#else
   const std::string cmd = "xdg-open '" + quoted + "' >/dev/null 2>&1 &";
+#endif
   (void)std::system(cmd.c_str());
 #endif
 }
@@ -300,6 +341,34 @@ inline bool canWriteDirectory(const Path& dir) {
   return false;
 #else
   return ::access(dir.c_str(), W_OK) == 0;
+#endif
+}
+
+#ifndef _WIN32
+// POSIX wstring adapters: shared engine code still names paths with wchar_t strings. Backslashes are separators.
+inline FILE* fopen(const std::wstring& p, const char* mode) { return fopen(pathOf(p), mode); }
+inline bool exists(const std::wstring& p) { return exists(pathOf(p)); }
+inline void createDirectory(const std::wstring& p) { createDirectory(pathOf(p)); }
+inline bool removeFile(const std::wstring& p) { return removeFile(pathOf(p)); }
+inline bool replaceFile(const std::wstring& from, const std::wstring& to) { return replaceFile(pathOf(from), pathOf(to)); }
+inline Path absolute(const std::wstring& p) { return absolute(pathOf(p)); }
+inline void openExternal(const std::wstring& p) { openExternal(pathOf(p)); }
+inline bool canWriteDirectory(const std::wstring& p) { return canWriteDirectory(pathOf(p)); }
+#endif
+
+inline FILE* popenW(const std::wstring& cmd, const char* mode) {
+#ifdef _WIN32
+  return _wpopen(cmd.c_str(), wideAscii(mode).c_str());
+#else
+  return ::popen(narrow(cmd).c_str(), mode);
+#endif
+}
+
+inline int pcloseW(FILE* f) {
+#ifdef _WIN32
+  return _pclose(f);
+#else
+  return ::pclose(f);
 #endif
 }
 
@@ -635,6 +704,7 @@ inline void captureMouse(NativeWindow w, bool on) {
   }
 }
 inline NativeWindow rootWindow(NativeWindow w) { return GetAncestor(w, GA_ROOT); }
+inline void showEngineView(NativeWindow w, bool show) { ShowWindow(w, show ? SW_SHOW : SW_HIDE); }
 inline void cursorInWindow(NativeWindow w, int& x, int& y) {
   POINT p{};
   GetCursorPos(&p);
@@ -656,6 +726,7 @@ void showWindow(NativeWindow w, bool show);
 void focusWindow(NativeWindow w);
 void captureMouse(NativeWindow w, bool on);
 NativeWindow rootWindow(NativeWindow w);
+void showEngineView(NativeWindow w, bool show);
 void cursorInWindow(NativeWindow w, int& x, int& y);
 #endif
 
@@ -686,6 +757,9 @@ void cursorInWindow(NativeWindow w, int& x, int& y);
 #define VK_F10 0x79
 #define VK_F11 0x7A
 #define VK_F12 0x7B
+
+// No keyboard state query outside Windows; SDL events feed the input instead.
+inline short GetKeyState(int) { return 0; }
 #endif
 
 // ---- dynamic loading
@@ -743,6 +817,14 @@ inline bool loadVulkanRuntime() {
   return h != nullptr;
 #elif defined(__APPLE__)
   static void* h = nullptr;
+  if (!h) {
+    const Path dir = executableDirectory();
+    const Path bundled = dir / ".." / "Frameworks" / "libMoltenVK.dylib";
+    const std::string beside = (dir / "libMoltenVK.dylib").string();
+    const std::string bundledS = bundled.lexically_normal().string();
+    if (!bundledS.empty()) h = dlopen(bundledS.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h && !beside.empty()) h = dlopen(beside.c_str(), RTLD_NOW | RTLD_LOCAL);
+  }
   if (!h) h = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
   if (!h) h = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
   if (!h) h = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);

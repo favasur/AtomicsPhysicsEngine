@@ -88,14 +88,12 @@ std::string testRecord(void (*pump)()) {
       log += b;
       say("the world keeps the time of the film", std::fabs(sim - double(n) / rate) < 0.02);
       std::string out;
-      if (FILE* p =
-              _wpopen((L"ffprobe -v error -count_frames -show_entries "
-                       L"stream=codec_type,width,height,r_frame_rate,nb_read_frames,duration,color_space -of compact=nk=0 \"" +
-                       path + L"\"")
-                          .c_str(),
-                      L"r")) {
+      if (FILE* p = platform::popenW(L"ffprobe -v error -count_frames -show_entries "
+                                      L"stream=codec_type,width,height,r_frame_rate,nb_read_frames,duration,color_space -of compact=nk=0 \"" +
+                                          path + L"\"",
+                                      "r")) {
         while (fgets(b, sizeof b, p)) out += b;
-        _pclose(p);
+        platform::pcloseW(p);
       }
       log += out;
       char want[200];

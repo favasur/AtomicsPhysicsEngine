@@ -17,11 +17,10 @@ void Game::setEdit(bool on) {
   dragging = painting = false;
   if (on) {
     capture(false);
-    POINT p;
-    GetCursorPos(&p);
-    ScreenToClient(hwnd, &p);
-    ui.px = p.x - ctx.boxX;
-    ui.py = p.y - ctx.boxY;
+    int x = 0, y = 0;
+    platform::cursorInWindow(hwnd, x, y);
+    ui.px = x - ctx.boxX;
+    ui.py = y - ctx.boxY;
     wasFly = fly;
     fly = true;
   } else {

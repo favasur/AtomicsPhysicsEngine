@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #endif
 #include <algorithm>
+#include <cctype>
 #include <cwctype>
 #include <cstdio>
 #include <filesystem>
@@ -41,12 +42,31 @@ struct Choice {
   }
 
   static bool zipExtension(const std::filesystem::path& p) {
+#ifdef _WIN32
     std::wstring e = p.extension().wstring();
     for (wchar_t& c : e) c = static_cast<wchar_t>(std::towlower(c));
     return e == L".zip";
+#else
+    std::string e = p.extension().string();
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e == ".zip";
+#endif
   }
 
-  std::filesystem::path path() const { return folder / wide(name); }
+  static bool endsZip(const std::string& n) {
+    if (n.size() < 4) return false;
+    std::string e = n.substr(n.size() - 4);
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e == ".zip";
+  }
+
+  std::filesystem::path path() const {
+#ifdef _WIN32
+    return folder / wide(name);
+#else
+    return folder / name;
+#endif
+  }
 
   void load(const std::filesystem::path& saves) {
     folder = saves / ".." / "shaderpacks";
@@ -112,6 +132,14 @@ inline void show(const std::wstring& what) {
 // the page of the settings, in the start menu and in the Esc menu, which draw with different kinds of UI
 template <class U>
 void page(U& ui, bool vulkan) {
+#ifndef _WIN32
+  (void)vulkan;
+  const int layer = ui.cy;
+  ui.round((float)ui.cx, (float)layer, (float)ui.cw, 58.f, U::SHELF);
+  ui.text(ui.cx + 16.f, layer + (58 - ui.lineH + 3) / 2.f, "Shader packs are available on Windows only in this build.", U::WHITE);
+  ui.cy = layer + 70;
+  return;
+#endif
   Choice& c = choice;
   static uint64_t looked = 0;
   if (platform::monotonicMilliseconds() - looked > 1000) {
@@ -173,7 +201,7 @@ void page(U& ui, bool vulkan) {
   if (entry("None: the light of the game itself", c.name.empty()) && !c.name.empty()) c.take("", "");
   for (size_t k = 0; k < c.there.size(); k++) {
     std::string n = c.there[k];
-    if (n.size() > 4 && _stricmp(n.c_str() + n.size() - 4, ".zip") == 0) n.resize(n.size() - 4);
+    if (Choice::endsZip(n)) n.resize(n.size() - 4);
     while (n.size() > 8 && ui.textW(n.c_str()) > ui.cw - 70) n.pop_back();
     if (entry(n.c_str(), c.there[k] == c.name) && c.there[k] != c.name) {
       const std::string all = c.there[k];

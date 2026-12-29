@@ -105,10 +105,83 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure the sandbox
-        run: cmake --preset ${{ matrix.target }}
+        run: cmake --preset ${{ matrix.target }} ${{ matrix.target == 'linux-x64' && '-DATOMICS_BUILD_ENGINE=OFF' || '' }}
 
       - name: Build the sandbox
         run: cmake --build --preset ${{ matrix.target }}
 
       - name: Run the sandbox tests
         run: ctest --preset ${{ matrix.target }}
+
+  linux-engine:
+    name: Linux engine (Vulkan 1.3)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install build and runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config python3 libvulkan-dev glslc mesa-vulkan-drivers \
+            libsdl2-dev libsdl2-image-dev libfreetype-dev \
+            xvfb libgl1-mesa-dri libglx-mesa0 fonts-dejavu-core
+
+      - name: Configure the engine and sandbox
+        run: cmake --preset linux-x64
+
+      - name: Build the engine and sandbox
+        run: cmake --build --preset linux-x64
+
+      - name: Run the sandbox tests
+        run: ctest --preset linux-x64
+
+      - name: Smoke-launch the engine on lavapipe
+        run: |
+          ls /usr/share/vulkan/icd.d/
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            ./out/build/linux-x64/native/engine/AtomicsEngine --smoke
+
+      - name: Package the Linux build
+        if: always()
+        run: |
+          set -eu
+          tag="${{ github.ref_name }}"
+          name="engine-${tag}-linux-x64"
+          mkdir -p "dist/$name/lib"
+          cp out/build/linux-x64/native/engine/AtomicsEngine "dist/$name/"
+          cp native/sound/real.pack "dist/$name/"
+          for lib in $(ldd out/build/linux-x64/native/engine/AtomicsEngine | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | sort -u); do
+            base=$(basename "$lib")
+            case "$base" in
+              libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|libgcc_s.so*|libstdc++.so*) continue ;;
+            esac
+            cp -L "$lib" "dist/$name/lib/"
+          done
+          cat > "dist/$name/Run.sh" <<'EOF'
+          #!/bin/sh
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib:${LD_LIBRARY_PATH:-}"
+          exec "$DIR/AtomicsEngine" "$@"
+          EOF
+          chmod +x "dist/$name/Run.sh"
+          cat > "dist/$name/README-linux.txt" <<'EOF'
+          Atomics Physics Engine for Linux x86_64
+
+          Needs a Vulkan 1.3 graphics driver (NVIDIA, AMD or Intel).
+          Start the game with ./Run.sh
+          Saves, docs and shader packs are kept beside the program.
+          EOF
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ls -l "dist/$name.tar.gz"
+
+      - name: Upload the Linux build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-linux-x64
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/engine-*-linux-x64.tar.gz

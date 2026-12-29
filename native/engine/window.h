@@ -17,7 +17,11 @@ struct Input {
 // menuOpen: the Esc menu (settings.h). editing: Delete frees the mouse and opens the panels, as in the room
 static bool testing = false, wantMenu = false, ready = false;
 static vk::Context ctx;
+#ifdef _WIN32
 static HWND hwnd, parent;
+#else
+static platform::NativeWindow hwnd, parent;
+#endif
 static std::wstring docs;
 static UI ui;
 static bool editing = false, menuOpen = false;
@@ -26,6 +30,7 @@ static int menuPage = 0, menuScroll = 0;
 static void capture(bool on) {
   if (in.look == on) return;
   in.look = on;
+#ifdef _WIN32
   ShowCursor(!on);
   if (on) {
     RECT r;
@@ -36,8 +41,13 @@ static void capture(bool on) {
     ClipCursor(nullptr);
     in.left = in.right = in.use = false;
   }
+#else
+  platform::captureMouse(hwnd, on);
+  if (!on) in.left = in.right = in.use = false;
+#endif
 }
 
+#ifdef _WIN32
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_SIZE) {
     ctx.resized = true;
@@ -136,3 +146,94 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   return DefWindowProcW(h, m, w, l);
 }
+#else
+// SDL2 events for the planet: keys, mouse, relative motion and focus loss.
+static void handleEngineEvent(const SDL_Event& e) {
+  if (!ready) return;
+  if (e.type == SDL_WINDOWEVENT) {
+    if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+      capture(false);
+      in.turn = false;
+      if (ui.mDown) {
+        ui.mDown = false;
+        ui.mReleased = true;
+      }
+      memset(in.key, 0, sizeof in.key);
+    } else if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED) {
+      ctx.resized = true;
+    }
+    return;
+  }
+  if (testing) return;
+  switch (e.type) {
+    case SDL_KEYDOWN: {
+      if (e.key.repeat) return;
+      const int k = platform::sdl::vkKey(e.key.keysym.sym);
+      if (k >= 0 && k < 256) {
+        if (!in.key[k]) in.hit[k] = true;
+        in.key[k] = true;
+      }
+      return;
+    }
+    case SDL_KEYUP: {
+      const int k = platform::sdl::vkKey(e.key.keysym.sym);
+      if (k >= 0 && k < 256) in.key[k] = false;
+      return;
+    }
+    case SDL_MOUSEMOTION: {
+      if (in.look || in.turn) {
+        in.dx += (float)e.motion.xrel;
+        in.dy += (float)e.motion.yrel;
+      }
+      if (!in.look) {
+        const float x = (float)e.motion.x - (float)ctx.boxX, y = (float)e.motion.y - (float)ctx.boxY;
+        if (ui.px != x || ui.py != y) {
+          ui.px = x;
+          ui.py = y;
+        }
+      }
+      return;
+    }
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP: {
+      const bool down = e.type == SDL_MOUSEBUTTONDOWN;
+      const bool inUi = editing || menuOpen || in.loose;
+      if (e.button.button == SDL_BUTTON_LEFT) {
+        if (down) {
+          ui.px = (float)e.button.x - (float)ctx.boxX;
+          ui.py = (float)e.button.y - (float)ctx.boxY;
+          if (inUi) {
+            ui.mDown = ui.mPressed = true;
+            return;
+          }
+          if (in.look) in.left = true;
+          else capture(true);
+        } else {
+          in.left = false;
+          if (ui.mDown) {
+            ui.mDown = false;
+            ui.mReleased = true;
+          }
+        }
+      } else if (e.button.button == SDL_BUTTON_RIGHT) {
+        if (down) {
+          if (menuOpen) return;
+          if (editing) {
+            in.turn = true;
+            return;
+          }
+          if (in.look) in.right = true;
+        } else {
+          in.right = false;
+          in.turn = false;
+        }
+      } else if (e.button.button == SDL_BUTTON_MIDDLE) {
+        in.use = down && in.look && !editing && !menuOpen;
+      }
+      return;
+    }
+    case SDL_MOUSEWHEEL: in.wheel += (float)e.wheel.y; return;
+    default: break;
+  }
+}
+#endif

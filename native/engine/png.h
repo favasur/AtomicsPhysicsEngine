@@ -55,3 +55,9 @@ static void writePng(const platform::Path& path, const uint8_t* px, uint32_t w, 
   chunk("IEND", {});
   fclose(f);
 }
+
+#ifndef _WIN32
+static void writePng(const std::wstring& path, const uint8_t* px, uint32_t w, uint32_t h) {
+  writePng(platform::pathOf(path), px, w, h);
+}
+#endif
