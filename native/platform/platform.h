@@ -347,11 +347,11 @@ inline bool canWriteDirectory(const Path& dir) {
 #ifndef _WIN32
 // POSIX wstring adapters: shared engine code still names paths with wchar_t strings. Backslashes are separators.
 inline FILE* fopen(const std::wstring& p, const char* mode) { return fopen(pathOf(p), mode); }
-inline bool exists(const std::wstring& p) { return exists(pathOf(p)); }
+inline bool exists(const std::wstring& p) { return ::platform::exists(platform::pathOf(p)); }
 inline void createDirectory(const std::wstring& p) { createDirectory(pathOf(p)); }
 inline bool removeFile(const std::wstring& p) { return removeFile(pathOf(p)); }
 inline bool replaceFile(const std::wstring& from, const std::wstring& to) { return replaceFile(pathOf(from), pathOf(to)); }
-inline Path absolute(const std::wstring& p) { return absolute(pathOf(p)); }
+inline Path absolute(const std::wstring& p) { return ::platform::absolute(platform::pathOf(p)); }
 inline void openExternal(const std::wstring& p) { openExternal(pathOf(p)); }
 inline bool canWriteDirectory(const std::wstring& p) { return canWriteDirectory(pathOf(p)); }
 #endif
