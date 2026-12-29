@@ -14,14 +14,33 @@ mkdir -p "$root/lib"
 cp "$binary" "$root/AtomicsEngine"
 cp native/sound/real.pack "$root/"
 
+# Directories searched for @rpath libraries copied out of Homebrew packages.
+search="$(dirname "$binary")"
+add_search() {
+  case " $search " in
+    *" $1 "*) ;;
+    *) search="$search $1" ;;
+  esac
+}
+
+copy_lib() {
+  src=$1
+  base=$2
+  add_search "$(dirname "$src")"
+  if [ ! -f "$root/lib/$base" ]; then
+    cp -L "$src" "$root/lib/$base"
+    chmod u+w "$root/lib/$base"
+    install_name_tool -id "@rpath/$base" "$root/lib/$base" 2>/dev/null || true
+  fi
+}
+
 if [ -n "${MOLTENVK_LIB:-}" ] && [ -f "$MOLTENVK_LIB" ]; then
-  cp -L "$MOLTENVK_LIB" "$root/lib/libMoltenVK.dylib"
-  chmod u+w "$root/lib/libMoltenVK.dylib"
-  install_name_tool -id "@rpath/libMoltenVK.dylib" "$root/lib/libMoltenVK.dylib" 2>/dev/null || true
+  copy_lib "$MOLTENVK_LIB" "libMoltenVK.dylib"
 fi
 
 # Copy the non-system libraries that the program and the copied libraries need,
-# and rewrite their absolute install names to @rpath.
+# and rewrite absolute install names to @rpath. Homebrew often links libraries
+# with @rpath dependencies; resolve those from the source directories as well.
 changed=1
 while [ "$changed" -eq 1 ]; do
   changed=0
@@ -30,16 +49,33 @@ while [ "$changed" -eq 1 ]; do
     deps=$(otool -L "$file" | tail -n +2 | awk '{print $1}')
     for dep in $deps; do
       case "$dep" in
-        /usr/lib/*|/System/Library/*|@executable_path/*|@loader_path/*|@rpath/*) continue ;;
+        /usr/lib/*|/System/Library/*|@executable_path/*|@loader_path/*) continue ;;
+        @rpath/*)
+          base=$(basename "$dep")
+          if [ -f "$root/lib/$base" ]; then continue; fi
+          found=""
+          for dir in $search /opt/homebrew/lib /opt/homebrew/opt/*/lib /usr/local/lib /usr/local/opt/*/lib; do
+            if [ -f "$dir/$base" ]; then
+              found="$dir/$base"
+              break
+            fi
+          done
+          if [ -z "$found" ]; then
+            echo "packaging: missing @rpath dependency $dep needed by $file" >&2
+            exit 1
+          fi
+          copy_lib "$found" "$base"
+          changed=1
+          ;;
+        *)
+          base=$(basename "$dep")
+          if [ ! -f "$root/lib/$base" ]; then
+            copy_lib "$dep" "$base"
+            changed=1
+          fi
+          install_name_tool -change "$dep" "@rpath/$base" "$file" 2>/dev/null || true
+          ;;
       esac
-      base=$(basename "$dep")
-      if [ ! -f "$root/lib/$base" ]; then
-        cp -L "$dep" "$root/lib/$base"
-        chmod u+w "$root/lib/$base"
-        install_name_tool -id "@rpath/$base" "$root/lib/$base" 2>/dev/null || true
-        changed=1
-      fi
-      install_name_tool -change "$dep" "@rpath/$base" "$file" 2>/dev/null || true
     done
   done
 done
