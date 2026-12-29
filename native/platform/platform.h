@@ -347,13 +347,21 @@ inline bool canWriteDirectory(const Path& dir) {
 #ifndef _WIN32
 // POSIX wstring adapters: shared engine code still names paths with wchar_t strings. Backslashes are separators.
 inline FILE* fopen(const std::wstring& p, const char* mode) { return fopen(pathOf(p), mode); }
+inline FILE* fopen(const wchar_t* p, const char* mode) { return fopen(std::wstring(p), mode); }
 inline bool exists(const std::wstring& p) { return ::platform::exists(platform::pathOf(p)); }
+inline bool exists(const wchar_t* p) { return exists(std::wstring(p)); }
 inline void createDirectory(const std::wstring& p) { createDirectory(pathOf(p)); }
+inline void createDirectory(const wchar_t* p) { createDirectory(std::wstring(p)); }
 inline bool removeFile(const std::wstring& p) { return removeFile(pathOf(p)); }
+inline bool removeFile(const wchar_t* p) { return removeFile(std::wstring(p)); }
 inline bool replaceFile(const std::wstring& from, const std::wstring& to) { return replaceFile(pathOf(from), pathOf(to)); }
+inline bool replaceFile(const wchar_t* from, const wchar_t* to) { return replaceFile(std::wstring(from), std::wstring(to)); }
 inline Path absolute(const std::wstring& p) { return ::platform::absolute(platform::pathOf(p)); }
+inline Path absolute(const wchar_t* p) { return absolute(std::wstring(p)); }
 inline void openExternal(const std::wstring& p) { openExternal(pathOf(p)); }
+inline void openExternal(const wchar_t* p) { openExternal(std::wstring(p)); }
 inline bool canWriteDirectory(const std::wstring& p) { return canWriteDirectory(pathOf(p)); }
+inline bool canWriteDirectory(const wchar_t* p) { return canWriteDirectory(std::wstring(p)); }
 #endif
 
 inline FILE* popenW(const std::wstring& cmd, const char* mode) {
@@ -757,9 +765,33 @@ void cursorInWindow(NativeWindow w, int& x, int& y);
 #define VK_F10 0x79
 #define VK_F11 0x7A
 #define VK_F12 0x7B
-
-// No keyboard state query outside Windows; SDL events feed the input instead.
-inline short GetKeyState(int) { return 0; }
+#define VK_NUMPAD0 0x60
+#define VK_NUMPAD1 0x61
+#define VK_NUMPAD2 0x62
+#define VK_NUMPAD3 0x63
+#define VK_NUMPAD4 0x64
+#define VK_NUMPAD5 0x65
+#define VK_NUMPAD6 0x66
+#define VK_NUMPAD7 0x67
+#define VK_NUMPAD8 0x68
+#define VK_NUMPAD9 0x69
+#define VK_MULTIPLY 0x6A
+#define VK_ADD 0x6B
+#define VK_SUBTRACT 0x6D
+#define VK_DECIMAL 0x6E
+#define VK_DIVIDE 0x6F
+#define VK_OEM_1 0xBA
+#define VK_OEM_PLUS 0xBB
+#define VK_OEM_COMMA 0xBC
+#define VK_OEM_MINUS 0xBD
+#define VK_OEM_PERIOD 0xBE
+#define VK_OEM_2 0xBF
+#define VK_OEM_3 0xC0
+#define VK_OEM_4 0xDB
+#define VK_OEM_5 0xDC
+#define VK_OEM_6 0xDD
+#define VK_OEM_7 0xDE
+#define VK_OEM_8 0xDF
 #endif
 
 // ---- dynamic loading
@@ -838,3 +870,8 @@ inline bool loadVulkanRuntime() {
 }
 
 }  // namespace platform
+
+#ifndef _WIN32
+// No keyboard state query outside Windows; SDL events feed the input instead.
+inline short GetKeyState(int) { return 0; }
+#endif

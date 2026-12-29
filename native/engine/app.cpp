@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <semaphore>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>

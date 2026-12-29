@@ -241,7 +241,7 @@ struct Survival {
     bool carved;
     float seconds;
     const char* what;
-    int where = HANDS;
+    int where;
   };
 
   // makes from PIECE on: a piece to be placed, PIECE and its shape
@@ -325,24 +325,24 @@ struct Survival {
 
   static constexpr int OWN = 34, RECIPES = OWN + HOME_KINDS;
   static constexpr Recipe OWN_BOOK[OWN] = {
-    { KNIFE, 1, { { FLINT, 1 }, { STICK, 1 }, { FIBRE, 1 } }, false, 3, "Cuts reeds and game, carves wood" },
-    { SPEAR, 1, { { STICK, 2 } }, true, 5, "Carved from a stick. LMB thrust, RMB throw" },
-    { AXE, 1, { { STICK, 1 }, { STONE, 2 }, { FIBRE, 2 } }, false, 4, "Fells trees and splits logs" },
-    { PICK, 1, { { STICK, 2 }, { STONE, 3 }, { FIBRE, 3 } }, false, 4, "Breaks rock, copper ore and coal" },
-    { BOW, 1, { { STICK, 2 }, { FIBRE, 3 } }, true, 6, "Hold LMB to draw, let go to shoot" },
-    { ARROW, 4, { { STICK, 2 }, { FLINT, 1 }, { FEATHER, 1 } }, true, 4, "Four of them" },
-    { TORCH, 1, { { STICK, 1 }, { FIBRE, 2 } }, false, 2, "Light for the caves. Burns five minutes" },
-    { TORCH, 3, { { STICK, 3 }, { COAL, 1 } }, false, 3, "Three, with coal" },
-    { ROD, 1, { { STICK, 2 }, { FIBRE, 3 } }, true, 4, "LMB casts at the water, LMB again when it bites" },
-    { FIREPLACE, 1, { { STICK, 4 }, { STONE, 4 } }, false, 0, "Roasts meat, gives light, turns logs into charcoal" },
-    { FLOOR, 1, { { LOG, 3 } }, false, 0, "3 x 3 m. The first one sets the grid of the house" },
-    { WALL, 1, { { LOG, 4 }, { FIBRE, 1 } }, false, 0, "Snaps to the edge of a floor" },
-    { DOOR, 1, { { LOG, 3 }, { FIBRE, 1 } }, false, 0, "A wall with a way through" },
-    { ROOF, 1, { { LOG, 2 }, { STICK, 4 }, { FIBRE, 2 } }, false, 0, "Snaps on top of walls" },
+    { KNIFE, 1, { { FLINT, 1 }, { STICK, 1 }, { FIBRE, 1 } }, false, 3, "Cuts reeds and game, carves wood", HANDS },
+    { SPEAR, 1, { { STICK, 2 } }, true, 5, "Carved from a stick. LMB thrust, RMB throw", HANDS },
+    { AXE, 1, { { STICK, 1 }, { STONE, 2 }, { FIBRE, 2 } }, false, 4, "Fells trees and splits logs", HANDS },
+    { PICK, 1, { { STICK, 2 }, { STONE, 3 }, { FIBRE, 3 } }, false, 4, "Breaks rock, copper ore and coal", HANDS },
+    { BOW, 1, { { STICK, 2 }, { FIBRE, 3 } }, true, 6, "Hold LMB to draw, let go to shoot", HANDS },
+    { ARROW, 4, { { STICK, 2 }, { FLINT, 1 }, { FEATHER, 1 } }, true, 4, "Four of them", HANDS },
+    { TORCH, 1, { { STICK, 1 }, { FIBRE, 2 } }, false, 2, "Light for the caves. Burns five minutes", HANDS },
+    { TORCH, 3, { { STICK, 3 }, { COAL, 1 } }, false, 3, "Three, with coal", HANDS },
+    { ROD, 1, { { STICK, 2 }, { FIBRE, 3 } }, true, 4, "LMB casts at the water, LMB again when it bites", HANDS },
+    { FIREPLACE, 1, { { STICK, 4 }, { STONE, 4 } }, false, 0, "Roasts meat, gives light, turns logs into charcoal", HANDS },
+    { FLOOR, 1, { { LOG, 3 } }, false, 0, "3 x 3 m. The first one sets the grid of the house", HANDS },
+    { WALL, 1, { { LOG, 4 }, { FIBRE, 1 } }, false, 0, "Snaps to the edge of a floor", HANDS },
+    { DOOR, 1, { { LOG, 3 }, { FIBRE, 1 } }, false, 0, "A wall with a way through", HANDS },
+    { ROOF, 1, { { LOG, 2 }, { STICK, 4 }, { FIBRE, 2 } }, false, 0, "Snaps on top of walls", HANDS },
     // by hand
-    { CLUB, 1, { { LOG, 1 } }, true, 6, "Carved from a log. Slow, and it hits hard" },
-    { ROPE, 1, { { FIBRE, 3 } }, false, 3, "Twisted fibre: binds better tools" },
-    { ARROW, 4, { { STICK, 2 }, { BONE, 1 }, { FEATHER, 1 } }, true, 4, "Four, with points of bone" },
+    { CLUB, 1, { { LOG, 1 } }, true, 6, "Carved from a log. Slow, and it hits hard", HANDS },
+    { ROPE, 1, { { FIBRE, 3 } }, false, 3, "Twisted fibre: binds better tools", HANDS },
+    { ARROW, 4, { { STICK, 2 }, { BONE, 1 }, { FEATHER, 1 } }, true, 4, "Four, with points of bone", HANDS },
     // the workbench
     { PLANK, 4, { { LOG, 1 } }, false, 3, "Split with an axe", BENCH },
     { HAMMER, 1, { { COPPER, 1 }, { STICK, 1 }, { ROPE, 1 } }, false, 5, "For the anvil, where iron is shaped", BENCH },
