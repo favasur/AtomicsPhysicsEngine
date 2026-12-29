@@ -264,7 +264,7 @@ inline Path executablePath() {
   std::string buf(size, '\0');
   if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
   buf.resize(std::strlen(buf.c_str()));
-  return absolute(Path(buf));
+  return ::platform::absolute(Path(buf));
 #else
   std::error_code e;
   Path p = std::filesystem::read_symlink("/proc/self/exe", e);
@@ -349,7 +349,7 @@ inline bool canWriteDirectory(const Path& dir) {
 inline FILE* fopen(const std::wstring& p, const char* mode) { return fopen(pathOf(p), mode); }
 inline FILE* fopen(const wchar_t* p, const char* mode) { return fopen(std::wstring(p), mode); }
 inline bool exists(const std::wstring& p) { return ::platform::exists(platform::pathOf(p)); }
-inline bool exists(const wchar_t* p) { return exists(std::wstring(p)); }
+inline bool exists(const wchar_t* p) { return ::platform::exists(std::wstring(p)); }
 inline void createDirectory(const std::wstring& p) { createDirectory(pathOf(p)); }
 inline void createDirectory(const wchar_t* p) { createDirectory(std::wstring(p)); }
 inline bool removeFile(const std::wstring& p) { return removeFile(pathOf(p)); }
@@ -357,7 +357,7 @@ inline bool removeFile(const wchar_t* p) { return removeFile(std::wstring(p)); }
 inline bool replaceFile(const std::wstring& from, const std::wstring& to) { return replaceFile(pathOf(from), pathOf(to)); }
 inline bool replaceFile(const wchar_t* from, const wchar_t* to) { return replaceFile(std::wstring(from), std::wstring(to)); }
 inline Path absolute(const std::wstring& p) { return ::platform::absolute(platform::pathOf(p)); }
-inline Path absolute(const wchar_t* p) { return absolute(std::wstring(p)); }
+inline Path absolute(const wchar_t* p) { return ::platform::absolute(std::wstring(p)); }
 inline void openExternal(const std::wstring& p) { openExternal(pathOf(p)); }
 inline void openExternal(const wchar_t* p) { openExternal(std::wstring(p)); }
 inline bool canWriteDirectory(const std::wstring& p) { return canWriteDirectory(pathOf(p)); }
