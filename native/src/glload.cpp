@@ -24,10 +24,22 @@ bool glLoadAll() {
   bool ok = true;
 #ifdef _WIN32
 #define GLLOAD(ret, name, ...) name = (PFN_##name)getProc(#name); if (!name) { OutputDebugStringA("missing " #name "\n"); ok = false; }
-#else
-#define GLLOAD(ret, name, ...) name = (PFN_##name)getProc(#name); if (!name) { SDL_Log("missing %s", #name); ok = false; }
-#endif
   GLFUNCS(GLLOAD)
 #undef GLLOAD
+#elif defined(__APPLE__)
+  // macOS OpenGL 4.1 has no compute or 4.3+ buffer calls; the menu only needs the 4.1 subset.
+#define GLLOAD(ret, name, ...) name = (PFN_##name)getProc(#name); if (!name) SDL_Log("missing %s", #name);
+  GLFUNCS(GLLOAD)
+#undef GLLOAD
+  ok = glGenBuffers && glBindBuffer && glBufferData && glGenVertexArrays && glBindVertexArray &&
+       glEnableVertexAttribArray && glVertexAttribPointer && glCreateShader && glShaderSource && glCompileShader &&
+       glGetShaderiv && glGetShaderInfoLog && glCreateProgram && glAttachShader && glLinkProgram && glGetProgramiv &&
+       glGetProgramInfoLog && glUseProgram && glDeleteShader && glDeleteProgram && glGetUniformLocation && glUniform1i &&
+       glUniform2f && glActiveTexture;
+#else
+#define GLLOAD(ret, name, ...) name = (PFN_##name)getProc(#name); if (!name) { SDL_Log("missing %s", #name); ok = false; }
+  GLFUNCS(GLLOAD)
+#undef GLLOAD
+#endif
   return ok;
 }

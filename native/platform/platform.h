@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <thread>
 
@@ -851,15 +852,21 @@ inline bool loadVulkanRuntime() {
   static void* h = nullptr;
   if (!h) {
     const Path dir = executableDirectory();
-    const Path bundled = dir / ".." / "Frameworks" / "libMoltenVK.dylib";
-    const std::string beside = (dir / "libMoltenVK.dylib").string();
-    const std::string bundledS = bundled.lexically_normal().string();
-    if (!bundledS.empty()) h = dlopen(bundledS.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!h && !beside.empty()) h = dlopen(beside.c_str(), RTLD_NOW | RTLD_LOCAL);
+    const Path lib = dir / "lib";
+    const Path frameworks = dir / ".." / "Frameworks";
+    for (const Path& p : { lib / "libvulkan.dylib", lib / "libvulkan.1.dylib", lib / "libMoltenVK.dylib",
+                           dir / "libMoltenVK.dylib", frameworks / "libvulkan.dylib",
+                           frameworks / "libvulkan.1.dylib", frameworks / "libMoltenVK.dylib" }) {
+      if (h) break;
+      const std::string s = p.lexically_normal().string();
+      if (!s.empty()) h = dlopen(s.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
   }
   if (!h) h = dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
   if (!h) h = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
   if (!h) h = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
+  // The program is linked to the Vulkan library, so the symbols can already be loaded.
+  if (!h && dlsym(RTLD_DEFAULT, "vkCreateInstance")) return true;
   return h != nullptr;
 #else
   static void* h = nullptr;

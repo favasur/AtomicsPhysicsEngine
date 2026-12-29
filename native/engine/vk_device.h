@@ -126,12 +126,17 @@ private:
     app.pApplicationName = "Atomics Physics Engine";
     app.apiVersion = VK_API_VERSION_1_3;
     const char* layer = "VK_LAYER_KHRONOS_validation";
+    const Extensions have =
+        listOf<VkExtensionProperties>([](auto n, auto to) { vkEnumerateInstanceExtensionProperties(nullptr, n, to); });
     Names ext = { VK_KHR_SURFACE_EXTENSION_NAME, platform::vulkanSurfaceExtension() };
+    bool portability = false;
 #ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
-    if (platform::vulkanPortabilityEnumeration()) ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    if (platform::vulkanPortabilityEnumeration() && has(have, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+      ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+      portability = true;
+    }
 #endif
-    addKnown(ext, forDlss,
-             listOf<VkExtensionProperties>([](auto n, auto to) { vkEnumerateInstanceExtensionProperties(nullptr, n, to); }));
+    addKnown(ext, forDlss, have);
     VkDebugUtilsMessengerCreateInfoEXT dm{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
     dm.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
     dm.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
@@ -147,7 +152,7 @@ private:
     }
     ic.enabledExtensionCount = (uint32_t)ext.size();
     ic.ppEnabledExtensionNames = ext.data();
-    if (platform::vulkanPortabilityEnumeration()) ic.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    if (portability) ic.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     ok(vkCreateInstance(&ic, nullptr, &inst), "vkCreateInstance");
     if (validate) {
       VkDebugUtilsMessengerEXT h;
@@ -237,9 +242,8 @@ private:
 
     Names ext = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     if (coarse) ext.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
-#ifdef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
-    if (has(have, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) ext.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
-#endif
+    // Newer Vulkan headers no longer define this extension name, but some portability drivers still advertise it.
+    if (has(have, "VK_KHR_portability_subset")) ext.push_back("VK_KHR_portability_subset");
     addKnown(ext, forDlss, have);
 
     VkPhysicalDeviceFaultFeaturesEXT ff{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };

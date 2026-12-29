@@ -1,5 +1,5 @@
-// Atomics Physics Engine on Linux: the SDL2 window, the OpenGL start menu and the test runs. The planet itself is
-// beach/app.cpp, which draws with Vulkan in the same window; this file draws the menu with OpenGL.
+// Atomics Physics Engine on Linux and macOS: the SDL2 window, the OpenGL start menu and the test runs. The planet itself is
+// engine/app.cpp, which draws with Vulkan in the same window (a Metal subview on macOS); this file draws the menu with OpenGL.
 #include "glload.h"
 #include "../platform/platform_sdl.h"
 #include "data_dir.h"
@@ -370,9 +370,17 @@ int main(int argc, char** argv) {
     return smoke();
   }
 
+#ifdef __APPLE__
+  // macOS has OpenGL 4.1 core (the menu shaders are GLSL 4.10).
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#else
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
@@ -384,14 +392,22 @@ int main(int argc, char** argv) {
   }
   menuContext = SDL_GL_CreateContext(window);
   if (!menuContext) {
+#ifdef __APPLE__
+    complain("OpenGL 4.1 is not available. Please update macOS.");
+#else
     complain("OpenGL 4.5 is not available. Please install a current graphics driver (Mesa).");
+#endif
     return 1;
   }
   SDL_GL_MakeCurrent(window, menuContext);
   platform::sdl::window = window;
   platform::sdl::gl = menuContext;
   if (!glLoadAll()) {
+#ifdef __APPLE__
+    complain("OpenGL 4.1 is not available. Please update macOS.");
+#else
     complain("OpenGL 4.5 is not available. Please install a current graphics driver (Mesa).");
+#endif
     return 1;
   }
   SDL_GL_SetSwapInterval(testRun ? 0 : 1);

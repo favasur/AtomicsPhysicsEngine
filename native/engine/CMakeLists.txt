@@ -1,8 +1,10 @@
-# Linux engine target. Windows keeps using native/build.bat.
+# Linux and macOS engine target. Windows keeps using native/build.bat.
+include(CheckCXXCompilerFlag)
 find_package(Vulkan REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 pkg_check_modules(SDL2_IMAGE REQUIRED IMPORTED_TARGET SDL2_image)
 pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
@@ -44,16 +46,31 @@ set_source_files_properties("${ENGINE_GEN}/native_resources.cpp" PROPERTIES GENE
 
 add_custom_target(EngineShaders DEPENDS "${ENGINE_GEN}/shaders.h")
 
-add_executable(AtomicsEngine
+set(ATOMICS_ENGINE_SOURCES
   app.cpp
   ../src/main_linux.cpp
   ../src/glload.cpp
   "${ENGINE_GEN}/native_resources.cpp"
 )
+set(ATOMICS_MAC_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../platform/platform_mac.mm")
+if(APPLE)
+  list(APPEND ATOMICS_ENGINE_SOURCES "${ATOMICS_MAC_SOURCE}")
+endif()
+
+add_executable(AtomicsEngine ${ATOMICS_ENGINE_SOURCES})
 add_dependencies(AtomicsEngine EngineShaders)
 
 target_compile_features(AtomicsEngine PRIVATE cxx_std_20)
+set_target_properties(AtomicsEngine PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(APPLE)
+  set_target_properties(AtomicsEngine PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+  set_source_files_properties("${ATOMICS_MAC_SOURCE}" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
 target_compile_options(AtomicsEngine PRIVATE -O2 -ffp-contract=off -fno-fast-math)
+check_cxx_compiler_flag("-ffp-model=precise" ATOMICS_HAVE_FP_MODEL)
+if(ATOMICS_HAVE_FP_MODEL)
+  target_compile_options(AtomicsEngine PRIVATE -ffp-model=precise)
+endif()
 target_include_directories(AtomicsEngine PRIVATE
   "${ENGINE_GEN}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../platform"
@@ -66,10 +83,21 @@ target_link_libraries(AtomicsEngine PRIVATE
   PkgConfig::SDL2
   PkgConfig::SDL2_IMAGE
   PkgConfig::FREETYPE
-  ${CMAKE_DL_LIBS}
-  pthread
-  m
+  Threads::Threads
 )
+if(APPLE)
+  target_link_libraries(AtomicsEngine PRIVATE
+    "-framework Cocoa"
+    "-framework QuartzCore"
+    "-framework Metal"
+    "-framework Foundation"
+  )
+else()
+  target_link_libraries(AtomicsEngine PRIVATE
+    ${CMAKE_DL_LIBS}
+    m
+  )
+endif()
 
 add_custom_command(TARGET AtomicsEngine POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
