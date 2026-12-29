@@ -14,7 +14,7 @@ A whole planet, drawn and simulated by its own Vulkan engine, near photo realism
 - No hitching: what takes long is spread over frames or done beside them.
 - Work is only left out where nobody can see the difference.
 - Every litre of ground and water is accounted for; the checks weigh it.
-- Checks: `AtomicsVoxelEngine.exe --beach-shot <name>` writes `docs/<name>.txt` and pictures. The names are in `runTests` in `main.cpp`. Run one at a time.
+- Checks: `AtomicsEngine.exe --beach-shot <name>` writes `docs/<name>.txt` and pictures. The names are in `runTests` in `main.cpp`. Run one at a time.
 
 ## The ground and the hands
 
@@ -56,7 +56,7 @@ A whole globe of 600 km radius by default (radius is chosen for new sandbox worl
 ## Props and sky (2026-12-16)
 
 - Bucket, cup, stick, crate, shovel and can are code: their shapes in `shaders/things.glsl`, what they are made of in `shaders/thinglook.glsl`. Physics uses the simple shapes in `bodies.glsl`. `--beach-shot terrain things` pictures them all.
-- The dive (`dive.h`, `dive.inc`, `shaders/dive.frag`): point at anything and shrink into it, in voxels that are always a power of two times the Planck length, down to one. No voxel is stored; each is a formula, asked only where a ray passes. The world stands still meanwhile. From the nucleus down it is a picture, not physics, and the words on screen say so.
+- The dive (`dive.h`, `dive.inc`, `shaders/dive.frag`): point at anything and shrink into it, in columns that are always a power of two times the Planck length, down to one. No column is stored; each is a formula, asked only where a ray passes. The world stands still meanwhile. From the nucleus down it is a picture, not physics, and the words on screen say so.
 - Clouds have a body when you look from below 700 m (`sky.comp` k = 5, a sixteenth of the sky per frame). Higher up they fade to the flat ones, which are also what you see from space. Their shade on the land comes from a map made every frame (k = 4, `cloudLight()`).
 - `mist()` in `view.glsl`: low haze, thickest while the sun is low.
 - `upscale.comp` k = 2 works out ambient occlusion, rays of light and mirror images of the land in water and wet sand, at a quarter of the scene's pixels. It only sees what is on the screen.
@@ -241,7 +241,7 @@ What holds the code back, most important first: the land's formulas exist twice,
 - **Beside the program** there must be `shaderc_shared.dll`, `nvngx_dlss.dll` and Microsoft's `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`; `build.bat` puts them there.
 - Windows 10 and 11, 64 bit. Tried on Windows 10 only.
 
-## The card that hangs, Survival and the voxel planets (2026-12-23)
+## The card that hangs, Survival and the column planets (2026-12-23)
 
 - **What the crash report of an RTX 5060 Ti said** (driver 621, release 1.6, VkResult -4): only addresses of kind 4, which are places in a shader. On the RTX 3050 a wild address gives kinds 6 and 1, and an endless loop gives kind 4 alone. So a shader hung, and no memory was misused; Windows gives the card up after two seconds. The same is likely, not proven, for the AMD reports.
 - **The most likely place** is `tiles.comp`: every thread of a group looked for itself whether the tile slept, and left before a `barrier()` if so. If they do not agree, the rest wait for ever. **Never `return` before a `barrier()` on something each thread has read by itself**: let one thread read it into a `shared` variable. This was repaired but not tried on a card that crashed.
@@ -249,7 +249,7 @@ What holds the code back, most important first: the land's formulas exist twice,
 - **The flight recorder lied**: `begin()` did not look at what `vkWaitForFences` returned, so the notes of the guilty frame were written over by the next one and every pass read "not begun". Now the pass is marked "WAS AT WORK".
 - **After a second crash** (`lookBack` in `vk_flight.h`) the game leaves out the long shaders for land, bodies and trees (`detailed` in `beach.h`). A crash file from another build is renamed to `crash_old.txt` and no longer heeded.
 - **Survival** (`survival.h`, `survival.inc`, `survival_play.inc`, `cave.h`): the same engine and shaders on a planet of 3 km radius; `Game::mode()` swaps the planet's numbers and the saves. Its things are distance functions drawn in boxes (`gear.vert`, `gear.frag`, `life.glsl`, `carve.glsl`), handed over every frame in `GEAR`. Inside a cave (`cave.frag`) nothing of the world outside is simulated or drawn. It never goes past the High preset and lowers its own render scale to hold about 66 frames a second.
-- **Rime and Ember** (`vox*.glsl`, `vox.frag`, `voxfar.frag`): columns of voxels at eight levels of size, walked by a ray.
+- **Rime and Ember** (`block*.glsl`, `block.frag`, `blockfar.frag`): columns of columns at eight levels of size, walked by a ray.
 - Tests: `--beach-shot terrain survival` with `land`, `play`, `quick`, `carve`, `fish`, `sites`, `cave`, `cost`, `owner`; `--beach-shot terrain worlds` with `walk`, `fly`, `space`; `--beach-shot menu modes`.
 
 ## Vulkan, DirectX 12 and OpenGL

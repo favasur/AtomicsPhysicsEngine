@@ -66,7 +66,7 @@ jobs:
           if-no-files-found: error
           path: |
             Play.bat
-            native/bin/AtomicsVoxelEngine.exe
+            native/bin/AtomicsEngine.exe
             native/bin/*.dll
 
   sandbox:
@@ -85,3 +85,30 @@ jobs:
 
       - name: Run the sandbox tests
         run: ctest --test-dir build-sandbox -C Release --output-on-failure
+
+  sandbox-matrix:
+    name: Sandbox (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows-x64
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: macos-latest
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Configure the sandbox
+        run: cmake --preset ${{ matrix.target }}
+
+      - name: Build the sandbox
+        run: cmake --build --preset ${{ matrix.target }}
+
+      - name: Run the sandbox tests
+        run: ctest --preset ${{ matrix.target }}

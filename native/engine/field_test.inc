@@ -37,7 +37,7 @@ std::string testFields(void (*pump)()) {
     note("  %s: %.1f ms a frame\n", what,
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40);
   };
-  const bool every = !wcsstr(GetCommandLineW(), L" beach") && !wcsstr(GetCommandLineW(), L" fields");
+  const bool every = !wcsstr(platform::commandLineC(), L" beach") && !wcsstr(platform::commandLineC(), L" fields");
   const D3 home = G.home[1];
   D3 cx, cz;
   planet::Chart::of(home).axes(home, cx, cz);
@@ -66,7 +66,7 @@ std::string testFields(void (*pump)()) {
     G.W.chart.at(to, x, z);
     G.lookAt(G.eye, { (float)x, float(planet::height(to) - G.W.datum + aim), (float)z });
   };
-  if (every || wcsstr(GetCommandLineW(), L" beach")) {
+  if (every || wcsstr(platform::commandLineC(), L" beach")) {
     run(100);
 
     struct Log {
@@ -196,7 +196,7 @@ std::string testFields(void (*pump)()) {
     note("  walked for %.1f s, now %.2f m from its middle\n", f / 60.f, apart(G.under(), k3.n));
     say("it wakes when you walk into it", logs().size() > n);
   }
-  if (every || wcsstr(GetCommandLineW(), L" fields")) {
+  if (every || wcsstr(platform::commandLineC(), L" fields")) {
     auto crop = [](D3 p) {
       const double a[3] = { std::fabs(p.x), std::fabs(p.y), std::fabs(p.z) }, v[3] = { p.x, p.y, p.z };
       const int ax = a[0] >= a[1] && a[0] >= a[2] ? 0 : a[1] >= a[2] ? 1 : 2;

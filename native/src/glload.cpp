@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #include "glload.h"
 
 #define GLDEF(ret, name, ...) PFN_##name name = nullptr;
@@ -20,3 +21,4 @@ bool glLoadAll() {
 #undef GLLOAD
   return ok;
 }
+#endif  // _WIN32

@@ -28,10 +28,8 @@ struct Builder {
   // as many at a time as half the processors, and as the free memory holds: eight long shaders at once took 16 GB
   void start(Flight& made_) {
     made = &made_;
-    began = kept = GetTickCount64();
-    MEMORYSTATUSEX m{ sizeof m };
-    GlobalMemoryStatusEx(&m);
-    const int fit = int(m.ullAvailPhys / 1'900'000'000),
+    began = kept = platform::monotonicMilliseconds();
+    const int fit = int(platform::availablePhysicalMemoryBytes() / 1'900'000'000),
               n = std::clamp(std::min((int)std::thread::hardware_concurrency() / 2, fit), 1, 8);
     for (int i = 0; i < n; i++) std::thread([this] { work(); }).detach();
   }
@@ -77,25 +75,25 @@ private:
   std::vector<Done> fresh;
   std::string error, times;
   Flight* made = nullptr;
-  ULONGLONG began = 0, kept = 0;
+  uint64_t began = 0, kept = 0;
 
   void work() {
     for (int w : { NEEDED, LATER }) {
       // the game is running by now, and it comes first
-      if (w == LATER) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+      if (w == LATER) platform::setCurrentThreadPriority(platform::ThreadPriority::Lowest);
       for (int i; (i = next[w]++) < (int)jobs[w].size();) one(jobs[w][i], w);
     }
   }
 
   void one(const Job& j, int w) {
-    const ULONGLONG from = GetTickCount64();
+    const uint64_t from = platform::monotonicMilliseconds();
     VkPipeline p = VK_NULL_HANDLE;
     std::string wrong;
     Pipelines::making = j.name;
     try {
       p = j.make();
     } catch (const std::exception& e) { wrong = std::string(j.name) + ": " + e.what(); }
-    const ULONGLONG till = GetTickCount64();
+    const uint64_t till = platform::monotonicMilliseconds();
     bool save = false;
     {
       std::lock_guard lock(m);

@@ -1,6 +1,7 @@
 // The window surface, the card, its queues and the device.
 #pragma once
 #include "vk_barrier.h"
+#include "../platform/platform_vulkan.h"
 #include "dlss.h"
 #include "dx12.h"
 #include "gl.h"
@@ -98,9 +99,11 @@ struct Device {
     return VK_FALSE;
   }
 
-  void openDevice(HINSTANCE hi, HWND hw, bool validate) {
+  void openDevice(platform::NativeInstance hi, platform::NativeWindow hw, bool validate) {
     Names dlssInstance, dlssDevice;
+#ifdef ATOMICS_DLSS
     if (realVulkan()) Dlss::wants(dlssInstance, dlssDevice);
+#endif
     checking = validate && realVulkan();
     makeInstance(dlssInstance, checking);
     makeSurface(hi, hw);
@@ -123,7 +126,7 @@ private:
     app.pApplicationName = "Atomics Physics Engine";
     app.apiVersion = VK_API_VERSION_1_3;
     const char* layer = "VK_LAYER_KHRONOS_validation";
-    Names ext = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+    Names ext = { VK_KHR_SURFACE_EXTENSION_NAME, platform::vulkanSurfaceExtension() };
     addKnown(ext, forDlss,
              listOf<VkExtensionProperties>([](auto n, auto to) { vkEnumerateInstanceExtensionProperties(nullptr, n, to); }));
     VkDebugUtilsMessengerCreateInfoEXT dm{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
@@ -141,6 +144,7 @@ private:
     }
     ic.enabledExtensionCount = (uint32_t)ext.size();
     ic.ppEnabledExtensionNames = ext.data();
+    if (platform::vulkanPortabilityEnumeration()) ic.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     ok(vkCreateInstance(&ic, nullptr, &inst), "vkCreateInstance");
     if (validate) {
       VkDebugUtilsMessengerEXT h;
@@ -149,11 +153,8 @@ private:
     }
   }
 
-  void makeSurface(HINSTANCE hi, HWND hw) {
-    VkWin32SurfaceCreateInfoKHR sc{ VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
-    sc.hinstance = hi;
-    sc.hwnd = hw;
-    ok(vkCreateWin32SurfaceKHR(inst, &sc, nullptr, &surf), "surface");
+  void makeSurface(platform::NativeInstance hi, platform::NativeWindow hw) {
+    ok(platform::createVulkanSurface(inst, hi, hw, &surf), "surface");
   }
 
   // the first queue family that does graphics, compute and presenting; -1: none
@@ -229,6 +230,10 @@ private:
 
     Names ext = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     if (coarse) ext.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+#ifdef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
+    if (platform::vulkanNeedsPortabilitySubset() && has(have, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
+      ext.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+#endif
     addKnown(ext, forDlss, have);
 
     VkPhysicalDeviceFaultFeaturesEXT ff{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };

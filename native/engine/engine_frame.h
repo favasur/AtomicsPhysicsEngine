@@ -467,11 +467,11 @@ inline void Beach::prepareDrawing(VkCommandBuffer c, const Now& now) {
   if (!inside.on && !inCave) {
     if (planet::columnWorld()) {
       // columns that have come near: each level by itself, then the highest of every 8 x 8
-      const uint32_t all = world->voxNew;
+      const uint32_t all = world->blockNew;
       for (uint32_t pass_ : { 0u, 32u })
         for (uint32_t k = 0; k < 24; k++)
-          if (all >> k & 1) pass(c, voxC, pass_ + k, pass_ ? 8 : 64, pass_ ? 8 : 64, 1, STEP, k == 23 || !(all >> (k + 1)));
-      world->voxFilled(pg);
+          if (all >> k & 1) pass(c, blockC, pass_ + k, pass_ ? 8 : 64, pass_ ? 8 : 64, 1, STEP, k == 23 || !(all >> (k + 1)));
+      world->blockFilled(pg);
     }
     // the land mesh first: it tells which trees stand behind a hill
     if (!planet::columnWorld()) pass(c, rings, 0, (SEG + 1 + 63) / 64, ringCount() + 1);
@@ -548,7 +548,7 @@ inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
   // the far rings with a shader that need not know what the land is made of (surffar.frag)
   const uint32_t rings_ = ringCount(), close = under ? rings_ : surface[0] ? std::min(closeRings(), rings_) : 0;
   if (planet::columnWorld()) {
-    if (const VkPipeline p = pg.alt > 5200 ? voxFar : voxDraw) {
+    if (const VkPipeline p = pg.alt > 5200 ? blockFar : blockDraw) {
       vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
       vkCmdDraw(c, 3, 1, 0, 0);
     }
@@ -640,7 +640,7 @@ inline void Beach::drawPacked(VkCommandBuffer c, const Now& now) {
   drawGear(c, packDraw.gear);
   if (profile) vk->stamp(c);
   if (planet::columnWorld()) {
-    use(pg.alt > 5200 ? packDraw.voxFar : packDraw.vox);
+    use(pg.alt > 5200 ? packDraw.blockFar : packDraw.block);
     vkCmdDraw(c, 3, 1, 0, 0);
   } else {
     const uint32_t rings_ = ringCount(), close = std::min(closeRings(), rings_);

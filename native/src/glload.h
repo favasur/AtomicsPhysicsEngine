@@ -1,4 +1,4 @@
-// AtomicsColumnEngine native — minimal OpenGL 4.5 core loader (no third-party loader).
+// Atomics Physics Engine native — minimal OpenGL 4.5 core loader (no third-party loader).
 #pragma once
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

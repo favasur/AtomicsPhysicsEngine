@@ -1,9 +1,12 @@
 // Which shader pack is used: packs for Iris and OptiFine lie in the folder shaderpacks, next to Play.bat, as they were
 // downloaded. The settings pages of the start menu and of the Esc menu choose one; the game reads it (beach/pack/).
 #pragma once
-#include <windows.h>
+#include "../platform/platform.h"
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 #include <algorithm>
+#include <cwctype>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -26,9 +29,21 @@ struct Choice {
   }
 
   static std::wstring wide(const std::string& s) {
+#ifdef _WIN32
     std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0);
     MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
     return w;
+#else
+    std::wstring w;
+    for (unsigned char c : s) w.push_back(static_cast<wchar_t>(c));
+    return w;
+#endif
+  }
+
+  static bool zipExtension(const std::filesystem::path& p) {
+    std::wstring e = p.extension().wstring();
+    for (wchar_t& c : e) c = static_cast<wchar_t>(std::towlower(c));
+    return e == L".zip";
   }
 
   std::filesystem::path path() const { return folder / wide(name); }
@@ -38,7 +53,7 @@ struct Choice {
     file = saves / "shaderpack.txt";
     std::error_code e;
     std::filesystem::create_directories(folder, e);
-    if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    if (FILE* f = platform::fopen(file, "rb")) {
       char b[1024];
       std::string* to[2] = { &name, &profile };
       for (std::string* s : to)
@@ -55,7 +70,7 @@ struct Choice {
     there.clear();
     std::error_code e;
     for (auto& x : std::filesystem::directory_iterator(folder, e)) {
-      const bool zip = x.is_regular_file(e) && _wcsicmp(x.path().extension().c_str(), L".zip") == 0;
+      const bool zip = x.is_regular_file(e) && zipExtension(x.path());
       if (zip || std::filesystem::is_directory(x.path() / "shaders", e)) there.push_back(utf8(x.path().filename()));
       else if (x.is_directory(e))  // unpacked into a folder of its own name
         for (auto& y : std::filesystem::directory_iterator(x.path(), e))
@@ -77,7 +92,7 @@ struct Choice {
 
   void save() const {
     if (file.empty()) return;
-    if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    if (FILE* f = platform::fopen(file, "wb")) {
       fprintf(f, "%s\n%s\n", name.c_str(), profile.c_str());
       fclose(f);
     }
@@ -86,15 +101,21 @@ struct Choice {
 
 inline Choice choice;
 
-inline void show(const wchar_t* what) { ShellExecuteW(nullptr, L"open", what, nullptr, nullptr, SW_SHOWNORMAL); }
+inline void show(const std::wstring& what) {
+#ifdef _WIN32
+  ShellExecuteW(nullptr, L"open", what.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+  (void)what;
+#endif
+}
 
 // the page of the settings, in the start menu and in the Esc menu, which draw with different kinds of UI
 template <class U>
 void page(U& ui, bool vulkan) {
   Choice& c = choice;
-  static ULONGLONG looked = 0;
-  if (GetTickCount64() - looked > 1000) {
-    looked = GetTickCount64();
+  static uint64_t looked = 0;
+  if (platform::monotonicMilliseconds() - looked > 1000) {
+    looked = platform::monotonicMilliseconds();
     c.look();
   }
   auto tell = [&](int y, const char* text) {
@@ -136,7 +157,7 @@ void page(U& ui, bool vulkan) {
   if (step("1", "Download a shader pack made for Iris or OptiFine. It comes as a .zip file.", "Find packs", U::LINK))
     show(L"https://modrinth.com/shaders");
   if (step("2", "Put the .zip into the packs folder. Leave it zipped.", "Open packs folder", U::FOLDER))
-    show(c.folder.lexically_normal().c_str());
+    show(c.folder.lexically_normal().wstring());
   step("3", "Click it in the list below. It shows up here by itself.", nullptr, 0);
 
   ui.heading("Your packs");

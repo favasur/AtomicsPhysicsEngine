@@ -1,32 +1,33 @@
-// Where the game keeps what it writes: beside the program, or, when that folder may not be written to (Program Files), in the
-// folder Windows has for the player's own data.
+// Where the game keeps what it writes: beside the program, or, when that folder may not be written to (Program Files),
+// in the folder the OS keeps for the player's own data.
 #pragma once
-#include <windows.h>
-#include <string>
+#include "../platform/platform.h"
 
 struct DataDir {
   // root holds saves, docs and shaderpacks; cache what the drivers made of the shaders
-  std::wstring root, cache;
+  platform::Path root, cache;
 
   DataDir() {
-    wchar_t p[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, p, MAX_PATH);
-    std::wstring s = p;
-    s = s.substr(0, s.find_last_of(L"\\/"));
-    cache = s + L"\\";
-    for (int i = 0; i < 2; i++) s = s.substr(0, s.find_last_of(L"\\/"));  // native\bin
-    root = s;
-    const std::wstring probe = cache + L"can_write.tmp";
-    const HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-      CloseHandle(h);
-      return;
+    const platform::Path exeDir = platform::executableDirectory();
+    cache = exeDir;
+    root = exeDir.parent_path().parent_path();  // native/bin -> project root
+    if (platform::canWriteDirectory(cache)) return;
+#ifdef _WIN32
+    const platform::Path local = platform::environmentPath("LOCALAPPDATA");
+    if (local.empty()) return;
+    root = local / "AtomicsPhysicsEngine";
+#else
+    platform::Path local = platform::environmentPath("XDG_DATA_HOME");
+    if (local.empty()) {
+      const platform::Path home = platform::environmentPath("HOME");
+      if (home.empty()) return;
+      local = home / ".local" / "share";
     }
-    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", p, MAX_PATH)) return;
-    root = std::wstring(p) + L"\\AtomicsPhysicsEngine";
-    CreateDirectoryW(root.c_str(), nullptr);
-    CreateDirectoryW((root + L"\\saves").c_str(), nullptr);
-    cache = root + L"\\";
+    root = local / "AtomicsPhysicsEngine";
+#endif
+    platform::createDirectory(root);
+    platform::createDirectory(root / "saves");
+    cache = root;
   }
 
   static const DataDir& get() {

@@ -8,8 +8,10 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#if defined(_WIN32) && defined(ATOMICS_ENABLE_DLSS)
 #include "nvsdk_ngx_helpers.h"
 #include "nvsdk_ngx_helpers_vk.h"
+#define ATOMICS_DLSS 1
 
 struct Dlss {
   bool ready = false;
@@ -165,3 +167,29 @@ struct Dlss {
     return true;
   }
 };
+
+#else
+
+// Same interface, without the NVIDIA SDK. Non-Windows builds use the engine's own upscaler.
+struct Dlss {
+  bool ready = false;
+  std::string why = "NVIDIA DLSS needs Windows";
+
+  struct Pic {
+    VkImage i;
+    VkImageView v;
+    VkFormat f;
+    VkImageAspectFlags as;
+    uint32_t w, h;
+  };
+
+  static void wants(std::vector<const char*>&, std::vector<const char*>&) {}
+  void start(VkInstance, VkPhysicalDevice, VkDevice, const wchar_t*) {}
+  void size(uint32_t w, uint32_t h, float, bool, uint32_t out[2]) {
+    out[0] = w;
+    out[1] = h;
+  }
+  bool run(VkCommandBuffer, Pic, Pic, Pic, Pic, uint32_t, uint32_t, float, float, float, bool) { return false; }
+};
+
+#endif

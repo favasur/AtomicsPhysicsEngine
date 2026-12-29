@@ -145,7 +145,7 @@ struct Beach {
   VkPipeline treeCover = nullptr, treeDraw = nullptr;  // first only their depth, then their colour
   VkPipeline propDraw = nullptr;  // what people left (shaders/props.glsl)
   VkPipeline uiDraw = nullptr, diveDraw = nullptr;
-  VkPipeline voxC = nullptr, voxDraw = nullptr, voxFar = nullptr;  // the outer worlds
+  VkPipeline blockC = nullptr, blockDraw = nullptr, blockFar = nullptr;  // the outer worlds
   VkPipeline surfFar = nullptr;  // the land farther away than anybody can see what it is made of
   VkPipeline bodyPlain = nullptr;  // bodies until bodyDraw is ready
 
@@ -161,7 +161,7 @@ struct Beach {
 
   struct {
     VkPipeline body = nullptr, treeCover = nullptr, tree = nullptr, prop = nullptr, gear[5] = {}, surface = nullptr,
-               surfFar = nullptr, vox = nullptr, voxFar = nullptr;
+               surfFar = nullptr, block = nullptr, blockFar = nullptr;
   } packDraw;
 
   struct Now;
@@ -531,7 +531,7 @@ inline void Beach::makePipelines(vk::Context& c) {
   comp("interact", interact, spv::interact_comp);
   comp("rings", rings, spv::rings_comp);
   comp("lit", lit, spv::lit_comp);
-  comp("vox", voxC, spv::vox_comp);
+  comp("block", blockC, spv::block_comp);
   comp("page", page, spv::page_comp);
   comp("upscale", upscale, spv::upscale_comp, true);
   comp("splat", splat, spv::splat_comp);
@@ -554,8 +554,8 @@ inline void Beach::makePipelines(vk::Context& c) {
   const vk::Code plainLand = spv::surface_vert, land = c.coarse ? vk::Code(spv::surfcoarse_vert) : plainLand;
   vk::Look ground{ .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, .writeDepth = true, .two = c.coarse };
   draw(NEEDED, "surffar", surfFar, land, spv::surffar_frag, ground);
-  draw(LATER, "voxfar", voxFar, spv::sky_vert, spv::voxfar_frag, { .writeDepth = true });
-  draw(LATER, "voxdraw", voxDraw, spv::sky_vert, spv::vox_frag, { .writeDepth = true });
+  draw(LATER, "blockfar", blockFar, spv::sky_vert, spv::blockfar_frag, { .writeDepth = true });
+  draw(LATER, "blockdraw", blockDraw, spv::sky_vert, spv::block_frag, { .writeDepth = true });
   draw(NEEDED, "bodyplain", bodyPlain, spv::body_vert, spv::bodyplain_frag, { .writeDepth = true });
   draw(NEEDED, "ui", uiDraw, spv::ui_vert, spv::ui_frag, { .blend = true, .flat = true });
 
@@ -610,14 +610,14 @@ inline void Beach::makePipelines(vk::Context& c) {
   // The window goes on answering meanwhile, or Windows takes the game for dead and offers to close it. When everything has been
   // made before, all of it is there within seconds: that is worth waiting for
   builder->start(c);
-  ULONGLONG since = 0;
+  uint64_t since = 0;
   while (!builder->finished()) {
     const int n = builder->ready(NEEDED), all = builder->all(NEEDED);
-    if (n == all && !since) since = GetTickCount64();
-    if (since && !allAtOnce && GetTickCount64() - since > 5000) break;
+    if (n == all && !since) since = platform::monotonicMilliseconds();
+    if (since && !allAtOnce && platform::monotonicMilliseconds() - since > 5000) break;
     if (waiting && allAtOnce) waiting(n + builder->ready(LATER), all + builder->all(LATER));
     else if (waiting) waiting(n, all);
-    Sleep(15);
+    platform::sleepMilliseconds(15);
     builder->take();
   }
   builder->take();
@@ -644,8 +644,8 @@ inline void Beach::makePackPipelines(vk::Context& c) {
   draw("pack gear_home", packDraw.gear[4], spv::gear_home_vert, spv::pack_gear_home_frag, { .writeDepth = true });
   draw("pack gear_metal", packDraw.gear[2], spv::gear_metal_vert, spv::pack_gear_metal_frag, { .writeDepth = true });
   draw("pack gear_beast", packDraw.gear[3], spv::gear_beast_vert, spv::pack_gear_beast_frag, { .writeDepth = true });
-  draw("pack vox", packDraw.vox, spv::sky_vert, spv::pack_vox_frag, { .writeDepth = true });
-  draw("pack voxfar", packDraw.voxFar, spv::sky_vert, spv::pack_voxfar_frag, { .writeDepth = true });
+  draw("pack block", packDraw.block, spv::sky_vert, spv::pack_block_frag, { .writeDepth = true });
+  draw("pack blockfar", packDraw.blockFar, spv::sky_vert, spv::pack_blockfar_frag, { .writeDepth = true });
   packBuilder->start(c);
 }
 

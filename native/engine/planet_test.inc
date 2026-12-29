@@ -502,7 +502,7 @@ std::string testPlanet(void (*pump)(), bool pictures) {
                                        it->second.at == 0.25f && it->second.deep == 1.0f && it->second.side == 2.5f);
       G.W.wood.cuts.erase({ 3, 111, 222 });
     }
-    DeleteFileW(f.c_str());
+    platform::removeFile(f);
     G.W.file.clear();
   }
   // water, at the beach

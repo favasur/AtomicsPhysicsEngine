@@ -5,6 +5,7 @@
 // way it faces, how much sun and sky reaches it. A gbuffers program then runs for one point per pixel, as if each pixel were a
 // block of its own: its vertex shader gets that place and colour, its fragment shader lights it.
 #pragma once
+#include "../../platform/platform.h"
 #include "options.h"
 #include <shaderc/shaderc.h>
 
@@ -62,7 +63,7 @@ struct Translator {
 
   // ---- the shaderc library lies next to the program
   struct Library {
-    HMODULE m = nullptr;
+    platform::Library lib;
     decltype(&shaderc_compiler_initialize) start = nullptr;
     decltype(&shaderc_compile_options_initialize) options = nullptr;
     decltype(&shaderc_compile_options_release) optionsEnd = nullptr;
@@ -80,13 +81,10 @@ struct Translator {
 
     bool open() {
       if (compiler) return true;
-      wchar_t p[MAX_PATH];
-      GetModuleFileNameW(nullptr, p, MAX_PATH);
-      const std::wstring dir = std::wstring(p).substr(0, std::wstring(p).find_last_of(L'\\') + 1);
-      m = LoadLibraryExW((dir + L"shaderc_shared.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-      if (!m) return false;
+      const platform::Path path = platform::executableDirectory() / platform::sharedLibraryName("shaderc_shared");
+      if (!lib.open(path, true)) return false;
       auto get = [&](auto& f, const char* n) {
-        return (f = (std::remove_reference_t<decltype(f)>)GetProcAddress(m, n)) != nullptr;
+        return (f = lib.symbol<std::remove_reference_t<decltype(f)>>(n)) != nullptr;
       };
       if (!get(start, "shaderc_compiler_initialize") || !get(options, "shaderc_compile_options_initialize") ||
           !get(optionsEnd, "shaderc_compile_options_release") || !get(env, "shaderc_compile_options_set_target_env") ||

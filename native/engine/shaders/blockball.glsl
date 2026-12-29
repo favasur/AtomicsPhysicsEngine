@@ -1,18 +1,18 @@
 // A outer world as a ball: what is seen of it from high up and from other worlds. It asks for the same columns as the ground,
 // one level that fits the pixel, and takes the slope from two neighbours.
-#include "voxland.glsl"
+#include "blockland.glsl"
 
 // n: the place, S: the sun, both in the axes of the worlds. foot: metres a pixel covers there. Gives the light of the sun, of the
 // sky, and what glows
-void voxBall(int world, vec3 n, vec3 S, float foot, out vec3 alb, out vec3 N, out vec3 glow) {
+void blockBall(int world, vec3 n, vec3 S, float foot, out vec3 alb, out vec3 N, out vec3 glow) {
   int k = clamp(int(ceil(log2(max(foot, 0.48) / 0.48))), 0, 12), z = 1 << k;
-  ivec3 c = voxCellOf(n);
+  ivec3 c = blockCellOf(n);
   int face = c.z, ax = face >> 1;
-  ivec2 at = (c.xy >> k << k) + (z >> 1), other = ivec2(at.x + z > VOXN - 1 ? -z : z, at.y + z > VOXN - 1 ? -z : z);
-  VoxCol v;
+  ivec2 at = (c.xy >> k << k) + (z >> 1), other = ivec2(at.x + z > BLOCKN - 1 ? -z : z, at.y + z > BLOCKN - 1 ? -z : z);
+  BlockCol v;
   float high[3];
   [[dont_unroll]] for (int i = 0; i < 3; i++) {
-    VoxCol u = voxColumn(world, face, at.x + (i == 1 ? other.x : 0), at.y + (i == 2 ? other.y : 0), k);
+    BlockCol u = blockColumn(world, face, at.x + (i == 1 ? other.x : 0), at.y + (i == 2 ? other.y : 0), k);
     if (i == 0) v = u;
     high[i] = max(u.h, u.hi);
   }

@@ -13,7 +13,7 @@ std::string testWorlds(void (*pump)()) {
   set_.preset(3);
   set_.v[S::WEATHER] = 1;
   G.give();
-  const wchar_t* line = wcsstr(GetCommandLineW(), L" terrain worlds") + 15;
+  const wchar_t* line = wcsstr(platform::commandLineC(), L" terrain worlds") + 15;
   auto want = [&](const wchar_t* n) { return wcsstr(line, n) != nullptr; };
   auto run = [&](int n) {
     for (int i = 0; i < n; i++) {
@@ -66,13 +66,13 @@ std::string testWorlds(void (*pump)()) {
       const auto& g = G.beach.pg;
       int looked = 0, wrong = 0;
       for (int l = 0; l < 24; l++) {
-        const int32_t* o = g.voxNow[l];
+        const int32_t* o = g.blockNow[l];
         if (o[0] < 0) continue;
-        const int k = l & 7, face = g.voxI[l >> 3][2], first = wrong;
+        const int k = l & 7, face = g.blockI[l >> 3][2], first = wrong;
         double said = 0, is = 0;
         for (int i = 0; i < 400; i++) {
           const int x = o[0] + rand() % 512, z = o[1] + rand() % 512, mid = (1 << k) >> 1;
-          const auto v = planet::vox::voxColumn(w, face, (x << k) + mid, (z << k) + mid, k);
+          const auto v = planet::block::blockColumn(w, face, (x << k) + mid, (z << k) + mid, k);
           const uint32_t e = q[2 * ((l * 512 + (z & 511)) * 512 + (x & 511))];
           looked++;
           if (std::fabs((e & 65535) / 16.0 - v.h) > 0.2 || (e >> 16 & 15) != (uint32_t)v.mat) {
@@ -101,12 +101,12 @@ std::string testWorlds(void (*pump)()) {
       say("the card's columns are the formula's", looked > 0 && wrong < looked / 50);
       const auto c = planet::Column::of(G.under());
       for (int q2 = 0; q2 < 2; q2++) {
-        const float *N = g.voxN[c.face * 2 + q2], *T = g.voxT[c.face * 2 + q2];
+        const float *N = g.blockN[c.face * 2 + q2], *T = g.blockT[c.face * 2 + q2];
         note("  walls %d: N %.4f %.4f %.4f %.3f, T %.4f %.4f %.4f %.1f, first %d, you at %.2f\n", q2, N[0], N[1], N[2], N[3], T[0], T[1],
-             T[2], T[3], g.voxI[c.face][q2], g.voxI[c.face][q2] + std::atan(N[3] / T[3]) / 2.39684498e-5);
+             T[2], T[3], g.blockI[c.face][q2], g.blockI[c.face][q2] + std::atan(N[3] / T[3]) / 2.39684498e-5);
       }
-      note("  you: face %d column %d %d; the squares: %d %d of face %d, %d %d of face %d, %d %d of face %d\n", c.face, c.i, c.j, g.voxNow[0][0],
-           g.voxNow[0][1], g.voxI[0][2], g.voxNow[8][0], g.voxNow[8][1], g.voxI[1][2], g.voxNow[16][0], g.voxNow[16][1], g.voxI[2][2]);
+      note("  you: face %d column %d %d; the squares: %d %d of face %d, %d %d of face %d, %d %d of face %d\n", c.face, c.i, c.j, g.blockNow[0][0],
+           g.blockNow[0][1], g.blockI[0][2], g.blockNow[8][0], g.blockNow[8][1], g.blockI[1][2], g.blockNow[16][0], g.blockNow[16][1], g.blockI[2][2]);
     }
     pic(name + L"_1_ground");
     speed("on the ground");

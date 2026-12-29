@@ -3,7 +3,7 @@
 #pragma once
 #include <windows.h>
 #include <mmsystem.h>
-#include <xmmintrin.h>
+#include "../platform/platform.h"
 #include <atomic>
 #include <thread>
 #include "synth_hits.h"
@@ -136,8 +136,8 @@ struct Sound {
 
 private:
   void feed() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    _mm_setcsr(_mm_getcsr() | 0x8040);  // numbers next to nothing are nothing: the tail of the echo took five times the work
+    platform::setCurrentThreadPriority(platform::ThreadPriority::TimeCritical);
+    platform::enableAudioDenormalFlush();  // numbers next to nothing are nothing: the tail of the echo took five times the work
     float b[BLOCK * 2];
     while (on) {
       for (int i = 0; i < BLOCKS; i++)

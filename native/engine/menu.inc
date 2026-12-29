@@ -292,8 +292,8 @@ bool Game::recordPage(bool& changed) {
   }
   if (ui.button("Open the folder", false, 226, 44, UI::FOLDER)) {
     const std::wstring& d = filmPlace.at;
-    CreateDirectoryW(d.c_str(), nullptr);
-    ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    platform::createDirectory(d);
+    platform::openExternal(d);
   }
   ui.cx = ui.cx0();
   ui.cy += 58;

@@ -94,16 +94,14 @@ struct Pipelines : Memory {
   size_t madeSize = 0;
   std::mutex saving;
 
-  static std::wstring madeFile() {
-    return DataDir::get().cache + (dx12::on ? L"shaders12.cache" : opengl::on ? L"shadersgl.cache" : L"shaders.cache");
+  static platform::Path madeFile() {
+    return DataDir::get().cache / (dx12::on ? "shaders12.cache" : opengl::on ? "shadersgl.cache" : "shaders.cache");
   }
 
   void loadMade() {
     std::vector<char> d;
-    if (FILE* h = _wfopen(madeFile().c_str(), L"rb")) {
-      _fseeki64(h, 0, SEEK_END);
-      const long long n = _ftelli64(h);
-      fseek(h, 0, SEEK_SET);
+    if (FILE* h = platform::fopen(madeFile(), "rb")) {
+      const long long n = platform::fileSize(h);
       if (n > 32 && n < (512ll << 20)) {
         d.resize((size_t)n);
         if (fread(d.data(), 1, d.size(), h) != d.size()) d.clear();
@@ -128,11 +126,11 @@ struct Pipelines : Memory {
     if (vkGetPipelineCacheData(dev, made, &n, nullptr) != VK_SUCCESS || n == madeSize || !n) return;
     std::vector<char> d(n);
     if (vkGetPipelineCacheData(dev, made, &n, d.data()) != VK_SUCCESS) return;
-    const std::wstring f = madeFile(), t = f + L".new";
-    if (FILE* h = _wfopen(t.c_str(), L"wb")) {
+    const platform::Path f = madeFile(), t = platform::withSuffix(f, ".new");
+    if (FILE* h = platform::fopen(t, "wb")) {
       bool good = fwrite(d.data(), 1, n, h) == n;
       good = fclose(h) == 0 && good;
-      if (good && MoveFileExW(t.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING)) madeSize = n;
+      if (good && platform::replaceFile(t, f)) madeSize = n;
     }
   }
 

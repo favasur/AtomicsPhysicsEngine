@@ -97,7 +97,8 @@ void Game::control(float dt) {
     saidSky = 4;
     if (set_[Settings::WEATHER] < 0.5f) skyFor = 60;
   }
-  if (in.hit[VK_SPACE] && !fly && !editing) {
+  const bool swimmingNow = surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+  if (in.hit[VK_SPACE] && !fly && !editing && !swimmingNow) {
     if (!airborne) {
       airborne = true;
       jump = 3;
@@ -215,8 +216,14 @@ void Game::control(float dt) {
                                  : 1.8f) *
              (fly ? 2.f : 1.f),
         n = std::hypot(f, r);
-  // in deep water, swimming is slower than walking
-  if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.3f) sp *= 0.55f;
+  // In deep water a stroke pattern sets the speed: steady swim, sprint with Shift when stamina allows, slower when tired.
+  if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f) {
+    const auto& sw = sandbox::defaultSwimParams();
+    const bool sprint = in.key[VK_SHIFT] && surv->stamina > 0.05f;
+    sp = float(sprint ? sw.swimSprintSpeedMps : sw.swimForwardSpeedMps) * std::max(0.3f, swimSpeedFactor);
+  } else if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.3f) {
+    sp *= 0.55f;
+  }
   Vec3 d = fwd();
   if (n > 0) {
     f /= n;
@@ -238,7 +245,14 @@ void Game::control(float dt) {
                 floor_ = std::max(g0, surv ? standing(eye.x, eye.z, eye.y - 1.6f) : -1e9f) + 1.6f;
     jump -= grav() * dt;
     eye.y += jump * dt;
-    if (jump <= 0 && eye.y <= floor_) {
+    const bool intoWater = surv && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+    if (intoWater && eye.y < 0.15f) {
+      // a dive into deep water: no fall hurt, you come up floating and swim on
+      eye.y = 0.12f;
+      jump = 0;
+      airborne = false;
+      stride = 9;
+    } else if (jump <= 0 && eye.y <= floor_) {
       if (jump < -1.5f) iceBlow(eye.x, eye.z, 12 * jump * jump);
       if (surv && jump < -8.5f) hurt((-jump - 8.5f) * 0.10f, "You fell");
       eye.y = floor_;
@@ -328,8 +342,11 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   // on ice you get going slowly and slide on
   const bool ice = !fly && beach.live() && beach.liveFrames > 4 &&
                    std::fabs(beach.stateAt(1)[0] + W.datum - planet::ICE) < 0.004 && planet::clime(under()).cold > 0.5;
+  // In water the stroke surge pulses the forward pull and water drag slows every change of velocity.
+  const bool swimDeep = surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+  if (swimDeep) sp *= std::clamp(swimSurge, 0.2f, 1.3f);
   // a trunk is in the way
-  const float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : 1.f;
+  const float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : swimDeep ? 1 - std::exp(-dt * 2.6f) : 1.f;
   vel = { vel.x + (want.x * sp - vel.x) * k, vel.y + (want.y * sp - vel.y) * k, vel.z + (want.z * sp - vel.z) * k };
   const float over = float(planet::R / (planet::R + std::max(0.0, eye.y + W.datum)));
   if (!fly && planet::columnWorld()) {
@@ -359,12 +376,18 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   }
 }
 
+// True in deep water when the camera is not flying: floating, swimming or diving.
+bool Game::inDeepWater() const {
+  if (!surv || surv->inCave || fly) return false;
+  return groundAt(eye.x, eye.z) < -1.8f;
+}
+
 // true while your head is under the water: in a flooded cave, or in deep water when you dive with Ctrl
 bool Game::headUnderWater() const {
   if (!surv) return false;
-  if (surv->inCave) return surv->cave_.water > -1e8f && surv->caveEye.y < surv->cave_.water - 0.12f;
+  if (surv->inCave) return surv->cave_.water > -1e8f && surv->caveEye.y < surv->cave_.water - 0.02f;
   if (surv->creative) return false;
-  return groundAt(eye.x, eye.z) < -1.8f && eye.y < -0.28f;
+  return groundAt(eye.x, eye.z) < -1.8f && eye.y < -0.02f;
 }
 
 void Game::planetGround(float dt, bool low) {
@@ -377,15 +400,26 @@ void Game::planetGround(float dt, bool low) {
     }
     return;
   }
-  // Deep water: you float at the surface with your eyes just above it. Space swims up, Ctrl dives.
+  // Deep water: the stroke state sets how high you float, bob with each pull and roll the view with the crawl.
+  // Space swims up, Ctrl dives; without a key you drift back to the surface height of the current stroke.
   if (surv && !surv->inCave) {
     const float ground = groundAt(eye.x, eye.z), depth = -ground;
     if (depth > 1.8f) {
-      const float top = -0.25f, bottom = ground + 0.5f;
+      const auto& sw = sandbox::defaultSwimParams();
+      const sandbox::SwimStroke stroke = static_cast<sandbox::SwimStroke>(std::clamp(swimStroke, 0, 3));
+      const float target = float(sandbox::swimEyeTargetM(stroke, sw) + sandbox::swimStrokeBobM(stroke, swimPhase));
+      const float bottom = ground + 0.45f;
       const float dir = float(in.key[VK_SPACE]) - float(in.key[VK_CONTROL]);
-      if (dir != 0.f) eye.y += dir * 2.4f * dt;
-      else eye.y += (top - eye.y) * (1.f - std::exp(-dt * 2.0f));
-      eye.y = std::clamp(eye.y, std::min(bottom, top), top);
+      if (dir != 0.f) {
+        const float v = float(dir > 0.f ? sw.swimUpSpeedMps : sw.swimDownSpeedMps) *
+                        (0.55f + 0.45f * std::clamp(surv->stamina, 0.f, 1.f));
+        eye.y += dir * v * dt;
+      } else {
+        eye.y += (target - eye.y) * (1.f - std::exp(-dt * 2.4f));
+      }
+      eye.y = std::clamp(eye.y, std::min(bottom, target), target);
+      const float rollTarget = float(sandbox::swimTorsoRollRad(stroke, swimPhase, sw));
+      roll += (rollTarget - roll) * (1.f - std::exp(-dt * 5.f));
       airborne = false;
       jump = 0;
       vel.y = 0;

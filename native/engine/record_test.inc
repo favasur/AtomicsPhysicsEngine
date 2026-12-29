@@ -46,7 +46,7 @@ std::string testRecord(void (*pump)()) {
   const int mode = picture.mode;
   const VkExtent2D window = ctx.size;
   try {
-    for (int k = wcsstr(GetCommandLineW(), L" page") ? 2 : 0; k < 2; k++) {
+    for (int k = wcsstr(platform::commandLineC(), L" page") ? 2 : 0; k < 2; k++) {
       // 1080p at 60, then 4K at 30 with the writing
       set_ = mine;
       set_.v[S::RECSIZE] = k ? 3.f : 1.f;

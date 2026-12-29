@@ -735,6 +735,11 @@ struct Game {
   double tectLastSlideDisplacementM = 0, tectLastSlideRunoutM = 0, tectLastSlideDepositM = 0;
   float tectLastSlideAge = -1.f;  // real seconds since the last slide, negative when none
   int tectStructuresCracked = 0, tectStructuresCollapsed = 0;  // player-built pieces and things hurt or lost to quakes
+  // swimming: stroke oscillator state, surge, stamina speed factor and current head depth
+  double swimPhase = 0.0;
+  int swimStroke = 0;
+  float swimSpeedCmd = 0.f, swimEffort = 0.f, swimHeadDepthM = 0.f, swimSurge = 1.f, swimSpeedFactor = 1.f;
+  bool swimActive = false;
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
   struct Solid {
@@ -869,6 +874,7 @@ struct Game {
   void hurt(float much, const char* why);
   void lookRound();
   bool headUnderWater() const;
+  bool inDeepWater() const;
   void flyBirds(float dt);
   void swimFish(float dt);
   void flyThings(float dt);

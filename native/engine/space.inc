@@ -128,7 +128,7 @@ void Game::goTo(int b) {  // the numbers of that body; the caller says where you
   tooled = false;
   hadFrame = hadWorld = false;
   beach.sunDone = { 9, 9, 9 };
-  W.voxOld = true;
+  W.blockOld = true;
   beach.altDone = -1e9f;  // the air is another one
   beach.turned = true;
   moonTurn = true;
@@ -162,23 +162,23 @@ void Game::travel(int b) {
       const double r = 0.42 * std::sqrt((i + 0.5) / 420), w = i * 2.39996;
       const D3 n = planet::unit(home[1] + home[0] * (r * std::cos(w)) + home[2] * (r * std::sin(w)));
       const planet::Column c = planet::Column::of(n);
-      const planet::vox::VoxCol v = c.land();
-      if (v.hi > 0 || v.mat != (b == 2 ? planet::vox::M_SNOW : planet::vox::M_ASH)) continue;
+      const planet::block::BlockCol v = c.land();
+      if (v.hi > 0 || v.mat != (b == 2 ? planet::block::M_SNOW : planet::block::M_ASH)) continue;
       for (int k = 0; k < 8; k++) {
         const double y = k * 0.7854;
         const D3 d = planet::unit(home[0] * std::cos(y) + home[2] * std::sin(y));
         double see = 0, sky_ = -1;
         int kinds = 0;
         for (double m : { 5., 12., 30., 70., 150., 300., 600., 1100., 1800. }) {
-          const planet::vox::VoxCol q = planet::Column::of(planet::unit(n + d * (m / planet::R))).land(m > 200 ? 3 : 0);
+          const planet::block::BlockCol q = planet::Column::of(planet::unit(n + d * (m / planet::R))).land(m > 200 ? 3 : 0);
           const double e = (std::max(q.h, q.hi) - v.h - 1.7) / m;
-          kinds |= 1 << q.mat | (q.hi > 0 ? 1 << (q.over == planet::vox::M_PINE ? 14 : 15) : 0);
+          kinds |= 1 << q.mat | (q.hi > 0 ? 1 << (q.over == planet::block::M_PINE ? 14 : 15) : 0);
           if (m < 40 && e > 0.02) see -= 3;
           sky_ = std::max(sky_, e);
         }
         for (int q = kinds; q; q &= q - 1) see += 1;
         see += 4 * std::min(sky_, 0.35) - 0.8 * std::fabs(planet::dot(d, sun));
-        if (kinds & 1 << (b == 2 ? planet::vox::M_LAKE : planet::vox::M_LAVA)) see += 2;
+        if (kinds & 1 << (b == 2 ? planet::block::M_LAKE : planet::block::M_LAVA)) see += 2;
         if (see > score) {
           score = see;
           best = n;

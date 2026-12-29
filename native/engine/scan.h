@@ -4,6 +4,7 @@
 // Intel are all the same to it. What was found is kept in saves\system.txt. The next start on the same PC begins with that level
 // and times it again: another program may have kept the card busy the first time.
 #pragma once
+#include "../platform/platform.h"
 
 struct Scan {
   static constexpr float GOAL = 64;  // where one stands when it is timed: some to spare, so that heavier places still hold 60
@@ -17,7 +18,7 @@ struct Scan {
   // the level measured on this PC, and the pixels of the window it was measured in
   int level = -1;
   uint64_t area = 0;
-  std::wstring file;
+  platform::Path file;
   std::string said;
   float saidFor = 0;
 
@@ -30,9 +31,7 @@ struct Scan {
     maker = makerOf(c.props.vendorID);
     own = c.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     vram = float(vk::cardMemory(c.memp) / 1073741824.0);
-    MEMORYSTATUSEX m{ sizeof m };
-    GlobalMemoryStatusEx(&m);
-    ram = float(m.ullTotalPhys / 1073741824.0);
+    ram = float(platform::totalPhysicalMemoryBytes() / 1073741824.0);
     threads = (int)std::max(1u, std::thread::hardware_concurrency());
   }
 
@@ -68,9 +67,9 @@ struct Scan {
   }
 
   // true: this is the PC that was measured before
-  bool load(const std::wstring& f) {
+  bool load(const platform::Path& f) {
     file = f;
-    FILE* h = _wfopen(f.c_str(), L"r");
+    FILE* h = platform::fopen(f, "r");
     if (!h) return false;
     char a[512] = {};
     int l = -1;
@@ -86,7 +85,7 @@ struct Scan {
 
   void save() const {
     if (file.empty()) return;
-    if (FILE* h = _wfopen(file.c_str(), L"w")) {
+    if (FILE* h = platform::fopen(file, "w")) {
       fprintf(h, "%s\n%d %llu\n", sign().c_str(), level, (unsigned long long)area);
       fclose(h);
     }

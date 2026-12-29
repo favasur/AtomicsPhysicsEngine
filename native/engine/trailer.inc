@@ -15,7 +15,7 @@ struct Film {
 
   Film(Game& g, void (*p)()) : G(g), pump(p) {
     dir = docs + L"\\..\\trailer";
-    CreateDirectoryW(dir.c_str(), nullptr);
+    platform::createDirectory(dir);
     SetWindowPos(hwnd, nullptr, 0, 0, W, H, SWP_NOZORDER | SWP_NOACTIVATE);
     ctx.resized = true;
     G.cine = true;
@@ -68,7 +68,7 @@ struct Film {
              W, H, dir.c_str(), n);
     v = _wpopen(b, L"wb");
     swprintf(b, 900, L"%s\\%02d.pcm", dir.c_str(), n);
-    a = _wfopen(b, L"wb");
+    a = platform::fopen(b, "wb");
     t = 0;
     on = v && a;
   }

@@ -1,7 +1,9 @@
 // Writing screenshots.
+#pragma once
+#include "../platform/platform.h"
 
 // a PNG without compression: enough for screenshots, and no library
-static void writePng(const std::wstring& path, const uint8_t* px, uint32_t w, uint32_t h) {
+static void writePng(const platform::Path& path, const uint8_t* px, uint32_t w, uint32_t h) {
   static uint32_t T[256];
   if (!T[1])
     for (uint32_t i = 0; i < 256; i++) {
@@ -9,7 +11,7 @@ static void writePng(const std::wstring& path, const uint8_t* px, uint32_t w, ui
       for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
       T[i] = c;
     }
-  FILE* f = _wfopen(path.c_str(), L"wb");
+  FILE* f = platform::fopen(path, "wb");
   if (!f) return;
   auto be = [](std::vector<uint8_t>& v, uint32_t x) {
     for (int s = 24; s >= 0; s -= 8) v.push_back(uint8_t(x >> s));

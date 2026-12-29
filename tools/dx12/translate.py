@@ -58,7 +58,7 @@ def change(name, s):
         s = re.sub(r'(buffer Planet_ \{.*?\n\});', r'\1 pln_[512];', s, count=1, flags=re.S)
     s = s.replace('pc.g.PLN.', 'pln_[g_.PLN.x].').replace('pc.g.GEAR.', 'gear_[g_.GEAR.x].')
     s = re.sub(r'#define PL pc\.g\.PLN\b', '#define PL pln_[g_.PLN.x]', s)
-    s = re.sub(r'(?m)^Pairs voxStore\(\)[^\n]*\n', '', s).replace('voxStore().d[', 'pairs_[g_.INST.x].d[')
+    s = re.sub(r'(?m)^Pairs blockStore\(\)[^\n]*\n', '', s).replace('blockStore().d[', 'pairs_[g_.INST.x].d[')
     # DirectX wants more of a shader that promises to move depth one way only
     s = re.sub(r'(?m)^layout\(depth_less\) out float gl_FragDepth;[^\n]*\n', '', s)
     s = re.sub(r'\bPairs\(pc\.g\.(\w+)\)\.d\[', r'pairs_[g_.\1.x].d[', s)

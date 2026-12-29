@@ -29,7 +29,7 @@ std::string testMenu(void (*pump)()) {
     log += b;
   };
   const planet::D3 start = G.home[1], sea = G.home[0], land = start - sea;
-  const bool some = wcsstr(GetCommandLineW(), L"clouds");
+  const bool some = wcsstr(platform::commandLineC(), L"clouds");
   G.placeOn(start, land, 1.7);
   G.fly = true;
   run(200);
@@ -66,7 +66,7 @@ std::string testMenu(void (*pump)()) {
     G.beach.profile = false;
     run(5);
   };
-  if (wcsstr(GetCommandLineW(), L"dlss")) {
+  if (wcsstr(platform::commandLineC(), L"dlss")) {
     // each scale made by the engine's own way and by DLSS: frame rate, and how far from the same moment drawn at 200 %
     log += "DLSS: " + ctx.dlss.why + "\n";
     vk::Buffer hold = ctx.readback((VkDeviceSize)ctx.size.width * ctx.size.height * 4);
@@ -96,7 +96,7 @@ std::string testMenu(void (*pump)()) {
         }
       return 10 * std::log10(255.0 * 255 / std::max(1e-9, d / (a.size() * 0.75)));
     };
-    if (wcsstr(GetCommandLineW(), L"things")) {
+    if (wcsstr(platform::commandLineC(), L"things")) {
       // things that move by themselves: dust, spray and flying crates, each time on ground nobody has touched
       for (int t = 0; t < 3; t++)
         for (int u = 0; u < 4; u += 3) {
@@ -202,7 +202,7 @@ std::string testMenu(void (*pump)()) {
     G.give();
     return log;
   }
-  if (wcsstr(GetCommandLineW(), L"cost")) {
+  if (wcsstr(platform::commandLineC(), L"cost")) {
     set_.preset(3);
     G.give();
     run(60);
@@ -228,7 +228,7 @@ std::string testMenu(void (*pump)()) {
       run(3);
       pic(L"page" + std::to_wstring(menuPage));
     }
-    if (wcsstr(GetCommandLineW(), L" pages")) {  // these only, and one of the survival game
+    if (wcsstr(platform::commandLineC(), L" pages")) {  // these only, and one of the survival game
       G.setMenu(false);
       G.mode(true);
       run(60);

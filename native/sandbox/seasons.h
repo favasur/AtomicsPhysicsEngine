@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 
 namespace sandbox::seasons {
 
@@ -177,13 +178,17 @@ inline double systemUtcSeconds() {
 
 // System time-zone offset in seconds at this moment, read from the platform time-zone database with no network call.
 inline double systemTimeZoneOffsetSeconds() {
-  using namespace std::chrono;
-  try {
-    const time_zone* z = current_zone();
-    return z ? double(z->get_info(system_clock::now()).offset.count()) : 0.0;
-  } catch (...) {
-    return 0.0;
-  }
+  const std::time_t now = std::time(nullptr);
+  std::tm local{};
+#ifdef _WIN32
+  if (localtime_s(&local, &now) != 0) return 0.0;
+  const std::time_t localAsUtc = _mkgmtime(&local);
+  if (localAsUtc == -1) return 0.0;
+  return double(localAsUtc - now);
+#else
+  if (!localtime_r(&now, &local)) return 0.0;
+  return double(local.tm_gmtoff);
+#endif
 }
 
 }  // namespace sandbox::seasons

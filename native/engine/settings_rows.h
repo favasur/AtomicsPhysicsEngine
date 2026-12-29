@@ -218,14 +218,14 @@ bool settingsRows(U& ui, Settings& s, int page, int cells, const char* dlss) {
     }
     if (page == S::PICTURE) {
       // asks once more
-      static ULONGLONG asked = 0;
-      const bool sure = GetTickCount64() - asked < 4000;
+      static uint64_t asked = 0;
+      const bool sure = platform::monotonicMilliseconds() - asked < 4000;
       if (ui.button(sure ? "Really reset everything?" : "Reset all settings", sure)) {
         if (sure) {
           for (int k = 0; k < S::PAGES; k++) s.normal((S::Page)k);
           changed = true;
           asked = 0;
-        } else asked = GetTickCount64();
+        } else asked = platform::monotonicMilliseconds();
       }
     }
     ui.newline();

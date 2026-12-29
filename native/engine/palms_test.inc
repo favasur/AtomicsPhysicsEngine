@@ -19,7 +19,7 @@ std::string testPalms(void (*pump)()) {
       G.frame(1 / 60.0);
     }
   };
-  const wchar_t* end = wcsstr(GetCommandLineW(), L" before") ? L"_before.png" : L"_after.png";
+  const wchar_t* end = wcsstr(platform::commandLineC(), L" before") ? L"_before.png" : L"_after.png";
   auto pic = [&](const wchar_t* n) {
     G.shot = docs + L"\\palm_" + n + end;
     run(2);
@@ -34,7 +34,7 @@ std::string testPalms(void (*pump)()) {
     log += b;
   };
   // only one half of it
-  const bool trees = !wcsstr(GetCommandLineW(), L" stones"), stones = !wcsstr(GetCommandLineW(), L" trees");
+  const bool trees = !wcsstr(platform::commandLineC(), L" stones"), stones = !wcsstr(platform::commandLineC(), L" trees");
   // the thickest grove near the start, the same one every time: the tall palm with the most others within 25 m
   run(240);
   const auto& t = G.W.wood.t;

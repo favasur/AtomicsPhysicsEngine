@@ -10,11 +10,11 @@ struct Picture {
   float now = LEAST, sharpen = 1, target = 100;
   float least = 0, most = 1;  // Auto stays between these; least 0: what the upscaler can hide
   double wait = 0;
-  std::wstring file;
+  platform::Path file;
 
-  void load(const std::wstring& f) {
+  void load(const platform::Path& f) {
     file = f;
-    if (FILE* h = _wfopen(f.c_str(), L"r")) {
+    if (FILE* h = platform::fopen(f, "r")) {
       int m = 0;
       if (fscanf(h, "%d", &m) == 1 && m >= 0 && m < N) mode = m;
       fclose(h);
@@ -24,7 +24,7 @@ struct Picture {
   void set(int m) {
     mode = (m + N) % N;
     if (file.empty()) return;
-    if (FILE* h = _wfopen(file.c_str(), L"w")) {
+    if (FILE* h = platform::fopen(file, "w")) {
       fprintf(h, "%d\n", mode);
       fclose(h);
     }

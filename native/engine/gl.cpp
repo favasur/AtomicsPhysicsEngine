@@ -1,3 +1,4 @@
+#ifdef _WIN32
 // The part of Vulkan that the game uses, made of OpenGL 4.6. It stands in for vulkan-1.dll in the way dx12.cpp does.
 //
 // - Shaders: tools/opengl/translate.py makes SPIR-V as OpenGL reads it; it lies in the program as one resource. A shader is known
@@ -1466,3 +1467,4 @@ std::string opengl::why() {
                                          : e == 0x8255 ? "the card was reset"
                                                        : "nothing");
 }
+#endif  // _WIN32

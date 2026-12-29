@@ -83,7 +83,7 @@ Sd load(ivec2 c) {
       o.q *= 1.0 - r;
     }
   }
-  if (VOXEL) {
+  if (BLOCK) {
     // the cubes stand whatever is dug away beside them. Only what has come loose lies as steep as it can
     float r = smoothstep(0.03, 0.0, o.y - m.w);
     o.stand = mix(o.stand, 200.0, r);

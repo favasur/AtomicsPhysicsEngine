@@ -1,6 +1,7 @@
 // The planet for the processor: where you are on it in double precision, the same ground formulas as shaders/planetground.glsl
 // (change both), the window of simulated ground that follows you, and the ground you changed, which is kept in a file.
 #pragma once
+#include "../platform/platform.h"
 #include <cstring>
 #include <string>
 #include "shaders/planet_scale.glsl"
@@ -54,7 +55,7 @@ inline float worldSeedFloatBits() {
 }
 inline double R = RPLANET;
 inline int body = 0;
-// all there are: the planet, its moon, and the two outer worlds Rime and Ember (shaders/voxland.glsl)
+// all there are: the planet, its moon, and the two outer worlds Rime and Ember (shaders/blockland.glsl)
 constexpr int BODIES = 4;
 inline double RB[BODIES] = { RPLANET, RMOON, 20000, 20000 };
 constexpr double PULL[BODIES] = { 1, MOONG, 0.55, 0.70 };
@@ -73,7 +74,7 @@ inline int partner() { return body == 0 ? 1 : 0; }
 // how high you are, for the land that floats over Rime and Ember
 inline double above = 0;
 // the land of the outer worlds: one file for the shaders and for here
-namespace vox {
+namespace block {
 using uint = uint32_t;
 using std::abs, std::floor, std::max, std::min, std::pow, std::sqrt, std::tan;
 
@@ -92,11 +93,11 @@ inline float smoothstep(double a, double b, double x) {
 
 #pragma warning(push)
 #pragma warning(disable : 4244 4305)
-#define VOXFN inline
-#include "shaders/voxland.glsl"
-#undef VOXFN
+#define BLOCKFN inline
+#include "shaders/blockland.glsl"
+#undef BLOCKFN
 #pragma warning(pop)
-}  // namespace vox
+}  // namespace block
 
 // where a direction lies on the faces of the cube: which face, which smallest column
 struct Column {
@@ -106,12 +107,12 @@ struct Column {
     const double a[3] = { std::fabs(n.x), std::fabs(n.y), std::fabs(n.z) }, v[3] = { n.x, n.y, n.z };
     const int ax = a[0] >= a[1] && a[0] >= a[2] ? 0 : a[1] >= a[2] ? 1 : 2;
     auto bin = [&](double q) {
-      return std::clamp((int)std::floor((std::atan(q / a[ax]) / (3.14159265358979323846 / 4) + 1) * vox::VOXN / 2), 0, vox::VOXN - 1);
+      return std::clamp((int)std::floor((std::atan(q / a[ax]) / (3.14159265358979323846 / 4) + 1) * block::BLOCKN / 2), 0, block::BLOCKN - 1);
     };
     return { ax * 2 + (v[ax] < 0), bin(v[(ax + 1) % 3]), bin(v[(ax + 2) % 3]) };
   }
 
-  vox::VoxCol land(int level = 0) const { return vox::voxColumn(body, face, i, j, level); }
+  block::BlockCol land(int level = 0) const { return block::blockColumn(body, face, i, j, level); }
 };
 
 constexpr int OCT = 28, CELLS = 768;
@@ -491,9 +492,9 @@ inline double tectonicLift(D3 n, D3& og) {
 // height of the untouched ground over the sea (m). broad: without the small bumps. bare: without waterfalls
 inline double height(D3 n, bool broad = false, bool bare = false) {
   if (columnWorld()) {
-    const vox::VoxCol v = Column::of(n).land();
-    return v.hi > 0 && v.over != vox::M_PINE && v.over != vox::M_CHARRED && v.over != vox::M_GRASS &&
-                   v.over != vox::M_BURNING && above > v.hi - 0.6 ? v.hi : v.h;
+    const block::BlockCol v = Column::of(n).land();
+    return v.hi > 0 && v.over != block::M_PINE && v.over != block::M_CHARRED && v.over != block::M_GRASS &&
+                   v.over != block::M_BURNING && above > v.hi - 0.6 ? v.hi : v.h;
   }
   if (body) return moonHeight(n, broad);
   double erg = 0;
@@ -736,9 +737,9 @@ struct Gpu {
   int32_t farmI[4];
   float props[12][4];
   int32_t propN[4];
-  // the outer worlds (shaders/voxmarch.glsl)
-  float voxN[12][4], voxT[12][4];
-  int32_t voxI[6][4], voxNow[24][4], voxOn[4];
+  // the outer worlds (shaders/blockmarch.glsl)
+  float blockN[12][4], blockT[12][4];
+  int32_t blockI[6][4], blockNow[24][4], blockOn[4];
   float worlds[2][4];
   float floors[48][4];  // survival: what stands on the ground there, x, -, z, how far nothing grows; propN[2] of them
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
@@ -1506,7 +1507,7 @@ struct World {
   // ground that is not as nature made it. Tiles inside the window have their truth on the GPU
   std::unordered_map<Key, Tile, KeyHash> kept;
   Wood wood;
-  std::wstring file;
+  platform::Path file;
   bool dirty = false;
   double wavePhase[6] = {};
   D3 waveDir[6];
@@ -1550,18 +1551,18 @@ struct World {
   }
 
   // Where the card keeps columns of the outer worlds: for each of the three faces turned to you eight levels, each a square of
-  // 512 x 512 columns round you, the next twice as wide. voxNew: which of them have moved and need columns
-  uint32_t voxNew = 0;
-  bool voxOld = true;  // nothing on the card is right
-  int voxDone[24][3] = {};  // what the card holds: first column, face
+  // 512 x 512 columns round you, the next twice as wide. blockNew: which of them have moved and need columns
+  uint32_t blockNew = 0;
+  bool blockOld = true;  // nothing on the card is right
+  int blockDone[24][3] = {};  // what the card holds: first column, face
 
-  // how far away (m) a level is good enough, for a camera beside it (LEVELTO in voxmarch.glsl)
+  // how far away (m) a level is good enough, for a camera beside it (LEVELTO in blockmarch.glsl)
   static double levelTo(int k) { return 76.0 * (1 << k); }
 
-  void fillVox(Gpu& g, D3 n, D3 cx, D3 cz, double alt) {
+  void fillBlock(Gpu& g, D3 n, D3 cx, D3 cz, double alt) {
     static constexpr double Q = PI / 4;
-    voxNew = 0;
-    g.voxOn[0] = columnWorld();
+    blockNew = 0;
+    g.blockOn[0] = columnWorld();
     if (!columnWorld()) return;
     const D3 p = n * (R + alt), e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
     const double v[3] = { n.x, n.y, n.z };
@@ -1572,33 +1573,33 @@ struct World {
         const D3 u = e[(ax + 1 + c) % 3];
         // the wall between columns that lies near you: its normal, and across it. Every other is a turn away from it
         const double a = std::clamp(std::atan2(dot(p, u), dot(p, w)), -Q, Q);
-        const int i = std::clamp((int)std::floor((a / Q + 1) * vox::VOXN / 2 / 512 + 0.5) * 512, 0, vox::VOXN);
-        const double q = (i / (vox::VOXN / 2.0) - 1) * Q;
+        const int i = std::clamp((int)std::floor((a / Q + 1) * block::BLOCKN / 2 / 512 + 0.5) * 512, 0, block::BLOCKN);
+        const double q = (i / (block::BLOCKN / 2.0) - 1) * Q;
         const D3 N = u * std::cos(q) - w * std::sin(q), T = u * std::sin(q) + w * std::cos(q);
         const double nn[4] = { dot(N, cx), dot(N, n), dot(N, cz), dot(N, p) }, tt[4] = { dot(T, cx), dot(T, n), dot(T, cz), dot(T, p) };
         for (int k = 0; k < 4; k++) {
-          g.voxN[f * 2 + c][k] = (float)nn[k];
-          g.voxT[f * 2 + c][k] = (float)tt[k];
+          g.blockN[f * 2 + c][k] = (float)nn[k];
+          g.blockT[f * 2 + c][k] = (float)tt[k];
         }
-        g.voxI[f][c] = i;
+        g.blockI[f][c] = i;
       }
     }
-    if (voxOld)
-      for (auto& d : voxDone) d[0] = d[1] = d[2] = -100000;
-    voxOld = false;
+    if (blockOld)
+      for (auto& d : blockDone) d[0] = d[1] = d[2] = -100000;
+    blockOld = false;
     for (int s = 0; s < 3; s++) {
       const int f = s * 2 + (v[s] < 0);
-      g.voxI[s][2] = f;
+      g.blockI[s][2] = f;
       const D3 w = e[s] * (f & 1 ? -1.0 : 1.0);
       for (int k = 0; k < 8; k++) {
-        int32_t* o = g.voxNow[s * 8 + k];
-        const bool use = levelTo(k) * 1.2 > alt - vox::VOXTOP;
+        int32_t* o = g.blockNow[s * 8 + k];
+        const bool use = levelTo(k) * 1.2 > alt - block::BLOCKTOP;
         int lo[2];
         for (int c = 0; c < 2; c++) {
-          const double a = std::clamp(std::atan2(dot(p, e[(s + 1 + c) % 3]), dot(p, w)), -Q, Q), i = (a / Q + 1) * (vox::VOXN / 2) / (1 << k);
-          lo[c] = std::clamp((int)std::floor(i / 8 + 0.5) * 8 - 256, 0, (vox::VOXN >> k) - 512);
+          const double a = std::clamp(std::atan2(dot(p, e[(s + 1 + c) % 3]), dot(p, w)), -Q, Q), i = (a / Q + 1) * (block::BLOCKN / 2) / (1 << k);
+          lo[c] = std::clamp((int)std::floor(i / 8 + 0.5) * 8 - 256, 0, (block::BLOCKN >> k) - 512);
         }
-        const int* d = voxDone[s * 8 + k];
+        const int* d = blockDone[s * 8 + k];
         const bool same = use && d[2] == f;
         o[2] = same ? d[0] : -100000;
         o[3] = same ? d[1] : -100000;
@@ -1608,20 +1609,20 @@ struct World {
         }
         o[0] = lo[0];
         o[1] = lo[1];
-        if (o[0] != o[2] || o[1] != o[3]) voxNew |= 1u << (s * 8 + k);
+        if (o[0] != o[2] || o[1] != o[3]) blockNew |= 1u << (s * 8 + k);
       }
     }
   }
 
   // the card has been told to fill what was new
-  void voxFilled(const Gpu& g) {
+  void blockFilled(const Gpu& g) {
     for (int k = 0; k < 24; k++)
-      if (voxNew >> k & 1) {
-        voxDone[k][0] = g.voxNow[k][0];
-        voxDone[k][1] = g.voxNow[k][1];
-        voxDone[k][2] = g.voxI[k >> 3][2];
+      if (blockNew >> k & 1) {
+        blockDone[k][0] = g.blockNow[k][0];
+        blockDone[k][1] = g.blockNow[k][1];
+        blockDone[k][2] = g.blockI[k >> 3][2];
       }
-    voxNew = 0;
+    blockNew = 0;
   }
 
   void fill(Gpu& g, double x, double z, double alt, double azHalf) {
@@ -1640,7 +1641,7 @@ struct World {
     put(g.cn, n);
     put(g.cz, cz);
     put(g.cd, n - chart.N);
-    fillVox(g, n, cx, cz, alt);
+    fillBlock(g, n, cx, cz, alt);
     g.R_ = (float)R;
     // runtime scale for the planet ball seen from the moon and the farm grid
     g.build[0] = (float)worldRadius;
@@ -1765,10 +1766,10 @@ struct World {
 
   // file: "AVP2", seed, how many, then per tile its chart, place and cells. Then, since 2026-12-19, "CUTS", how many, and the
   // chopped palms, then "BURN", how many, and the burnt trees: an older program does not read on
-  void load(const std::wstring& f) {
+  void load(const platform::Path& f) {
     file = f;
     clockLoaded = false;
-    FILE* h = _wfopen(f.c_str(), L"rb");
+    FILE* h = platform::fopen(f, "rb");
     if (!h) return;
     uint32_t head[3] = {};
     bool good = fread(head, 4, 3, h) == 3 && head[0] == 0x32505641 && head[1] == SEED[0] && head[2] < 4000000;
@@ -1827,8 +1828,8 @@ struct World {
 
   bool save() {  // beside the old one first, so a power cut cannot lose both
     if ((!dirty && !clockDirty()) || file.empty()) return true;
-    const std::wstring t = file + L".new";
-    FILE* h = _wfopen(t.c_str(), L"wb");
+    const platform::Path t = platform::withSuffix(file, ".new");
+    FILE* h = platform::fopen(t, "wb");
     if (!h) return false;
     const uint32_t head[3] = { 0x32505641, SEED[0], (uint32_t)kept.size() };
     bool good = fwrite(head, 4, 3, h) == 3;
@@ -1845,7 +1846,7 @@ struct World {
     good = good && fwrite(clk, 4, 2, h) == 2 && fwrite(&simUtcSeconds, 8, 1, h) == 1 && fwrite(&timeScale, 8, 1, h) == 1 &&
            fwrite(&flags, 4, 1, h) == 1;
     good = fclose(h) == 0 && good;
-    if (good) good = MoveFileExW(t.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (good) good = platform::replaceFile(t, file);
     if (good) {
       dirty = false;
       clockSaved();

@@ -1,6 +1,7 @@
 // What the survival game knows: what you carry and need, what lies about, what you built, the animals, what flies, the cave.
 // The rules that use the player and the world are in survival.inc.
 #pragma once
+#include "../platform/platform.h"
 #include "cave.h"
 
 struct Survival {
@@ -451,6 +452,7 @@ struct Survival {
   float safeFor = 0;  // nothing hurts for so long after it
   float health = 1, food = 1, drink = 1, torchLeft = 300;
   float breath = 1;  // air left while your head is under water
+  float stamina = 1;  // exertion: sprinting and hard swimming use it up, rest restores it
   double lived = 0;
   // where you were, for the next time
   planet::D3 at{ 0, 0, 0 };
@@ -946,10 +948,10 @@ struct Survival {
   }
 
   // ---- kept as text: "key numbers"
-  void save(const std::wstring& file) const {
+  void save(const platform::Path& file) const {
     if (file.empty()) return;
-    const std::wstring t = file + L".new";
-    FILE* h = _wfopen(t.c_str(), L"w");
+    const platform::Path t = platform::withSuffix(file, ".new");
+    FILE* h = platform::fopen(t, "w");
     if (!h) return;
     fprintf(h, "survival 1\nbody %g %g %g %g %.0f\nhand %d\n", health, food, drink, torchLeft, lived, hand);
     fprintf(h, "at %.12g %.12g %.12g %g\n", at.x, at.y, at.z, atYaw);
@@ -996,17 +998,18 @@ struct Survival {
     for (size_t i = 0; i < things.size(); i++)
       if (things[i].integrity < 0.999f) fprintf(h, "tinteg %d %g\n", (int)i, things[i].integrity);
     if (breath < 0.999f) fprintf(h, "breath %g\n", breath);
+    if (stamina < 0.999f) fprintf(h, "stamina %g\n", stamina);
     // thermal state follows all older keys
     for (auto& [id, o] : furnaces)
       if (o.chargeT >= 0) fprintf(h, "furnaceT %llu %g %g\n", (unsigned long long)id, o.chargeT, o.melted);
     if (work.shape >= 0 && work.tempT >= 0) fprintf(h, "workT %g\n", work.tempT);
     for (auto& [id, o] : generators)
       fprintf(h, "generator %llu %g %d %g %g\n", (unsigned long long)id, o.burn, o.on ? 1 : 0, o.wireT, o.wireHeat);
-    if (fclose(h) == 0) MoveFileExW(t.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (fclose(h) == 0) platform::replaceFile(t, file);
   }
 
-  bool load(const std::wstring& file) {
-    FILE* h = _wfopen(file.c_str(), L"r");
+  bool load(const platform::Path& file) {
+    FILE* h = platform::fopen(file, "r");
     if (!h) return false;
     char k[32];
     int version = 0;
@@ -1117,6 +1120,7 @@ struct Survival {
         good = fscanf(h, "%d %f", &n, &v) == 2;
         if (good && n >= 0 && n < (int)things.size()) things[n].integrity = std::clamp(v, 0.f, 1.f);
       } else if (!strcmp(k, "breath")) good = fscanf(h, "%f", &breath) == 1;
+      else if (!strcmp(k, "stamina")) good = fscanf(h, "%f", &stamina) == 1;
       else break;
     }
     fclose(h);
@@ -1126,6 +1130,7 @@ struct Survival {
     food = std::clamp(food, 0.f, 1.f);
     drink = std::clamp(drink, 0.f, 1.f);
     breath = std::clamp(breath, 0.f, 1.f);
+    stamina = std::clamp(stamina, 0.f, 1.f);
     if (hand < 0 || !held(hand) || !have[hand]) hand = -1;
     return good;
   }

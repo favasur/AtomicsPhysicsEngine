@@ -3,6 +3,7 @@
 // Pictures go to ffmpeg through a pipe, from a thread of their own; the sound is worked out for the same time and joined to them
 // at the end. Included by app.cpp. where films are kept: a drop-down box on the Record page, remembered as a path in
 // saves/recordings.txt
+#include "../platform/platform.h"
 struct FilmPlace {
   // own: the folder in the game's
   std::wstring own, at, file;
@@ -27,11 +28,10 @@ struct FilmPlace {
   }
 
   void load(const std::wstring& game, const std::wstring& saves) {
-    wchar_t full[MAX_PATH];
-    own = GetFullPathNameW((game + L"\\recordings").c_str(), MAX_PATH, full, nullptr) ? full : game + L"\\recordings";
+    own = platform::absolute(game + L"\\recordings").wstring();
     file = saves + L"\\recordings.txt";
     at = own;
-    if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    if (FILE* f = platform::fopen(file, "rb")) {
       char b[1024];
       const size_t n = fread(b, 1, sizeof b, f);
       fclose(f);
@@ -74,7 +74,7 @@ struct FilmPlace {
     at = p;
     char b[2048];
     const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(), (int)p.size(), b, sizeof b, nullptr, nullptr);
-    if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    if (FILE* f = platform::fopen(file, "wb")) {
       fwrite(b, 1, n, f);
       fclose(f);
     }
@@ -166,10 +166,8 @@ struct Recorder {
   }
 
   static bool find(wchar_t* exe) {  // beside the game, or where Windows looks for programs
-    wchar_t dir[MAX_PATH];
-    GetModuleFileNameW(nullptr, dir, MAX_PATH);
-    if (wchar_t* s = wcsrchr(dir, L'\\')) *s = 0;
-    return SearchPathW(dir, L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr) ||
+    const std::wstring dir = platform::executableDirectory().wstring();
+    return SearchPathW(dir.c_str(), L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr) ||
            SearchPathW(nullptr, L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr);
   }
 
@@ -204,7 +202,7 @@ struct Recorder {
     ending = false;
     fade = 1;
     head = tail = 0;
-    CreateDirectoryW(dir.c_str(), nullptr);
+    platform::createDirectory(dir);
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t b[1200];
@@ -237,7 +235,7 @@ struct Recorder {
       say("ffmpeg did not start.");
       return false;
     }
-    if (!(pcm = _wfopen((part + L".part.pcm").c_str(), L"wb"))) {
+    if (!(pcm = platform::fopen(part + L".part.pcm", "wb"))) {
       wait(film);
       say("Cannot write to the folder for recordings. Choose another one.");
       return false;
@@ -304,7 +302,7 @@ struct Recorder {
       }
       char t[200];
       if (good) {
-        for (const wchar_t* x : { L".part.mkv", L".part.pcm", L".log" }) DeleteFileW((part + x).c_str());
+        for (const wchar_t* x : { L".part.mkv", L".part.pcm", L".log" }) platform::removeFile(part + x);
         snprintf(t, sizeof t, "Saved %ls.mp4, %.1f s, in %s", file.c_str(), long_, FilmPlace::shown(folder).c_str());
       } else
         snprintf(t, sizeof t, "The film could not be finished: see %ls.log in %s", file.c_str(),

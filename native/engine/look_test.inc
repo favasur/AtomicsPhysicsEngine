@@ -31,7 +31,7 @@ std::string testLook(void (*pump)()) {
     return planet::unit(n + f * (ahead / planet::R) + r * (right / planet::R));
   };
   // the props on the sand, with sand, water and a hand's work
-  const bool brief = wcsstr(GetCommandLineW(), L" sky");  // only the sky and still water
+  const bool brief = wcsstr(platform::commandLineC(), L" sky");  // only the sky and still water
   run(brief ? 60 : 200);
   if (!brief) {
     const Vec3 e0 = G.eye;
@@ -95,7 +95,7 @@ std::string testLook(void (*pump)()) {
                     { L"14_dusk", -0.02f, 0.08f, 0 },        { L"15_moon", -0.42f, 0.36f, 9.0 },
                     { L"16_moon_land", -0.75f, -0.05f, 1.2 } };
   for (const Sky& k : K) {
-    if (wcsstr(GetCommandLineW(), L" sky water")) break;
+    if (wcsstr(platform::commandLineC(), L" sky water")) break;
     G.placeOn(start, sea, 1.7);
     G.fly = true;
     G.sunAngle = k.sun;

@@ -120,18 +120,18 @@ std::string testScan(void (*pump)()) {
     Scan v = s;
     v.card = "Another card";
     const bool other = !v.load(f) && v.level < 0;
-    DeleteFileW(f.c_str());
+    platform::removeFile(f);
     say("the same PC is known again, another card is not", same && other);
   }
   {
     Settings a;
     const std::wstring f = docs + L"\\scan_test.txt";
-    if (FILE* h = _wfopen(f.c_str(), L"w")) {
+    if (FILE* h = platform::fopen(f, "w")) {
       fputs("scale 0.67\nshadows 24\n", h);
       fclose(h);
     }
     a.load(f);
-    DeleteFileW(f.c_str());
+    platform::removeFile(f);
     Settings c;
     c.load(docs + L"\\no_such_file.txt");
     say("settings from before this are taken for the player's own, none are not", a.old && !c.old && c.on(S::AUTOPICK));

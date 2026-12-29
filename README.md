@@ -164,7 +164,7 @@ Creative mode, under Settings, Cheats, makes everything in Survival free, keeps 
 2. Install the [Vulkan SDK](https://vulkan.lunarg.com/).
 3. NVIDIA DLSS: the NVIDIA files are not in this repository. Download the [DLSS SDK](https://github.com/NVIDIA/DLSS) and copy the files from its `include` folder, `nvsdk_ngx_s.lib` from `lib/Windows_x86_64/x64` and `nvngx_dlss.dll` from `lib/Windows_x86_64/rel` into `native/dlss`.
 4. Install [Python 3](https://www.python.org/): the build translates the shaders for DirectX 12 and OpenGL with it (`tools/dx12/translate.py`, `tools/opengl/translate.py`). This takes some minutes the first time.
-5. Run `native/build.bat`. The program is written to `native/bin/AtomicsVoxelEngine.exe`.
+5. Run `native/build.bat`. The program is written to `native/bin/AtomicsEngine.exe`.
 
 How the engine works, file by file, is in [docs/DIRECTION.md](docs/DIRECTION.md).
 

@@ -20,7 +20,7 @@ std::string testSoil(void (*pump)()) {
       G.frame(1 / 60.0);
     }
   };
-  const wchar_t* end = wcsstr(GetCommandLineW(), L" before") ? L"_before.png" : L"_after.png";
+  const wchar_t* end = wcsstr(platform::commandLineC(), L" before") ? L"_before.png" : L"_after.png";
   auto pic = [&](const wchar_t* n) {
     run(30);
     G.shot = docs + L"\\ground_" + n + end;
@@ -64,7 +64,7 @@ std::string testSoil(void (*pump)()) {
   G.W.chart.axes(dry, cx, cz);
   const float sun = float(std::atan2(planet::dot(G.W.sun0, cx), planet::dot(G.W.sun0, cz))), an = sun + 1.0f;
   const float fx = std::sin(an), fz = std::cos(an), rx = -fz, rz = fx;
-  const bool quick = wcsstr(GetCommandLineW(), L" quick") != nullptr;
+  const bool quick = wcsstr(platform::commandLineC(), L" quick") != nullptr;
   snprintf(b, sizeof b, "  eye at %.2f %.2f %.2f\n", e.x, e.y, e.z);
   log += b;
   G.yaw = an;
