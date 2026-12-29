@@ -1,6 +1,7 @@
 // Atomics Physics Engine on Linux: the SDL2 window, the OpenGL start menu and the test runs. The planet itself is
 // beach/app.cpp, which draws with Vulkan in the same window; this file draws the menu with OpenGL.
 #include "glload.h"
+#include "../platform/platform_sdl.h"
 #include "data_dir.h"
 #include "ui.h"
 #include "../menu/places.h"
@@ -317,7 +318,7 @@ static void runTests(const wchar_t* line) {
       if (playing) stopPlaying();
       frames(3);
       screenshot("screen_back");
-      report(std::string(t.file).c_str(), log);
+      report(platform::narrow(std::wstring(t.file)).c_str(), log);
       return;
     }
   report("error", "No such test FAILED\n");

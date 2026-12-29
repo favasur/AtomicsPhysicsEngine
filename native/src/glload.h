@@ -6,8 +6,15 @@
 #include <windows.h>
 #include <GL/gl.h>
 #else
+// Mesa's GL/gl.h also declares these three as functions; hide those names so our pointers can use them.
+#define glTexImage3D atomics_hidden_glTexImage3D
+#define glTexSubImage3D atomics_hidden_glTexSubImage3D
+#define glActiveTexture atomics_hidden_glActiveTexture
 #define GL_GLEXT_LEGACY 1
 #include <GL/gl.h>
+#undef glTexImage3D
+#undef glTexSubImage3D
+#undef glActiveTexture
 #endif
 #include <cstdint>
 #include <cstddef>
