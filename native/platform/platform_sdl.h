@@ -8,6 +8,38 @@
 #include <algorithm>
 #include <functional>
 
+// Xlib, pulled in by SDL_syswm.h on Linux, defines these names as macros. They collide with engine enums and members.
+#ifdef None
+#undef None
+#endif
+#ifdef Bool
+#undef Bool
+#endif
+#ifdef Status
+#undef Status
+#endif
+#ifdef True
+#undef True
+#endif
+#ifdef False
+#undef False
+#endif
+#ifdef Success
+#undef Success
+#endif
+#ifdef Always
+#undef Always
+#endif
+#ifdef Complex
+#undef Complex
+#endif
+#ifdef Extern
+#undef Extern
+#endif
+#ifdef Register
+#undef Register
+#endif
+
 #ifdef __APPLE__
 extern "C" {
 void* atomicsMetalViewForWindow(SDL_Window* window);
