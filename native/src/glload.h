@@ -1,11 +1,22 @@
 // Atomics Physics Engine native — minimal OpenGL 4.5 core loader (no third-party loader).
 #pragma once
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <GL/gl.h>
+#else
+#define GL_GLEXT_LEGACY 1
+#include <GL/gl.h>
+#endif
 #include <cstdint>
 #include <cstddef>
+
+#ifdef _WIN32
+#define ATOMICS_GLAPI __stdcall
+#else
+#define ATOMICS_GLAPI
+#endif
 
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
@@ -135,7 +146,7 @@ typedef struct __GLsync* GLsync;
   X(void, glGenQueries, GLsizei, GLuint*) X(void, glBeginQuery, GLenum, GLuint) X(void, glEndQuery, GLenum) \
   X(void, glQueryCounter, GLuint, GLenum) X(void, glGetQueryObjectiv, GLuint, GLenum, GLint*) X(void, glGetQueryObjectui64v, GLuint, GLenum, GLuint64*)
 
-#define GLDECL(ret, name, ...) typedef ret (APIENTRY* PFN_##name)(__VA_ARGS__); extern PFN_##name name;
+#define GLDECL(ret, name, ...) typedef ret (ATOMICS_GLAPI* PFN_##name)(__VA_ARGS__); extern PFN_##name name;
 GLFUNCS(GLDECL)
 #undef GLDECL
 

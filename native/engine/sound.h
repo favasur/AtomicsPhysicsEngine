@@ -1,16 +1,22 @@
 // What you hear. The game sets levels once a frame and drops events in; a thread of its own mixes the recordings (real.h), and
 // for what was not recorded the sources in synth.h, and feeds the sound card. The GPU says how much water is breaking and running near you (sound.comp).
 #pragma once
+#include "../platform/platform.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
-#include "../platform/platform.h"
+#else
+#include <SDL_audio.h>
+#endif
 #include <atomic>
 #include <thread>
 #include "synth_hits.h"
 #include "synth_life.h"
 #include "synth_beasts.h"
 #include "real.h"
+#ifdef _MSC_VER
 #pragma comment(lib, "winmm.lib")
+#endif
 
 struct Sound {
   static constexpr int RATE = synth::RATE, BLOCK = 512, BLOCKS = 4;
@@ -32,11 +38,16 @@ struct Sound {
   } place;
 
   Sound() {
+#ifdef _WIN32
     if (const HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(20), MAKEINTRESOURCEW(10)))
       tape.open((const uint8_t*)LockResource(LoadResource(nullptr, r)), SizeofResource(nullptr, r));
+#else
+    if (const platform::Resource r = platform::resource(20)) tape.open((const uint8_t*)r.data, (int)r.size);
+#endif
   }
 
   void start() {
+#ifdef _WIN32
     WAVEFORMATEX f{};
     f.wFormatTag = WAVE_FORMAT_PCM;
     f.nChannels = 2;
@@ -58,9 +69,23 @@ struct Sound {
     }
     on = true;
     th = std::thread([this] { feed(); });
+#else
+    SDL_AudioSpec want{};
+    want.freq = RATE;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = BLOCK;
+    SDL_AudioSpec have{};
+    device = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (!device) return;  // no sound card: stay silent
+    SDL_PauseAudioDevice(device, 0);
+    on = true;
+    th = std::thread([this] { feed(); });
+#endif
   }
 
   void stop() {
+#ifdef _WIN32
     if (!out) return;
     on = false;
     SetEvent(ready);
@@ -69,6 +94,14 @@ struct Sound {
     for (auto& h : head) waveOutUnprepareHeader(out, &h, sizeof(WAVEHDR));
     waveOutClose(out);
     out = nullptr;
+#else
+    if (!device) return;
+    on = false;
+    if (th.joinable()) th.join();
+    SDL_ClearQueuedAudio(device);
+    SDL_CloseAudioDevice(device);
+    device = 0;
+#endif
   }
 
   ~Sound() { stop(); }
@@ -139,6 +172,7 @@ private:
     platform::setCurrentThreadPriority(platform::ThreadPriority::TimeCritical);
     platform::enableAudioDenormalFlush();  // numbers next to nothing are nothing: the tail of the echo took five times the work
     float b[BLOCK * 2];
+#ifdef _WIN32
     while (on) {
       for (int i = 0; i < BLOCKS; i++)
         if (head[i].dwFlags & WHDR_DONE) {
@@ -148,6 +182,18 @@ private:
         }
       WaitForSingleObject(ready, 50);
     }
+#else
+    int16_t q[BLOCK * 2];
+    while (on) {
+      if (SDL_GetQueuedAudioSize(device) > (uint32_t)(BLOCK * 4 * (BLOCKS - 1))) {
+        platform::sleepMilliseconds(2);
+        continue;
+      }
+      fill(b, BLOCK);
+      for (int k = 0; k < BLOCK * 2; k++) q[k] = (int16_t)(std::clamp(b[k], -1.f, 1.f) * 32000);
+      SDL_QueueAudio(device, q, sizeof q);
+    }
+#endif
   }
 
   void takeEvents() {
@@ -274,10 +320,14 @@ private:
   synth::Steps steps;
   synth::Creak trunk;
   synth::Echo echo;
+#ifdef _WIN32
   HWAVEOUT out = nullptr;
   HANDLE ready = nullptr;
   WAVEHDR head[BLOCKS] = {};
   int16_t pcm[BLOCKS][BLOCK * 2] = {};
+#else
+  SDL_AudioDeviceID device = 0;
+#endif
   std::thread th;
   std::atomic<bool> on{ false };
 };

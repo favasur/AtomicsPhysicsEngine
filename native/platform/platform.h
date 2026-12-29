@@ -23,6 +23,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #include <windows.h>
+#include <psapi.h>
 #include <shellapi.h>
 #if defined(_M_X64) || defined(_M_IX86) || defined(__SSE__)
 #include <xmmintrin.h>
@@ -39,6 +40,8 @@
 #endif
 #endif
 #include <cerrno>
+#include <cstddef>
+#include <cwchar>
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -58,12 +61,14 @@ using Path = std::filesystem::path;
 #ifdef _WIN32
 using NativeInstance = HINSTANCE;
 using NativeWindow = HWND;
+using DeviceContext = HDC;
 #else
 using NativeInstance = void*;
 struct NativeWindow {
   void* display = nullptr;  // Linux: Display*; macOS: CAMetalLayer*
   unsigned long window = 0;  // Linux: X11 Window id
 };
+using DeviceContext = void*;
 #endif
 
 inline std::wstring wideAscii(const char* s) {
@@ -71,6 +76,52 @@ inline std::wstring wideAscii(const char* s) {
   if (!s) return w;
   while (*s) w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*s++)));
   return w;
+}
+
+inline std::string narrow(const std::wstring& w) {
+#ifdef _WIN32
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  std::string s(static_cast<size_t>(n), '\0');
+  if (n) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+  return s;
+#else
+  std::string s;
+  s.reserve(w.size());
+  for (wchar_t c : w) s.push_back(c >= 0 && c < 128 ? static_cast<char>(c) : '?');
+  return s;
+#endif
+}
+
+inline std::wstring widen(const std::string& s) {
+#ifdef _WIN32
+  if (s.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  std::wstring w(static_cast<size_t>(n), L'\0');
+  if (n) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+  return w;
+#else
+  std::wstring w;
+  w.reserve(s.size());
+  for (unsigned char c : s) w.push_back(static_cast<wchar_t>(c));
+  return w;
+#endif
+}
+
+inline Path pathOf(const std::wstring& w) {
+#ifdef _WIN32
+  return Path(w);
+#else
+  return Path(narrow(w));
+#endif
+}
+
+inline std::wstring toWide(const Path& p) {
+#ifdef _WIN32
+  return p.wstring();
+#else
+  return widen(p.generic_string());
+#endif
 }
 
 inline Path withSuffix(const Path& p, const char* ascii) {
@@ -228,7 +279,13 @@ inline void openExternal(const Path& p) {
 #ifdef _WIN32
   ShellExecuteW(nullptr, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #else
-  (void)p;
+  std::string s = p.generic_string(), quoted;
+  for (char c : s) {
+    if (c == '\'') quoted += "'\\''";
+    else quoted += c;
+  }
+  const std::string cmd = "xdg-open '" + quoted + "' >/dev/null 2>&1 &";
+  (void)std::system(cmd.c_str());
 #endif
 }
 
@@ -245,6 +302,31 @@ inline bool canWriteDirectory(const Path& dir) {
   return ::access(dir.c_str(), W_OK) == 0;
 #endif
 }
+
+// ---- embedded resources (Windows resource script; generated table on other systems)
+struct Resource {
+  const void* data = nullptr;
+  size_t size = 0;
+  explicit operator bool() const { return data && size > 0; }
+};
+
+#ifdef _WIN32
+inline Resource resource(int id, const char* name = nullptr) {
+  HRSRC r = nullptr;
+  if (name) {
+    const std::wstring w = widen(name);
+    r = FindResourceW(nullptr, w.c_str(), MAKEINTRESOURCEW(10));
+  } else {
+    r = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
+  }
+  if (!r) return {};
+  const DWORD n = SizeofResource(nullptr, r);
+  const void* p = LockResource(LoadResource(nullptr, r));
+  return { p, static_cast<size_t>(n) };
+}
+#else
+Resource resource(int id, const char* name = nullptr);
+#endif
 
 // ---- clocks, sleep and threads
 inline uint64_t monotonicMilliseconds() {
@@ -290,6 +372,14 @@ inline void yieldProcessor() {
   YieldProcessor();
 #else
   std::this_thread::yield();
+#endif
+}
+
+inline void exitProcess(int code) {
+#ifdef _WIN32
+  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#else
+  std::_Exit(code);
 #endif
 }
 
@@ -341,11 +431,90 @@ inline uint64_t availablePhysicalMemoryBytes() {
 #endif
 }
 
+#ifdef _WIN32
+inline double processAgeSeconds() {
+  FILETIME made{}, created{}, kernel{}, user{}, now{};
+  GetProcessTimes(GetCurrentProcess(), &created, &made, &kernel, &user);
+  GetSystemTimeAsFileTime(&now);
+  auto all = [](const FILETIME& f) { return ((uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime) * 1e-7; };
+  return all(now) - all(made);
+}
+
+inline uint64_t processPrivateMemoryBytes() {
+  PROCESS_MEMORY_COUNTERS_EX m{};
+  m.cb = sizeof m;
+  return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof m) ? static_cast<uint64_t>(m.PrivateUsage)
+                                                                                              : 0;
+}
+#else
+inline double processAgeSeconds() {
+  double up = 0;
+  if (FILE* f = std::fopen("/proc/uptime", "r")) {
+    if (std::fscanf(f, "%lf", &up) != 1) up = 0;
+    std::fclose(f);
+  }
+  unsigned long long start = 0;
+  if (FILE* f = std::fopen("/proc/self/stat", "r")) {
+    char line[4096];
+    if (std::fgets(line, sizeof line, f)) {
+      if (const char* end = std::strrchr(line, ')')) {
+        char* p = const_cast<char*>(end + 1);
+        char* save = nullptr;
+        int field = 2;
+        for (char* tok = strtok_r(p, " ", &save); tok; tok = strtok_r(nullptr, " ", &save), field++) {
+          if (field == 22) {
+            start = std::strtoull(tok, nullptr, 10);
+            break;
+          }
+        }
+      }
+    }
+    std::fclose(f);
+  }
+  const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
+  const double age = up - (hz > 0 ? static_cast<double>(start) / hz : 0);
+  return age > 0 ? age : 0;
+}
+
+inline uint64_t processPrivateMemoryBytes() {
+  if (FILE* f = std::fopen("/proc/self/status", "r")) {
+    char line[256];
+    uint64_t kb = 0;
+    while (std::fgets(line, sizeof line, f)) {
+      if (std::strncmp(line, "VmRSS:", 6) == 0) {
+        kb = std::strtoull(line + 6, nullptr, 10);
+        break;
+      }
+    }
+    std::fclose(f);
+    return kb * 1024ull;
+  }
+  return 0;
+}
+#endif
+
 // ---- command line and native handles
+#ifndef _WIN32
+inline std::wstring& commandLineOverride() {
+  static std::wstring s;
+  return s;
+}
+
+inline void setCommandLine(int argc, char** argv) {
+  std::wstring line;
+  for (int i = 0; i < argc; i++) {
+    if (i) line += L' ';
+    line += widen(argv[i] ? argv[i] : "");
+  }
+  commandLineOverride() = line;
+}
+#endif
+
 inline std::wstring commandLine() {
 #ifdef _WIN32
   return GetCommandLineW();
 #else
+  if (!commandLineOverride().empty()) return commandLineOverride();
 #ifdef __linux__
   FILE* f = std::fopen("/proc/self/cmdline", "rb");
   if (!f) return L"";
@@ -382,6 +551,142 @@ inline NativeInstance currentInstance() {
   return nullptr;
 #endif
 }
+
+// ---- display, window helpers and device contexts
+inline float displayDpi() {
+#ifdef _WIN32
+  HDC dc = GetDC(nullptr);
+  const float d = GetDeviceCaps(dc, LOGPIXELSX) / 96.f;
+  ReleaseDC(nullptr, dc);
+  return d;
+#else
+  return 1.f;
+#endif
+}
+
+#ifndef _WIN32
+inline int systemRefreshRate = 60;
+#endif
+
+inline int refreshRate() {
+#ifdef _WIN32
+  HDC dc = GetDC(nullptr);
+  const int r = GetDeviceCaps(dc, VREFRESH);
+  ReleaseDC(nullptr, dc);
+  return r;
+#else
+  return systemRefreshRate;
+#endif
+}
+
+inline DeviceContext windowDC(NativeWindow w) {
+#ifdef _WIN32
+  return GetDC(w);
+#else
+  (void)w;
+  return nullptr;
+#endif
+}
+
+inline void releaseDC(NativeWindow w, DeviceContext dc) {
+#ifdef _WIN32
+  ReleaseDC(w, dc);
+#else
+  (void)w;
+  (void)dc;
+#endif
+}
+
+#ifdef _WIN32
+inline void setWindowTitle(NativeWindow w, const char* title) { SetWindowTextA(w, title); }
+inline void setWindowTitleW(NativeWindow w, const std::wstring& title) { SetWindowTextW(w, title.c_str()); }
+inline void windowClientSize(NativeWindow w, int& width, int& height) {
+  RECT r{};
+  GetClientRect(w, &r);
+  width = r.right - r.left;
+  height = r.bottom - r.top;
+}
+inline void windowFrameSize(NativeWindow w, int& width, int& height) {
+  RECT r{};
+  GetWindowRect(w, &r);
+  width = r.right - r.left;
+  height = r.bottom - r.top;
+}
+inline void setWindowClientSize(NativeWindow w, int width, int height) {
+  SetWindowPos(w, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+inline void setWindowFrameSize(NativeWindow w, int width, int height) {
+  SetWindowPos(w, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+inline bool windowMinimized(NativeWindow w) { return IsIconic(w) != 0; }
+inline bool windowActive(NativeWindow w) { return GetForegroundWindow() == w; }
+inline bool windowVisible(NativeWindow w) { return IsWindowVisible(w) != 0; }
+inline void showWindow(NativeWindow w, bool show) { ShowWindow(w, show ? SW_SHOW : SW_HIDE); }
+inline void focusWindow(NativeWindow w) { SetFocus(w); }
+inline void captureMouse(NativeWindow w, bool on) {
+  ShowCursor(!on);
+  if (on) {
+    RECT r{};
+    GetClientRect(w, &r);
+    MapWindowPoints(w, nullptr, (POINT*)&r, 2);
+    ClipCursor(&r);
+  } else {
+    ClipCursor(nullptr);
+  }
+}
+inline NativeWindow rootWindow(NativeWindow w) { return GetAncestor(w, GA_ROOT); }
+inline void cursorInWindow(NativeWindow w, int& x, int& y) {
+  POINT p{};
+  GetCursorPos(&p);
+  ScreenToClient(w, &p);
+  x = p.x;
+  y = p.y;
+}
+#else
+void setWindowTitle(NativeWindow w, const char* title);
+void setWindowTitleW(NativeWindow w, const std::wstring& title);
+void windowClientSize(NativeWindow w, int& width, int& height);
+void windowFrameSize(NativeWindow w, int& width, int& height);
+void setWindowClientSize(NativeWindow w, int width, int height);
+void setWindowFrameSize(NativeWindow w, int width, int height);
+bool windowMinimized(NativeWindow w);
+bool windowActive(NativeWindow w);
+bool windowVisible(NativeWindow w);
+void showWindow(NativeWindow w, bool show);
+void focusWindow(NativeWindow w);
+void captureMouse(NativeWindow w, bool on);
+NativeWindow rootWindow(NativeWindow w);
+void cursorInWindow(NativeWindow w, int& x, int& y);
+#endif
+
+// ---- virtual key codes shared by the shared UI code (Windows values)
+#ifndef _WIN32
+#define VK_BACK 0x08
+#define VK_TAB 0x09
+#define VK_RETURN 0x0D
+#define VK_SHIFT 0x10
+#define VK_CONTROL 0x11
+#define VK_MENU 0x12
+#define VK_ESCAPE 0x1B
+#define VK_SPACE 0x20
+#define VK_LEFT 0x25
+#define VK_UP 0x26
+#define VK_RIGHT 0x27
+#define VK_DOWN 0x28
+#define VK_DELETE 0x2E
+#define VK_F1 0x70
+#define VK_F2 0x71
+#define VK_F3 0x72
+#define VK_F4 0x73
+#define VK_F5 0x74
+#define VK_F6 0x75
+#define VK_F7 0x76
+#define VK_F8 0x77
+#define VK_F9 0x78
+#define VK_F10 0x79
+#define VK_F11 0x7A
+#define VK_F12 0x7B
+#endif
 
 // ---- dynamic loading
 class Library {
