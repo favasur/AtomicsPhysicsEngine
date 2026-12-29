@@ -1,5 +1,6 @@
 # Linux engine target. Windows keeps using native/build.bat.
 find_package(Vulkan REQUIRED)
+find_package(OpenGL REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
@@ -61,6 +62,7 @@ target_include_directories(AtomicsEngine PRIVATE
 target_link_libraries(AtomicsEngine PRIVATE
   sandbox
   Vulkan::Vulkan
+  OpenGL::GL
   PkgConfig::SDL2
   PkgConfig::SDL2_IMAGE
   PkgConfig::FREETYPE
