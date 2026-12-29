@@ -121,11 +121,19 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v4
 
+      - name: Install the Vulkan SDK (contains glslc)
+        uses: jakoch/install-vulkan-sdk-action@v1.8.2
+        with:
+          vulkan_version: 1.4.370.0
+          install_runtime: false
+          stripdown: true
+          cache: true
+
       - name: Install build and runtime libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake pkg-config python3 libvulkan-dev glslc mesa-vulkan-drivers \
+            cmake pkg-config python3 libvulkan-dev mesa-vulkan-drivers \
             libsdl2-dev libsdl2-image-dev libfreetype-dev \
             xvfb libgl1-mesa-dri libglx-mesa0 fonts-dejavu-core
 
