@@ -41,12 +41,15 @@ add_custom_command(
 )
 set_source_files_properties("${ENGINE_GEN}/native_resources.cpp" PROPERTIES GENERATED TRUE)
 
+add_custom_target(EngineShaders DEPENDS "${ENGINE_GEN}/shaders.h")
+
 add_executable(AtomicsEngine
   app.cpp
   ../src/main_linux.cpp
   ../src/glload.cpp
   "${ENGINE_GEN}/native_resources.cpp"
 )
+add_dependencies(AtomicsEngine EngineShaders)
 
 target_compile_features(AtomicsEngine PRIVATE cxx_std_20)
 target_compile_options(AtomicsEngine PRIVATE -O2 -ffp-contract=off -fno-fast-math)
