@@ -100,8 +100,8 @@ jobs:
             target: windows-x64
           - os: ubuntu-22.04
             target: linux-x64
-          - os: macos-latest
-            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -171,7 +171,7 @@ jobs:
 
   macos-engine:
     name: macOS engine (Vulkan 1.3 via MoltenVK)
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Check out the repository
