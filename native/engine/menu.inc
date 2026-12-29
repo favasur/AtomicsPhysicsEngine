@@ -184,6 +184,7 @@ void Game::menu(int W, int H) {
                        WILD[] = { S::POWERPAGE, JOURNALPAGE, S::RECORDPAGE }, SET[] = { S::PICTURE, S::PACKPAGE,    S::DETAIL,  S::DISTANCE,
                                                                            S::LOOK,    S::WEATHERPAGE, S::PHYSICS, S::CONTROLS, S::CHEATS };
   if (!surv && menuPage == JOURNALPAGE) menuPage = S::POWERPAGE;
+  if (!shaderpack::available && menuPage == S::PACKPAGE) menuPage = S::PICTURE;
   auto name = [&](int k) {
     return k == JOURNALPAGE ? "Journal" : surv && k == S::POWERPAGE ? "Make things" : S::PAGE[k];
   };
@@ -225,10 +226,12 @@ void Game::menu(int W, int H) {
   ui.pageEnd(p, menuScroll, t);
 
   // the rail: what to do, the settings, and the ways out
-  const int nPlay = surv ? (int)std::size(WILD) : (int)std::size(PLAY), nSet = (int)std::size(SET) - (surv ? 0 : 1), n = nPlay + nSet;  // the cheats are for Survival
+  const int nPlay = surv ? (int)std::size(WILD) : (int)std::size(PLAY),
+            nSet = (int)std::size(SET) - (surv ? 0 : 1) - (shaderpack::available ? 0 : 1), n = nPlay + nSet;  // the cheats are for Survival
   const int tall = std::clamp((p.h - 156) / n - 2, 24, 40);
   auto tabs = [&](const int* k, int many) {
     for (int i = 0; i < many; i++) {
+      if (!shaderpack::available && k[i] == S::PACKPAGE) continue;
       ui.cx = p.x + 14;
       if (ui.tab(name(k[i]), k[i] == JOURNALPAGE              ? UI::NEWS
                  : surv && k[i] == S::POWERPAGE ? UI::HAMMER

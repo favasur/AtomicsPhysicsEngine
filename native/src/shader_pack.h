@@ -16,6 +16,12 @@
 
 namespace shaderpack {
 
+#ifdef _WIN32
+inline constexpr bool available = true;
+#else
+inline constexpr bool available = false;  // the pack compiler is Windows only in this build
+#endif
+
 struct Choice {
   std::string name;  // of the file or folder, UTF-8; empty: none
   std::string profile;  // one of the pack's own quality levels; empty: as it comes
