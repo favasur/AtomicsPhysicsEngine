@@ -329,14 +329,16 @@ void soilLook(vec3 P, vec3 V, vec3 N0, vec3 m, float wet, inout vec3 alb, inout 
     sun *= 1.0 - w.w + s3 * w.w;
     gloss *= w.x;
   }
-  if (px > 0.030 || LUNA) return;
+  // where nothing grows all the ground is rubble: there it ends sooner, and dustLook() goes on
+  float far_ = LUNA ? px * 3.2 : px;
+  if (far_ > 0.030 || LUNA && BLOCK) return;
   const float CELL[4] = float[](0.050, 0.028, 0.0165, 0.0095);
   gritMade = m;
   vec3 a0 = alb, n0 = N;
   float op0 = open, gl0 = gloss;
   vec3 S = gritSun;
   float seen[4];
-  for (int k = 0; k < 4; k++) { seen[k] = clamp(1.7 - px / CELL[k] * 3.6, 0.0, 1.0); }
+  for (int k = 0; k < 4; k++) { seen[k] = clamp(1.7 - far_ / CELL[k] * 3.6, 0.0, 1.0); }
   Grit g, x;
   g.t = 1e9;
   g.deep = 0.0;

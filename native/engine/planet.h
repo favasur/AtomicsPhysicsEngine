@@ -4,6 +4,8 @@
 #include "../platform/platform.h"
 #include <cstring>
 #include <string>
+#include <set>
+
 #include "shaders/planet_scale.glsl"
 
 namespace planet {
@@ -56,20 +58,64 @@ inline float worldSeedFloatBits() {
 inline double R = RPLANET;
 inline int body = 0;
 // all there are: the planet, its moon, and the two outer worlds Rime and Ember (shaders/blockland.glsl)
-constexpr int BODIES = 4;
-inline double RB[BODIES] = { RPLANET, RMOON, 20000, 20000 };
-constexpr double PULL[BODIES] = { 1, MOONG, 0.55, 0.70 };
-constexpr const char* NAME[BODIES] = { "planet", "moon", "Rime", "Ember" };
+// and the loose rock you are at, body ROCK: an asteroid, or a piece of a world that was blown up. There are many; `rock` says which
+constexpr int BODIES = 5, ROCK = 4;
+inline double RB[BODIES] = { RPLANET, RMOON, 20000, 20000, 4000 };
+constexpr double PULL[BODIES] = { 1, MOONG, 0.55, 0.70, 0 };
+constexpr const char* NAME[BODIES] = { "planet", "moon", "Rime", "Ember", "rock" };
 
-inline bool columnWorld() { return body >= 2; }
+inline bool columnWorld() { return body == 2 || body == 3; }
+
+// A loose rock. of: 0 or 1 a piece of the planet or the moon, -1 an asteroid. Its ground is the moon's formulas with other numbers
+// (moonHeight), so the small ones are lumps and the craters keep their shape
+struct Loose {
+  int of = -1;
+  uint32_t seed = 0;  // under 2^23, for it travels to the card as a float
+  double R = 4000;
+  double x = 0, y = 0, z = 0;  // its middle, from that of the planet
+};
+
+inline Loose rock;
+
+// how hard a body pulls, against the planet. A rock's own pull falls with its size, as it does for any ball of one density
+inline uint32_t foreign = 0;  // worldSeed while you are at a planet of another star (stars.inc)
+inline double pull0 = 1;  // of the large planet, when it is one of another star (stars.inc)
+
+// What hangs round the planet, and what its land is like. As it stands here: at home. Every other star has its own (systemOf)
+struct System {
+  double moon = 1, way = MOONWAY;           // radius of the moon against the one of home; metres from planet to moon
+  double toSun = -0.26, side = 0.94, up = 0.25;  // where in the sky it stands (Game::moonWay)
+  int32_t look = 0;                         // its colour and great craters, for moonAt in planetground.glsl
+  int small_ = 3;                           // which of the two worlds of cubes are there, a bit each
+  uint32_t cubes = 0;                       // mixed into every number their land is made of
+  D3 at[2] = { { -0.62, 0.40, -0.55 }, { 0.70, 0.34, -0.48 } };  // where they are, on the axes of the place you start at
+  double far_[2] = { 3.0e6, 3.8e6 };
+  D3 belt{ 0.2498, 0.9294, 0.2718 };        // across the plane of the belt
+  double in_ = 1.12e6, out_ = 1.48e6, thick = 60000, share = 0.42, big = 5000;  // its edges, half its height, how full it is
+  int stone = 0;                            // most of its rocks: 1 coal black, 2 stony, 3 iron, 4 dirty ice; 0 any
+  double bright = 1;
+  int raise = 0, heat = 0, rain = 0;        // the land against the sea (m), the climate in hundredths (clime)
+};
+
+inline System sys;
+
+// is this body there at all
+inline bool has(int b) { return b != 2 && b != 3 || (sys.small_ >> (b - 2) & 1); }
+
+inline double pullOf(int b);
 
 // The survival game is played on a planet of its own: body 0 with these numbers instead (survive()). Its ground is made by the
 // same formulas, so sand, soil, gravel, water and plants are the same, only hills, rivers and climates lie closer together
 constexpr double RWILD = 3000;
 inline bool wild = false;
+inline bool restless = false;  // the survival planet whose plates move (survival_tectonics.inc); the usual one stays as it is
+
+inline double pullOf(int b) {
+  return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : b == 0 && !wild ? pull0 : b == 1 ? MOONG * sys.moon : PULL[b];
+}
 
 // the body the sky is made for: the moon seen from the planet, the planet from everywhere else
-inline int partner() { return body == 0 ? 1 : 0; }
+inline int partner() { return body == 0 || body == ROCK && rock.of == 0 ? 1 : 0; }
 
 // how high you are, for the land that floats over Rime and Ember
 inline double above = 0;
@@ -94,6 +140,8 @@ inline float smoothstep(double a, double b, double x) {
 #pragma warning(push)
 #pragma warning(disable : 4244 4305)
 #define BLOCKFN inline
+inline uint blockSalt() { return sys.cubes; }
+
 #include "shaders/blockland.glsl"
 #undef BLOCKFN
 #pragma warning(pop)
@@ -152,6 +200,9 @@ constexpr uint32_t SEED[OCT] = { 0x5f3759dfu, 0xfd6ed398u, 0x9ba64d51u, 0x39ddc7
                                  0x5f3759d1u, 0x5f3759d2u, 0x5f3759d3u, 0x5f3759d4u, 0x5f3759e4u, 0x5f3671f4u, 0x318de8c0u,
                                  0x741c15a2u, 0x11u,       0x12u,       0x13u,       0x14u,       0x15u,       0x16u,
                                  0x2f1b3c77u, 0x66d1a9e3u, 0x39c5e1b7u, 0x1e3779b1u, 0x5bd1e995u, 0x0c2f3a71u, 0x7a41d20fu };
+// an optional world seed for Survival, XORed into every octave on both the processor and the card. 0 is the default world.
+inline uint32_t groundSeed() { return worldSeedBits; }
+inline uint32_t seedOf(int k) { return SEED[k] ^ groundSeed(); }
 
 inline uint32_t hash(uint32_t v) {
   v ^= v >> 16;
@@ -159,6 +210,52 @@ inline uint32_t hash(uint32_t v) {
   v ^= v >> 15;
   v *= 0x846ca68bu;
   return v ^ (v >> 16);
+}
+
+// what is round the planet of another star, out of its number. R0: its radius. Everything keeps clear of everything else: the
+// belt starts beyond where you come out of a jump (2.6 radii), and no moon is so near that you fall under it at once (nextBody)
+inline System systemOf(uint32_t seed, double R0) {
+  auto part = [&](uint32_t k) { return (hash(seed ^ hash(k + 0x510e527fu)) >> 8) / 16777216.0; };
+  System s;
+  s.moon = std::round(400 + 600 * part(0)) / 1000;
+  if (part(1) < 0.5) {  // a ring close to the planet, the moon far outside
+    s.in_ = std::max(2.9 * R0, 330000.0) + 110000 * part(2);
+    s.out_ = s.in_ + 130000 + 190000 * part(3);
+    s.way = s.out_ + 260000 + 500000 * part(4);
+  } else {  // a moon that hangs low and large, the belt beyond it
+    s.moon = std::round(700 + 300 * part(0)) / 1000;
+    s.way = std::max(R0 + 650000, 2.6 * R0 + 480000) + 90000 * part(4);
+    s.in_ = s.way + 160000 + 150000 * part(2);
+    s.out_ = s.in_ + 170000 + 260000 * part(3);
+  }
+  s.toSun = -0.10 - 0.45 * part(5);
+  s.side = part(6) < 0.5 ? -0.94 : 0.94;
+  s.up = 0.20 + 0.45 * part(7);
+  const uint32_t h = hash(seed ^ 0x3c6ef372u);
+  s.look = int32_t(h % 7 | (h >> 8 & 7) << 3 | (h >> 12) % 3 << 6 | uint32_t(std::lround(s.moon * 1000)) << 8 | (5 + (h >> 20) % 10) << 18);
+  s.small_ = int(hash(seed ^ 0xa54ff53au) >> 7 & 3);
+  s.cubes = hash(seed ^ 0x9b05688cu) | 1;
+  const double a = 6.2832 * part(8), b = a + 1.3 + 3.6 * part(9);
+  s.at[0] = { 0.85 * std::cos(a), 0.15 + 0.5 * part(10), 0.85 * std::sin(a) };
+  s.at[1] = { 0.85 * std::cos(b), 0.15 + 0.5 * part(11), 0.85 * std::sin(b) };
+  s.far_[0] = 2.8e6 + 0.4e6 * part(12);
+  s.far_[1] = 3.7e6 + 0.7e6 * part(13);
+  const double y = 0.35 + 0.63 * part(14), q = std::sqrt(1 - y * y), c = 6.2832 * part(15);
+  s.belt = { q * std::cos(c), y, q * std::sin(c) };
+  s.thick = 25000 + 60000 * part(16);
+  s.share = 0.25 + 0.40 * part(17);
+  s.big = 3000 + 5000 * part(18);
+  s.stone = 1 + int(hash(seed ^ 0x1f83d9abu) & 3);
+  s.bright = 1.6 + 5.0 * part(19) * part(19);
+  return s;
+}
+
+// from now on the planet is the one of another star, or home (0) again
+inline void toSystem(uint32_t seed, double R0) {
+  foreign = seed;
+  sys = seed ? systemOf(seed, R0) : System{};
+  RB[1] = RMOON * sys.moon;
+  if (!seed) pull0 = 1;
 }
 
 inline double noise(int k, D3 n, D3* slope = nullptr) {
@@ -262,7 +359,7 @@ inline double craters(int k, D3 n) {
   const int i[3] = { (int)b[0], (int)b[1], (int)b[2] };
   for (int c = 0; c < 8; c++) {
     const int o[3] = { c & 1, c >> 1 & 1, c >> 2 };
-    const uint32_t h = hash(SEED[k] ^ hash(uint32_t(i[0] + o[0]) + 0x9e3779b9u) ^ hash(uint32_t(i[1] + o[1]) + 0x85ebca6bu) ^
+    const uint32_t h = hash(seedOf(k) ^ hash(uint32_t(i[0] + o[0]) + 0x9e3779b9u) ^ hash(uint32_t(i[1] + o[1]) + 0x85ebca6bu) ^
                             hash(uint32_t(i[2] + o[2]) + 0xc2b2ae35u)),
                    g = hash(h + 0x9e3779b9u);
     if ((g & 255) > 150) continue;
@@ -288,11 +385,21 @@ constexpr double GREATS[14][4] = {
   { -0.5661709, -0.8124997, -0.1389057, 0.0914826 }, { 0.3675535, -0.9190331, -0.1424172, 0.0315457 }
 };
 
+// another moon has fewer of them, and they lie elsewhere (sys.look)
+inline D3 lookTurned(D3 v) {
+  const int c = sys.look, k = c >> 6 & 3;
+  if (k == 1) v = { v.y, v.z, v.x };
+  else if (k == 2) v = { v.z, v.x, v.y };
+  return { c & 8 ? -v.x : v.x, c & 16 ? -v.y : v.y, c & 32 ? -v.z : v.z };
+}
+
 inline double greatCraters(D3 n) {
   double r = 0;
-  for (const auto& G : GREATS) {
-    const D3 v{ n.x - G[0], n.y - G[1], n.z - G[2] };
-    const double s = dot(v, v) / (G[3] * G[3]), rad = G[3] * RMOON;
+  const int many = sys.look ? sys.look >> 18 & 15 : 14;
+  for (int i = 0; i < many; i++) {
+    const double* G = GREATS[i];
+    const D3 v = n - lookTurned({ G[0], G[1], G[2] });
+    const double s = dot(v, v) / (G[3] * G[3]), rad = G[3] * RB[1];
     if (s >= 2.9) continue;
     if (s < 1) {
       const double q = s * s * s;
@@ -305,7 +412,23 @@ inline double greatCraters(D3 n) {
   return r;
 }
 
+// How far a loose rock is from being a ball, in its radii: 0 to ROCKTOP. Three octaves, the same three as in planetground.glsl
+constexpr double ROCKTOP = 0.36;
+inline double rockShape(D3 n) { return 0.18 + 0.20 * noise(0, n) + 0.085 * noise(1, n) + 0.026 * noise(2, n); }
+
+inline double rockHeight(D3 n, bool broad) {
+  static constexpr int C[8] = { 4, 5, 6, 15, 16, 17, 18, 19 };
+  double y = R * rockShape(n);
+  for (int c = 0; c < (broad ? 6 : 8); c++) y += (c < 2 ? 0.55 : 1) * craters(C[c], n);
+  if (!broad) {
+    const double A[4] = { 0.30, 0.09, 0.045, 0.012 };
+    for (int k = 0; k < 4; k++) y += A[k] * noise(7 + k, n);
+  }
+  return y;
+}
+
 inline double moonHeight(D3 n, bool broad) {
+  if (body == ROCK) return rockHeight(n, broad);
   static constexpr int C[11] = { 4, 5, 6, 15, 16, 17, 18, 19, 20, 21, 22 };
   const double a = noise(0, n), b = noise(1, n), n2 = noise(2, n), n3 = noise(3, n),
                m = step(-0.06, 0.34, 0.50 * a + 0.50 * b + 0.34 * n2 + 0.17 * n3);
@@ -339,7 +462,7 @@ inline Clime clime(D3 n) {
     c.blossom = step(0.34, 0.46, noise(24, n)) * (1 - c.cold);
     return c;
   }
-  const double lat = std::fabs(n.y), heat = 1.10 - 1.45 * lat + 0.95 * noise(24, n), rain = noise(25, n);
+  const double lat = std::fabs(n.y), heat = 1.10 - 1.45 * lat + 0.95 * noise(24, n) + 0.01 * sys.heat, rain = noise(25, n) + 0.01 * sys.rain;
   Clime c;
   c.cold = step(-0.15, -0.45, heat);
   const double hot = step(0.22, 0.46, heat);
@@ -501,7 +624,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
   // g: slope of raw, og: of y, per radius, as o.g in earthAt; only the gullies use them
   constexpr double APLANET[7] = { 170.667, 85.333, 42.667, 21.333, 28, 10, 3 };
   const double* A = wild ? AWILD : APLANET;
-  double raw = wild ? WLAND : 0, o[7];
+  double raw = wild ? WLAND : sys.raise, o[7];
   D3 go[7], g;
   for (int k = 0; k < 7; k++) {
     raw += A[k] * (o[k] = noise(k, n, &go[k]));
@@ -671,7 +794,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
 constexpr int CHART_M_MOON = 51;
 inline int chartSquares() {
   const int home = (int)(ATOMICS_CHART_SQUARES * (worldRadius / ATOMICS_PLANET_REF_RADIUS) + 0.5);
-  return wild ? 8 : body == 0 ? home : body == 1 ? CHART_M_MOON : 32;
+  return wild && !body ? 8 : body == 0 ? home : body == 1 ? (int)std::lround(CHART_M_MOON * sys.moon) : body == ROCK ? (int)std::clamp(R / 375, 6.0, 24.0) : 32;
 }
 
 // how far from the middle of a chart you can go before it turns over (m): about twice its half width, 950 m at the reference planet
@@ -701,7 +824,7 @@ struct Chart {
     const D3 h = std::fabs(k.N.x) < 0.75 ? D3{ 1, 0, 0 } : D3{ 0, 0, 1 };
     k.X = unit(h - k.N * dot(h, k.N));
     k.Z = cross(k.X, k.N);
-    k.id = uint64_t(face) << 32 | uint64_t(i) << 16 | uint64_t(j) | 1ull << 40 | uint64_t(body) << 41;
+    k.id = uint64_t(face) << 32 | uint64_t(i) << 16 | uint64_t(j) | 1ull << 40 | uint64_t(body) << 41 | (body == ROCK ? uint64_t(rock.seed) << 44 : 0);
     return k;
   }
 
@@ -752,10 +875,11 @@ struct Gpu {
   // volcanoes of the survival planet (volcanoes): 12 vents, two vec4 each (centre+kind, radius+height+crater+depression)
   float volcano[24][4];
   int32_t volcN[4];
+  int32_t seed[4];  // world seed, 0 for the default land; XORed into the noise seeds on both sides
 };
 
 static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96 +
-                              64 * 16 + 16 + 24 * 16 + 16);
+                              64 * 16 + 16 + 24 * 16 + 16 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -793,7 +917,7 @@ struct Palm {
 
   // the pressure in the wood that is left beside a notch `deep` (share of the thickness) with its mouth at `angle`, from the
   // weight over it (Pa)
-  float load(float t, float deep, float angle) const {
+  float load(float t, float deep, float angle, float g0 = 9.81f) const {
     const float r = thick(t), left = std::max(0.02f, 1 - deep) * 2 * r,
                 wide = 2 * r * std::min(1.f, 2 * std::sqrt(std::max(0.02f, deep * (1 - deep)))), back = r * deep,
                 x0 = out(t) - back * std::cos(angle), z0 = -back * std::sin(angle);
@@ -803,14 +927,78 @@ struct Palm {
       const float u = t + (1 - t) * (i < n ? (i + 0.5f) / n : 1), kg = i < n
                                                                            ? 720 * 3.1416f * thick(u) * thick(u) * H * (1 - t) / n
                                                                            : size * size * size * (5.5f * leaves + 1.6f * nuts);
-      mx += kg * 9.81f * (out(u) - x0);
-      mz += kg * 9.81f * -z0;
+      mx += kg * g0 * (out(u) - x0);
+      mz += kg * g0 * -z0;
     }
     return std::hypot(mx, mz) * 6 / (std::max(wide, 0.3f * r) * left * left);
   }
 };
 
-// a notch: height (0 to 1 up the trunk), depth as a share of the thickness (1: felled), which side
+// The trunk of a tree of shaders/broad.glsl: broadOf there has the same numbers
+struct Bole {
+  float fork = 0, limb = 0, thick = 0, top = 0, r = 0;  // where the crown starts, its limbs, radius of the trunk, whole height, how far the crown reaches
+  bool tall = false, tubes = false;
+  float lean[2] = {};  // how a trunk that is no tube leans and bends: boleOf() in shaders/broad.glsl
+
+  Bole(int kind, int breed, float y, float size) {
+    auto part = [](float v) { return v - std::floor(v); };
+    const float hy = part(y * 37.3f), hz = part(y * 53.9f);
+    tall = kind == 32 && size > 1.7f;
+    if (tall) size = 0.85f + 0.7f * (size - 2), breed = 1;
+    const float a = size * (0.88f + 0.24f * hy);
+    float lift = 0.8f;
+    switch (kind) {
+      case 26: fork = 1.5f + 0.5f * hz, limb = 3.2f, thick = 0.19f, lift = 0.62f; break;
+      case 27: fork = 1.6f + 0.7f * hz, limb = 2.8f, thick = 0.14f; break;
+      case 28:
+        fork = 2.4f + 0.9f * hz, limb = 3.9f, thick = 0.25f;
+        if (breed == 1) fork = 2.0f + 0.6f * hz, limb = 3.7f, thick = 0.31f;
+        else if (breed == 2) fork = 9 + 2 * hz, limb = 2.3f, thick = 0.21f;
+        else if (breed == 3) fork = 2.7f + hz, limb = 3.9f, thick = 0.20f;
+        else if (breed == 4) fork = 3 + hz;
+        else if (breed == 6) fork = 5.2f + 1.4f * hz, limb = 2.9f, thick = 1.15f;
+        else if (breed == 7) fork = 1.1f + 0.5f * hz, limb = 2.5f;
+        break;
+      case 29: fork = 7.5f + 2.5f * hz, limb = 4.6f, thick = 0.36f, lift = 0.52f; break;
+      case 30: fork = 3.6f + 1.2f * hz, limb = 2.5f, thick = 0.12f, lift = 1.0f; break;
+      case 32: fork = tall ? 44 + 18 * hz : 8.5f + 4.5f * hz, thick = tall ? 1.12f : 0.17f; break;
+      case 33: fork = 7 + 2.6f * hz, thick = 0.55f; break;
+      default: fork = 2.6f + 2.6f * hz, thick = 0.22f; break;
+    }
+    fork *= a, limb *= a, thick *= a;
+    tubes = kind >= 32;
+    if (tubes) limb = 0.2f * fork, top = fork, r = tall ? 0.12f * fork : 0.16f * fork;
+    else top = fork + limb * (0.75f * std::sin(lift) + 0.5f), r = 0.8f * limb;
+    if (tubes) return;
+    const float hx = std::min(part(y * 91.7f), 0.999f) + (float)breed,
+                wild = kind == 28 && breed == 7                   ? 0.9f
+                       : kind == 28 && (breed == 2 || breed == 6) ? 0.06f
+                       : kind < 28                                ? 0.75f
+                       : kind == 30                               ? 0.12f
+                                                                  : 0.30f;
+    uint32_t v[3] = { 1, uint32_t(int(hx * 65521.f) + 7 * int(hz * 8191.f)), 921 };  // pcg() in shaders/common.glsl
+    for (auto& x : v) x = x * 1664525u + 1013904223u;
+    v[0] += v[1] * v[2], v[1] += v[2] * v[0], v[2] += v[0] * v[1];
+    for (auto& x : v) x ^= x >> 16;
+    v[0] += v[1] * v[2], v[1] += v[2] * v[0];
+    for (int i = 0; i < 2; i++) lean[i] = (float(v[i] >> 8) / 16777216.f - 0.5f) * wild;
+  }
+
+  // how far the middle of the trunk is from over its foot, in the frame of the tree
+  void bent(float y, float& x, float& z) const {
+    if (tubes) {
+      x = 0.02f * fork * std::sin(3 * std::clamp((y + 0.08f) / fork, 0.f, 1.f)), z = 0;
+      return;
+    }
+    const float len = fork + 0.10f, u = std::clamp((y + 0.10f) / len, 0.f, 1.f), k = len * u * (1 - 0.65f * u);
+    x = k * lean[0], z = k * lean[1];
+  }
+
+  float at(float y) const { return thick * (tubes ? std::max(0.f, 1.02f - y / fork) : 1.1f - 0.3f * std::min(1.f, y / fork)); }
+};
+
+// a notch: height (0 to 1 up a palm, metres up another tree), depth as a share of the thickness (1: felled; for what is more see
+// shaders/broad.glsl), which side
 struct Cut {
   float at = 0, deep = 0, side = 0;
 };
@@ -888,6 +1076,7 @@ struct Wood {
   std::vector<Tree> t;
   std::vector<std::pair<int, int>> order;
   std::map<std::array<int, 3>, Cut> cuts;
+  std::set<std::array<int, 3>> gone;  // not there: a house stands in its place (homestead.inc)
   mutable std::map<std::array<int, 3>, Burn> burns;
   mutable std::vector<int> placed;
   mutable float list[64][4] = {};
@@ -1286,7 +1475,7 @@ struct Wood {
     memset(to, 0, (size_t)SIDE * SIDE * 32);
     tall = false;
     for (const Tree& k : t) {
-      if (k.kind < 0) continue;
+      if (k.kind < 0 || !gone.empty() && gone.count({ k.face, k.i, k.j })) continue;
       tall |= k.kind == 32 && k.size > 1.7f;
       const D3 d = k.n - n;
       if (dot(d, d) > (reach / R) * (reach / R)) continue;
@@ -1321,7 +1510,7 @@ struct Wood {
           b.n = k.n;
         }
       }
-      if (k.kind >= 24 && k.kind < 26 && !cuts.empty()) {
+      if (k.kind >= 24 && k.kind < 35 && k.kind != 31 && !cuts.empty()) {
         auto it = cuts.find({ k.face, k.i, k.j });
         if (it != cuts.end()) {
           p[3] += 40;
@@ -1433,10 +1622,31 @@ inline std::wstring saveFile() {
 }
 
 // go over to the other body's numbers. Where you are has to be worked out anew afterwards
+inline uint32_t rockBits = 0;  // what the rock you stand on has mixed into worldSeedBits
+
+// the seed of a typed world and of a planet of another star: it goes into the land as it is
+inline uint32_t landSeed(uint32_t s) {
+  worldSeed = worldSeedBits = s;
+  rockBits = 0;
+  return s;
+}
+
 inline void toBody(int b) {
+  worldSeedBits ^= rockBits;
+  worldSeedBits ^= rockBits = b == ROCK ? rock.seed : 0;
   body = b;
   R = RB[b];
-  FREQ = b ? FMOON : wild ? FWILD : FPLANET.data();
+  if (b == ROCK) {
+    // the lumps and craters go with its size, the bumps under your feet stay as wide as they are on the moon
+    static double f[OCT];
+    for (int k = 0; k < OCT; k++) f[k] = FMOON[k] * (k >= 7 && k <= 14 ? rock.R / RMOON : 1);
+    RB[ROCK] = R = rock.R;
+    FREQ = f;
+  } else if (b == 1 && sys.moon != 1) {
+    static double f[OCT];
+    for (int k = 0; k < OCT; k++) f[k] = FMOON[k] * (k >= 7 && k <= 14 ? sys.moon : 1);
+    FREQ = f;
+  } else FREQ = b ? FMOON : wild ? FWILD : FPLANET.data();
   falls.clear();
 }
 
@@ -1700,8 +1910,8 @@ struct World {
     g.falls[0] = alt < 4000 ? (int32_t)falls.size() : 0;
     g.falls[1] = 0;
     g.falls[2] = height(n, true) > 18;
-    g.falls[3] = body;
-    g.ices[3] = wild && !body;
+    g.falls[3] = body == ROCK ? 1 : body;
+    g.ices[3] = body == ROCK ? 3 + rock.of : wild && !body;
     for (size_t i = 0; i < falls.size(); i++) {
       const Fall& q = falls[i];
       const D3 d = q.n - chart.N, e = q.n - n;
@@ -1745,6 +1955,16 @@ struct World {
       g.F[k][2] = float(v.z - b[2]);
       g.f[k] = (float)FREQ[k];
     }
+    g.seed[0] = (int32_t)groundSeed();
+    // shaders/planet.glsl says what is where in them
+    g.seed[1] = g.seed[2] = g.seed[3] = g.blockOn[3] = 0;
+    if (foreign && foreign == worldSeed && !wild) {
+      const int32_t air = int32_t(hash(foreign ^ 0x6a09e667u) % 6), leaves = int32_t(hash(foreign ^ 0xbb67ae85u) % 7);
+      g.seed[1] = (body ? 0 : air) | (sys.raise & 255) << 8 | (sys.heat & 255) << 16;
+      g.seed[2] = (body ? 0 : leaves) | (sys.rain & 255) << 8 | air << 16 | leaves << 24;
+      g.seed[3] = sys.look;
+      g.blockOn[3] = (int32_t)sys.cubes;
+    }
     static const double T[6] = { 7.1, 5.6, 4.4, 3.5, 2.8, 2.2 };
     for (int i = 0; i < 6; i++) {
       const double k = 2 * PI / (T[i] * 8.86) * R;
@@ -1754,7 +1974,7 @@ struct World {
     }
     // rings: 5 cm apart under your feet, then even on screen to the farthest hill that can stick out over the horizon
     const double over = std::max(0.0, alt - std::max(0.0, height(n, true))), top = std::max(alt, 0.0) + 2,
-                 far_ = std::min(R * (std::acos(R / (R + top)) + std::acos(R / (R + (body == 1 ? 3400 : wild ? 160 : 1100)))), R * 3.0),
+                 far_ = std::min(R * (std::acos(R / (R + top)) + std::acos(R / (R + (body == 1 ? 3400 : body == ROCK ? ROCKTOP * R : wild ? 160 : 1100)))), R * 3.0),
                  A = std::clamp(10 * std::max(1.0, over / 4), 10.0, far_ * 0.2),
                  near_ = std::log(std::min(far_ * 0.6, std::max(6 * A, 60.0)) / A) / 90;
     g.ring[0] = (float)A;

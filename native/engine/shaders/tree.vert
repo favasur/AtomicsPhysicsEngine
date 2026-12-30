@@ -235,18 +235,30 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
     e.x -= 1000.0 * float(k + 1);
     vB = vec3(PL.burn[k].zy, 1.0);
   }
+  int cut = -1;
+  if (e.x > 9.0) {
+    cut = int(e.x / 10.0) - 1;
+    e.x -= 10.0 * float(cut + 1);
+  }
   Broad b = broadOf(kind, e.yzw, t.w);
+  vec4 C = cutOf(cut);
+  bool down = C.y >= 1.0, off = crownOff(C), up = down;  // up: this corner is on the part that fell
+  float left = boleLeft(C);
+  Fallen fell_;
+  if (down) fell_ = fallenOf(b, C);
   float crownTop = b.mid.y + b.r.y;
   if (vB.z > 0.0) vB.z = crownTop;
   int v = gl_VertexIndex;
   float ca = cos(e.x), sa = sin(e.x), far = distance(t.xyz, pc.g.cam);
   mat3 R = mat3(vec3(ca, 0, sa), vec3(0, 1, 0), vec3(-sa, 0, ca));
   vec3 S = pc.g.sun * R, x, n;
+  if (down) S = riseDir(fell_, S);
   float W = pc.g.wind.w * 0.2,
-        gust = min((gustAt(t.xz) * 0.85 + 0.15 * sin(1.3 * W + t.x * 0.31)) * raised(pc.g.wind.z / 5.0, 1.25), 5.0), loose = 0.0,
+        gust = (down ? 0.15 : 1.0) * min((gustAt(t.xz) * 0.85 + 0.15 * sin(1.3 * W + t.x * 0.31)) * raised(pc.g.wind.z / 5.0, 1.25), 5.0), loose = 0.0,
         rnd = 0.5;
   int own = ownCorners(b.style, detail);
   if (v >= own && vB.x + vB.y > 0.1) return;
+  if (down && v >= own) return;
   if (v >= own || b.style == 9) {
     // ice
     vL.x = 2;
@@ -305,6 +317,15 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
       ivec2 g = i == 0 ? g0 : g1;
       vec2 c = cornerOf(i == 0 ? v : (v - c0) % c1, g) / vec2(g);
       if (b.style == 8) c.x = c.x < 0.6 ? c.x * 1.45 : 0.87 + (c.x - 0.6) * 0.325;
+      if (off && (i > 0 || b.style != 6)) return;
+      float rim = 1.0;
+      bool face = false;
+      if (cut >= 0 && i == 0 && b.style == 6) {
+        float at = (C.x + 0.08) / b.fork;
+        if (down) cutRing(int(c.x * float(g.x) + 0.5), g.x, at, mix(at, 1.0, left), off, c.x, rim, face, up);
+        else c.x = ringsAt(c.x, 0.0, 1.0, at, 1.2 * b.thick / b.fork);
+        if (left <= 0.0 && up) return;
+      }
       float r, r2, a = c.y * 2.0 * PI;
       vec3 o = stalk(b, i, c.x, r),
            d = normalize(stalk(b, i, c.x + 0.01, r2) - stalk(b, i, c.x - 0.01, r2) + vec3(0.0, 1e-5, 0.0)),
@@ -322,13 +343,20 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
         n = normalize(n + (z * cos(a) - y * sin(a)) * deep *
                               (k * sin(a * k + 5.0 * e.w) + 0.5 * (k + 4.0) * sin(a * (k + 4.0) + 9.0 * e.z)));
       }
-      x = o + (y * cos(a) + z * sin(a)) * r;
+      x = o + (y * cos(a) + z * sin(a)) * r * rim;
       vW = vec4(x, c.x);
       vT = c;
+      if (face) {
+        n = up && c.x < 0.5 * ((C.x + 0.08) / b.fork + 1.0) ? -d : d;
+        x += d * 0.10 * r * (hash3(ivec2(rim > 0.0 ? int(fract(c.y) * 97.0) : 0, int(rim * 3.0)), b.key).x - 0.5);
+        vT.x = 10.0 + r * rim;
+      } else if (cut >= 0 && !down && i == 0 && b.style == 6 && mouth(r, b.fork * c.x - 0.08 - C.x, C, o, d, x, n) > 0.0)
+        vT.x = 10.0 + length(x - o);
       loose = i > 0 && b.style != 8 ? 0.02 * c.x : 0.0;
       rnd = hash3(ivec2(i, b.key), 963).x;
       vO = b.style == 8 ? 1.0 : 0.65;
     } else {
+      if (off) return;
       int k = (v - c0 - (tubes - 1) * c1) / 6, w = (v - c0 - (tubes - 1) * c1) % 6;
       if (k >= stalkCards(b.style, detail)) return;
       vec3 h = hash3(ivec2(k, b.key), 964), f = hash3(ivec2(k, b.key), 965);
@@ -387,9 +415,18 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
       if (v < c) break;
       v -= c;
     }
+    if (off && level > 0) return;
     if (level < 4) {
       int i = v / corners(g);
       vec2 c = cornerOf(v % corners(g), g) / vec2(g);
+      float rim = 1.0;
+      bool face = false;
+      if (cut >= 0 && level == 0) {
+        float at = (C.x + 0.10) / (b.fork + 0.10);
+        if (down) cutRing(int(c.x * float(g.x) + 0.5), g.x, at, mix(at, 1.0, left), off, c.x, rim, face, up);
+        else c.x = ringsAt(c.x, 0.0, 1.0, at, 1.2 * b.thick / b.fork);
+        if (left <= 0.0 && up) return;
+      }
       Bough q = level == 0 ? boleOf(b) : level == 1 ? limbOf(b, i) : level == 2 ? subOf(b, i / SUBS, i % SUBS) : twigOf(b, i);
       float u = c.x, a = c.y * 2.0 * PI;
       vec3 d = boughDir(q, u), z = normalize(cross(vec3(1.0, 0.0, 0.13), d)), y = cross(d, z);
@@ -401,9 +438,16 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
         r *= 1.0 + foot * (0.75 + (b.style == 3 ? 1.5 : 0.35) * square(0.5 + 0.5 * sin(a * 5.0 + float(b.key % 7)))) +
              0.05 * sin(a * 3.0 + u * 9.0);
       }
-      x = boughAt(q, u) + n * r;
+      vec3 o = boughAt(q, u);
+      x = o + n * r * rim;
       vW = vec4(x, level < 2 ? 1.0 : 0.0);
       vT = c;
+      if (face) {
+        n = up && u < 0.5 * ((C.x + 0.10) / (b.fork + 0.10) + 1.0) ? -d : d;
+        x += d * 0.10 * r * (hash3(ivec2(rim > 0.0 ? int(fract(c.y) * 97.0) : 0, int(rim * 3.0)), b.key).x - 0.5);
+        vT.x = 10.0 + r * rim;
+      } else if (cut >= 0 && !down && level == 0 && mouth(r, u * q.len - 0.10 - C.x, C, o, d, x, n) > 0.0)
+        vT.x = 10.0 + length(x - o);
       loose = level < 2 ? 0.0 : 0.012 * float(level) * u * q.len;
       vO = mix(1.0, 0.45, smoothstep(b.fork * 0.7, b.mid.y, x.y));
       if (b.style < 2) vO = max(vO, 0.6);
@@ -435,12 +479,20 @@ void broadCorner(vec4 t, vec4 e, int kind, int detail) {
     vS = broadSun(b, x, S);
     if (level == 4) vS = max(vS, 0.05);
   }
-  float bend = (b.style > 7 ? 0.0 : b.style == 7 ? 0.0035 : 0.0010) * x.y * x.y * min(1.0, 7.0 / max(b.mid.y, 1.0));
+  if (down && up) {
+    x = fallPoint(fell_, x);
+    n = fallDir(fell_, n);
+    vS = max(vS, 0.25);
+  }
+  if (C.w > 0.0) x += vec3(cos(C.z), 0.0, sin(C.z)) * C.w * 0.0022 * x.y * sin(pc.g.time * 41.0 - 0.5 * x.y);
+  float bend = (down || b.style > 7 ? 0.0 : b.style == 7 ? 0.0035 : 0.0010) * x.y * x.y * min(1.0, 7.0 / max(b.mid.y, 1.0));
   x = R * x;
   n = R * n;
   x.xz += pc.g.wind.xy *
           (bend * gust * (1.0 + 0.35 * sin(2.1 * W + e.y * 6.28)) + loose * gust * (1.0 + 0.5 * sin(3.3 * W + rnd * 20.0)));
   vP = t.xyz + x;
+  // what would be under the ground is pressed flat on it
+  if (down && up && inWin(vP.xz)) vP.y = max(vP.y, pc.g.DS.d[idx(ivec2(floor(vP.xz / DX)))].x + (vL.x == 0 ? 0.01 : 0.03 + 0.20 * rnd * b.size));
   vec2 o2 = t.xz - pc.g.cam.xz;
   vP.y -= dot(o2, o2) / (2.0 * PL.R);
   vN = n;

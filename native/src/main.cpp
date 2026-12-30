@@ -1,4 +1,4 @@
-// Atomics Physics Engine: the window, the start menu and the test runs. The planet itself is beach/app.cpp, which draws with
+// Atomics Physics Engine: the window, the start menu and the test runs. The planet itself is engine/app.cpp, which draws with
 // Vulkan in a window of its own over this one; this one draws the menu with OpenGL.
 #include "glload.h"
 #include <intrin.h>
@@ -142,11 +142,15 @@ static std::wstring docsDir() {
   return d.wstring();
 }
 
-static void screenshot(const std::wstring& name) {
+static void screenshotAt(const std::wstring& path) {
   std::vector<uint8_t> px((size_t)winW * winH * 4);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
   glReadPixels(0, 0, winW, winH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-  writePNG(docsDir() + L"\\" + name + L".png", winW, winH, px);
+  writePNG(path, winW, winH, px);
+}
+
+static void screenshot(const std::wstring& name) {
+  screenshotAt(docsDir() + L"\\" + name + L".png");
 }
 
 // ---- the window
@@ -199,8 +203,28 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     case WM_KEYDOWN:
-      if (!(l & (1 << 30))) startMenu.key = (int)w;
+      if (!(l & (1 << 30))) {
+        if (startMenu.ticketOpen()) {
+          if (w == VK_ESCAPE) startMenu.ticketInput(27, false);
+          else if (w == VK_RETURN && (GetKeyState(VK_CONTROL) < 0)) startMenu.ticketInput(13, true);
+          return 0;
+        }
+        if (w == VK_F1) {
+          startMenu.reportNow();
+          return 0;
+        }
+        // Escape while typing the seed only leaves the field; any other key is for the menu
+        if (startMenu.typing() && w == VK_ESCAPE) startMenu.typeChar(27);
+        else startMenu.key = (int)w;
+      }
       return 0;
+    case WM_CHAR:
+      // typing a world seed or an F1 issue report
+      if (startMenu.typing()) {
+        startMenu.typeChar((wchar_t)w);
+        return 0;
+      }
+      break;
   }
   return DefWindowProcW(h, m, w, l);
 }
@@ -313,7 +337,10 @@ static void menu() {
   ui.end();
   SwapBuffers(hdc);
   if (go == StartMenu::QUIT) running = false;
-  if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) play(go == StartMenu::SURVIVAL);
+  if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) {
+    app::setSeed(startMenu.seedHash());
+    play(go == StartMenu::SURVIVAL);
+  }
 }
 
 static void pump() {
@@ -324,7 +351,7 @@ static void pump() {
   }
 }
 
-// ---- --beach-shot <name> ...: the planet is opened from the menu, tested by beach/*_test.inc, and the report goes to
+// ---- --beach-shot <name> ...: the planet is opened from the menu, tested by engine/*_test.inc, and the report goes to
 // docs/<file>.txt
 static void report(const wchar_t* name, const std::string& log) {
   if (FILE* f = platform::fopen(platform::Path(docsDir()) / (std::wstring(name) + L".txt"), "wb")) {
@@ -340,8 +367,7 @@ static void frames(int n) {
   }
 }
 
-static void click(int button) {
-  const StartMenu::Box b = StartMenu::Layout(ui.wide(), ui.tall()).button(button);
+static void clickBox(const StartMenu::Box& b) {
   ui.px = int((b.x + b.w / 2) * ui.scale);
   ui.py = int((b.y + b.h / 2) * ui.scale);
   ui.mDown = ui.mPressed = true;
@@ -349,6 +375,112 @@ static void click(int button) {
   ui.mDown = false;
   ui.mReleased = true;
   frames(1);
+}
+
+static void click(int button) {
+  clickBox(StartMenu::Layout(ui.wide(), ui.tall()).button(button));
+}
+
+// open a game from the home screen: its card, then the mode screen's launch button
+static void startGame(int go) {
+  click(go);
+  frames(1);  // let the mode screen draw, so startBox_ is the launch button
+  clickBox(startMenu.startBox_);
+}
+
+// --shot check: every control on the Sandbox console and Tickets page, reported to docs\menu_nav.txt
+static void menuNav() {
+  std::string log;
+  auto say = [&](const char* what, bool ok) {
+    char b[180];
+    snprintf(b, sizeof b, "%s %s\n", what, ok ? "ok" : "FAILED");
+    log += b;
+  };
+  auto wait = [](double s) {
+    for (const double till = now() + s; now() < till;) frames(1);
+  };
+  auto sizeOf = [](const std::wstring& p) {
+    FILE* f = platform::fopen(p, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fclose(f);
+    return (int)n;
+  };
+  startMenu.screen = StartMenu::HOME;
+  startMenu.page = StartMenu::NONE;
+  startMenu.seedFocus = false;
+  startMenu.startNow = false;
+  startMenu.key = 0;
+  click(StartMenu::PLAY);
+  frames(2);
+  say("Sandbox console opens", startMenu.screen == StartMenu::SANDBOX);
+  static constexpr int TABS[4] = { Settings::WORLDPAGE, Settings::PHYSICS, Settings::DISTANCE, Settings::WEATHERPAGE };
+  bool tabs = true;
+  for (int k = 0; k < 4; k++) {
+    clickBox(startMenu.sandboxTabBox(ui, k));
+    frames(1);
+    tabs = tabs && startMenu.tab() == TABS[k];
+  }
+  say("All four Sandbox tabs switch", tabs);
+  clickBox(startMenu.sandboxPresetBox(ui, 0));
+  frames(1);
+  say("Calm beach sets weather, waves, gravity and default seed",
+      startMenu.options().v[Settings::WEATHER] == 0 && startMenu.options().v[Settings::WAVES] <= 0.5f &&
+          std::fabs(startMenu.options().v[Settings::GRAVITY] - 9.81f) < 0.05f && startMenu.seedText.empty());
+  clickBox(startMenu.sandboxPresetBox(ui, 1));
+  frames(1);
+  say("Low gravity sets 1.62", std::fabs(startMenu.options().v[Settings::GRAVITY] - 1.62f) < 0.01f);
+  clickBox(startMenu.sandboxPresetBox(ui, 2));
+  frames(1);
+  say("Storm world sets storm wind and waves",
+      startMenu.options().v[Settings::WEATHER] == 3 && startMenu.options().v[Settings::WIND] >= 2.f &&
+          startMenu.options().v[Settings::WAVES] >= 2.f);
+  clickBox(startMenu.sandboxPresetBox(ui, 0));
+  wait(0.3);
+  screenshot(L"native_menu_sandbox_calm");
+  clickBox(startMenu.seedFieldBox(ui));
+  startMenu.typeChar(L'a');
+  startMenu.typeChar(L'b');
+  startMenu.typeChar(13);
+  frames(1);
+  say("Enter leaves the seed field without launching",
+      !startMenu.seedFocus && !startMenu.startNow && startMenu.screen == StartMenu::SANDBOX && startMenu.seedText == "ab");
+  startMenu.seedText.clear();
+  clickBox(startMenu.sandboxTicketsBox(ui));
+  frames(2);
+  say("Tickets button opens the Tickets page", startMenu.page == StartMenu::TICKETS_PAGE);
+  wait(0.3);
+  screenshot(L"native_menu_tickets");
+  startMenu.reportNow();
+  frames(1);
+  const int id = startMenu.ticket.id;
+  const std::wstring shot = startMenu.ticket.shot, txt = tickets::textPath(id);
+  say("F1 captures the menu frame into a ticket PNG", startMenu.ticket.open && sizeOf(shot) > 100);
+  wait(0.2);
+  screenshot(L"native_menu_ticket_box");
+  for (wchar_t c : std::wstring(L"Menu issue")) startMenu.typeChar(c);
+  startMenu.ticketInput(13, true);
+  frames(1);
+  say("Ticket saves with its text", !startMenu.ticket.open && sizeOf(txt) > 20 && sizeOf(shot) > 100);
+  _wremove(txt.c_str());
+  _wremove(shot.c_str());
+  startMenu.reportNow();
+  frames(1);
+  const std::wstring dropped = startMenu.ticket.shot;
+  startMenu.ticketInput(27);
+  frames(1);
+  say("Esc cancels the ticket and drops its PNG", !startMenu.ticket.open && sizeOf(dropped) < 0);
+  startMenu.key = VK_ESCAPE;
+  frames(1);
+  startMenu.key = VK_ESCAPE;
+  frames(1);
+  clickBox(startMenu.footerTicketsBox(ui));
+  frames(2);
+  say("Home footer opens the Tickets page", startMenu.page == StartMenu::TICKETS_PAGE && startMenu.screen == StartMenu::HOME);
+  startMenu.key = VK_ESCAPE;
+  frames(1);
+  report(L"menu_nav", log);
 }
 
 // --shot: the start menu and its pages, docs\native_menu*.png
@@ -371,6 +503,17 @@ static void shootMenu() {
   at(l.button(StartMenu::SURVIVAL).x + 60.f, l.cards + 60.f);
   wait(0.4);
   screenshot(L"native_menu_card");
+  // the two mode screens
+  click(StartMenu::SURVIVAL);
+  wait(0.4);
+  screenshot(L"native_menu_survival");
+  startMenu.key = VK_ESCAPE;
+  frames(1);
+  click(StartMenu::PLAY);
+  wait(0.4);
+  screenshot(L"native_menu_sandbox");
+  startMenu.key = VK_ESCAPE;
+  frames(1);
   const struct {
     int page;
     const wchar_t* name;
@@ -396,8 +539,24 @@ static void shootMenu() {
     startMenu.key = VK_ESCAPE;
     frames(1);
   }
+  // small and narrow windows
+  RECT full;
+  GetWindowRect(hwnd, &full);
+  const std::pair<int, int> SIZES[] = { { 1024, 640 }, { 900, 900 } };
+  for (auto [w, h] : SIZES) {
+    SetWindowPos(hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    wait(2.5);  // the sand of the name has settled
+    screenshot(L"native_menu_home" + std::to_wstring(w));
+    click(StartMenu::PLAY);
+    wait(0.4);
+    screenshot(L"native_menu_sandbox" + std::to_wstring(w));
+    startMenu.key = VK_ESCAPE;
+    frames(1);
+  }
+  SetWindowPos(hwnd, nullptr, 0, 0, full.right - full.left, full.bottom - full.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
   wait(MenuShots::STANDS);
   screenshot(L"native_menu_next");
+  menuNav();
 }
 
 static void runTests(const wchar_t* line) {
@@ -429,6 +588,7 @@ static void runTests(const wchar_t* line) {
     { L" terrain", L"terrain", [](const wchar_t*) { return testTerrain(pump); } },
     { L" speed", L"speed", [](const wchar_t*) { return testSpeed(pump); } },
     { L" menu", L"menu", [](const wchar_t*) { return testMenu(pump); } },
+    { L" tickets", L"tickets", [](const wchar_t*) { return testTickets(); } },
     { L" scenery", L"scenery", [](const wchar_t*) { return testScenery(pump); } },
     { L" planet", L"planet", [](const wchar_t* r) { return testPlanet(pump, !wcsstr(r, L" tools")); } }
   };
@@ -436,14 +596,14 @@ static void runTests(const wchar_t* line) {
     if (const wchar_t* at = wcsstr(line, t.word)) {
       frames(3);
       screenshot(L"screen_main");
-      click(StartMenu::PLAY);
+      startGame(StartMenu::PLAY);
       std::string log = playing ? wcsstr(line, L" modes") ? "" : t.run(at + wcslen(t.word)) : "The planet FAILED: " + msg;
       if (playing) stopPlaying();
       frames(3);
       screenshot(L"screen_back");
       if (wcsstr(t.word, L" menu")) {
         const double from = now();
-        click(StartMenu::PLAY);
+        startGame(StartMenu::PLAY);
         char b[120];
         snprintf(b, sizeof b, "Back into the same planet after %.2f s %s\n", now() - from,
                  playing && now() - from < 5 ? "ok" : "FAILED");
@@ -452,7 +612,7 @@ static void runTests(const wchar_t* line) {
         // the other game, and back
         for (int go : { StartMenu::SURVIVAL, StartMenu::PLAY }) {
           const double t0 = now();
-          click(go);
+          startGame(go);
           snprintf(b, sizeof b, "%s after %.2f s %s\n", go == StartMenu::SURVIVAL ? "Into Survival" : "Back to the Sandbox", now() - t0,
                    playing && app::wild() == (go == StartMenu::SURVIVAL) ? "ok" : "FAILED");
           log += b;
@@ -483,6 +643,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     complain("The menu could not be drawn.");
     return 1;
   }
+  startMenu.capture = screenshotAt;
   shots.start(testRun ? 0 : (int)(platform::monotonicMilliseconds() / 1000));
   startMenu.screenHz = GetDeviceCaps(hdc, VREFRESH);
   if (!testRun) {

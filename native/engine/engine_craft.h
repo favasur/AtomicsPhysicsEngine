@@ -1,5 +1,5 @@
 // The pictures of the crafting screen: made by the card (icon.glsl, board.comp) and kept, for they do not change. Included by
-// beach.h.
+// engine.h.
 #pragma once
 
 inline void Beach::bakeCrafting(VkCommandBuffer c) {

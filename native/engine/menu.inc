@@ -134,6 +134,7 @@ void Game::options(Globals& g) {
   }
   g.lens[0] = 0.014f * s[S::FOCUS];
   g.lens[1] = focusAt;
+  g.lens[2] = s[Settings::CLOSE_DETAIL];
   g.opt[8][2] = waveHigh;
   g.opt[8][3] = s[S::CLOUDS];
   blast = 0;
@@ -179,14 +180,14 @@ void Game::menu(int W, int H) {
   Settings& s = set_;
   const Settings was = s;
   const int edge = std::clamp(H / 26, 10, 36);
-  const UI::Page p{ edge, edge, std::min(W - 2 * edge, 960), std::min(H - 2 * edge, 880) };
+  const UI::Page p{ edge, edge, std::min(W - 2 * edge, 1120), std::min(H - 2 * edge, 880) };
   static constexpr int PLAY[] = { S::POWERPAGE, S::SHOWCASE, S::WORLDPAGE, S::RECORDPAGE },
                        WILD[] = { S::POWERPAGE, JOURNALPAGE, S::RECORDPAGE }, SET[] = { S::PICTURE, S::PACKPAGE,    S::DETAIL,  S::DISTANCE,
                                                                            S::LOOK,    S::WEATHERPAGE, S::PHYSICS, S::CONTROLS, S::CHEATS };
-  if (!surv && menuPage == JOURNALPAGE) menuPage = S::POWERPAGE;
+  if (!plays() && menuPage == JOURNALPAGE) menuPage = S::POWERPAGE;
   if (!shaderpack::available && menuPage == S::PACKPAGE) menuPage = S::PICTURE;
   auto name = [&](int k) {
-    return k == JOURNALPAGE ? "Journal" : surv && k == S::POWERPAGE ? "Make things" : S::PAGE[k];
+    return k == JOURNALPAGE ? "Journal" : plays() && k == S::POWERPAGE ? "Make things" : S::PAGE[k];
   };
   static int lastPage = -1;
   if (lastPage != menuPage) {
@@ -226,36 +227,43 @@ void Game::menu(int W, int H) {
   ui.pageEnd(p, menuScroll, t);
 
   // the rail: what to do, the settings, and the ways out
-  const int nPlay = surv ? (int)std::size(WILD) : (int)std::size(PLAY),
-            nSet = (int)std::size(SET) - (surv ? 0 : 1) - (shaderpack::available ? 0 : 1), n = nPlay + nSet;  // the cheats are for Survival
-  const int tall = std::clamp((p.h - 156) / n - 2, 24, 40);
+  const int nPlay = plays() ? (int)std::size(WILD) : (int)std::size(PLAY),
+            nSet = (int)std::size(SET) - (plays() ? 0 : 1) - (shaderpack::available ? 0 : 1), n = nPlay + nSet;  // the cheats are for Survival
+  // a low window: lower buttons and tabs, so that they do not run into each other
+  const bool low_ = p.h < 620;
+  const int high = low_ ? 32 : 40, step = high + (low_ ? 4 : 6), foot = p.y + p.h - 24 - 3 * step + (step - high),
+            tall = std::clamp((foot - p.y - 46) / n - 2, 20, 40);
   auto tabs = [&](const int* k, int many) {
     for (int i = 0; i < many; i++) {
       if (!shaderpack::available && k[i] == S::PACKPAGE) continue;
-      ui.cx = p.x + 14;
+      ui.cx = p.x + 20;
       if (ui.tab(name(k[i]), k[i] == JOURNALPAGE              ? UI::NEWS
-                 : surv && k[i] == S::POWERPAGE ? UI::HAMMER
+                 : plays() && k[i] == S::POWERPAGE ? UI::HAMMER
                                                 : pageSign<UI>(k[i]), k[i] == menuPage, p.rail - 28, tall))
         menuPage = k[i];
     }
   };
-  ui.cy = p.y + 18;
-  tabs(surv ? WILD : PLAY, nPlay);
-  ui.rect(p.x + 24.f, ui.cy + 6.f, p.rail - 48.f, 1, UI::LINE);
+  ui.cy = p.y + 24;
+  tabs(plays() ? WILD : PLAY, nPlay);
+  ui.matter(p.x + 22.f, ui.cy + 4.f, p.rail - 34.f, 5, UI::RULE);
   ui.cy += 14;
   tabs(SET, nSet);
-  ui.cx = p.x + 14;
-  ui.cy = p.y + p.h - 100;
-  const bool resume = ui.button("Resume (Esc)", true, p.rail - 28, 40);
-  ui.cx = p.x + 14;
-  ui.cy = p.y + p.h - 54;
-  const bool leave = ui.button("Main menu", false, p.rail - 28, 40);
+  ui.cx = p.x + 20;
+  ui.cy = foot;
+  const bool report = ui.button("Report an issue (F1)", false, p.rail - 28, high);
+  ui.cx = p.x + 20;
+  ui.cy = foot + step;
+  const bool resume = ui.button("Resume (Esc)", true, p.rail - 28, high);
+  ui.cx = p.x + 20;
+  ui.cy = foot + 2 * step;
+  const bool leave = ui.button("Main menu", false, p.rail - 28, high);
   if (changed) {
     follow(was);
     s.dirty = true;
     give();
   }
   if (resume || leave) setMenu(false);
+  if (report) ticketOpen();
   if (leave) {
     capture(false);
     wantMenu = true;
@@ -313,30 +321,23 @@ void Game::showcase() {
   }
   ui.words("These happen at the spot you look at.");
   ui.cy += 6;
-  auto go = [&](const char* n, int what) {
-    if (ui.button(n, false, 200, 40)) {
-      setMenu(false);
-      show(what);
-    }
-  };
-
+  // sign: that of the power it looks like most (power_signs.h)
   const struct {
     const char* n;
-    int what;
-  } A[] = { { "Row of blasts", BLASTS },      { "Giant wave", TIDE },        { "Crate tower", TOWER },
-            { "Crate wall", WALL },           { "Rain of rocks", ROCKRAIN }, { "Rain of balls", BALLRAIN },
-            { "Clear it all away", CLEARALL } };
-
-  for (auto& a : A) {
-    if (ui.cx + 200 > ui.cx0() + ui.cw) {
-      ui.cx = ui.cx0();
-      ui.cy += 48;
+    int what, sign;
+  } A[] = { { "Row of blasts", BLASTS, 2 },      { "Giant wave", TIDE, 34 },    { "Crate tower", TOWER, 1 },
+            { "Crate wall", WALL, 1 },           { "Rain of rocks", ROCKRAIN, 8 }, { "Rain of balls", BALLRAIN, 11 },
+            { "Clear it all away", CLEARALL, 40 } };
+  const int many = std::max(2, ui.cw / 230), bw = (ui.cw + 10) / many - 10;
+  for (int i = 0; i < (int)std::size(A); i++) {
+    if (ui.powerKey(A[i].n, A[i].sign, float(ui.cx0() + i % many * (bw + 10)), float(ui.cy + i / many * 54), (float)bw, 46, false)) {
+      setMenu(false);
+      show(A[i].what);
+      return;
     }
-    go(a.n, a.what);
-    if (!menuOpen) return;
   }
   ui.cx = ui.cx0();
-  ui.cy += 52;
+  ui.cy += ((int)std::size(A) + many - 1) / many * 54 + 6;
   Settings& s = set_;
   bool c = false;
   static constexpr const char *T[] = { "Normal", "Slow", "Very slow" }, *GN[] = { "Earth", "Moon", "None" };

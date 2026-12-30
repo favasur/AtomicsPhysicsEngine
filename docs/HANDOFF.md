@@ -1,0 +1,47 @@
+# Handoff (2026-12-30)
+
+Work goes on in `E:\AtomicsPhysicsEngine`, directly on `main`: no branches. Commit locally; push only when the owner says so. Do not run old builds. `F:\AtomicsPhysicsEngine-repo` is the backup.
+
+The menu and the world seeds that this file used to list as unfinished are done (`bf7cfea` and later).
+
+## Build and test
+- `native\build.bat dev` makes `AtomicsDev.exe` (Vulkan only, about 2.5 minutes when `beachmap.cpp` changes). `next` makes `AtomicsNext.exe` with DirectX 12 and OpenGL too.
+- `python tools/test.py --exe AtomicsDev look SECONDS terrain WORDS` runs one test. Its log is `docs/terrain.txt`, its pictures are `docs/*.png` and, at half size, `docs/small`.
+- `python tools/test.py speed`, `menu`, and `switch` (makes `AtomicsNext.exe` the game that `Play.bat` starts).
+- After a change to a shader that many others include, the first start takes minutes: the graphics driver translates all of them again. Give the first test 400 seconds.
+
+## What is new in 1.13
+| What | Where | Test |
+|---|---|---|
+| Moon, belt and small worlds of every star | `System` and `systemOf` in `planet.h`; `moonBig`, `moonTint`, `lookTurned` in `planetground.glsl`; `beltGlow` in `deep.glsl`; `voxSalt` in `voxland.glsl` | `terrain space around` |
+| Heat, rain and sea of the planet | `sys.raise`, `.heat`, `.rain`, set in `Game::land` (`stars.inc`); `landRaise`, `landHeat`, `landRain` in `planetground.glsl` | `terrain space around`, `stars` |
+| The sandbox goes on at the star you left | `keepStar`, `backToStar` in `stars.inc`; `saves\star.txt` | `terrain space around` |
+
+`shaders/planet.glsl` says how `PL.seed.y`, `.z` and `.w` are packed. All of them are 0 at home, and so is `PL.voxOn.w`, so nothing at home changes. `systemOf` decides everything from the number of the star's planet: changing it changes the land under what people have built there.
+
+Under another sky the clouds are made anew (`cloudNew` in `clouds.inc`): `sky.comp` blends them with those of the place you came from.
+
+NVIDIA's OpenGL compiler refuses a shader of more than 65536 instructions, and `body.comp` had come to 65582. Each place that calls `earthAt` adds about 16000, so ask for the land in one place. Vulkan and DirectX 12 say nothing: always start the game on OpenGL too.
+
+## What is new in 1.12
+| What | Where | Test |
+|---|---|---|
+| Stars you can jump to, and their planets | `universe.h` (what exists), `stars.inc` (going there), `jumping()` in `upscale.comp` | `terrain space stars` |
+| Light, air and leaves of other worlds | `sunWhite`, `AIRS`, `LEAVES` in `planetground.glsl`; `gone.w` is the heat of the sun and the jump, `PL.seed.y` and `.z` the air and the leaves | `terrain space stars` |
+| Tornado, black hole and earthquake break houses, planks fly | `fields.inc`, `wrecksOn` in `wreck.inc` | `terrain homestead wreck` |
+| Cans that set each other off | `Game::chain` in `fields.inc` | `terrain homestead wreck` |
+| Rings where you dig and aim | `Game::marks` in `powers.inc`, kind 29 in `fx.frag` | `terrain powers marks` |
+| Air that bends the view | `bent()` in `upscale.comp` | `terrain powers fields`, `bombs` |
+| Quartz as electron clouds (favasur) | `dive.frag` | `terrain dive` |
+| Metals with real numbers (favasur) | `sandbox/material_physics`, `survival_forge.inc` | sandbox tests, `terrain survival` |
+
+`fieldAt` in `fields.inc` repeats the formulas of `powers()` in `shaders/powers.glsl` for the processor. Change both together.
+
+Dust is the dearest thing in the picture when much of it is in the air: `part.frag` draws every puff as gas with a depth. `devoured` in `powers.glsl` lets a black hole swallow it, which took a frame there from 96 to 35 ms. Find such things with `profile` and `only` of `Beach`, as in `terrain powers fields hole`.
+
+## Known gaps
+
+- On the beach on High a frame takes 36 to 37 ms on Vulkan (DirectX 12: 41, OpenGL: 43). Before 1.12 it was 35. The passes for land and for the last picture are the ones that grew. Reading the colours of the air without a table, and skipping `bent` when no power is at work, changed nothing that could be measured.
+- Every planet you can jump to is made by the formulas of the large planet, and each has one moon, though `universe.h` gives some of them several.
+- `saves\star.txt` keeps where you stood on the planet of a star. If you were in space, on its moon or on a small world, you come back above the planet.
+- Pull requests 5 and 6 on GitHub are not merged. From 6 only the crystal and the metals were taken.

@@ -152,7 +152,7 @@ void Game::planetFrame() {
       const planet::D3 q = toolsAt - n;
       if (!bubble && (!tooled || !drop && std::sqrt(planet::dot(q, q)) * planet::R > 150)) {
         tooled = true;
-        beach.toolsNew = !planet::wild;  // there everything has to be made by hand
+        beach.toolsNew = !plays();  // there everything has to be made by hand
         toolsAt = n;
         held = false;
       }

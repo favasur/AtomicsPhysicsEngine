@@ -9,3 +9,5 @@ saves/
 shaderpacks/
 recordings/
 .venv/
+docs/small/
+__pycache__/

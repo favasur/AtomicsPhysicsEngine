@@ -10,9 +10,13 @@ void Game::panels() {
   }
   ui.begin(ctx.box.width, ctx.box.height);
   const int W = ui.wide(), H = ui.tall();
+  if (ticket.open) {
+    ticketDialog(ui, W, H);
+    return;
+  }
   if (plain) return;
-  const bool crafts = surv && menuOpen && menuPage == Settings::POWERPAGE;
-  if (surv) craftPictures();
+  const bool crafts = plays() && menuOpen && menuPage == Settings::POWERPAGE;
+  if (plays()) craftPictures();
   if (set_.on(Settings::SHOWFPS) || menuOpen && !crafts) {
     char t[64];
     snprintf(t, sizeof t, "%.0f fps", fps);
@@ -80,8 +84,11 @@ void Game::panels() {
     char t[240];
     const double alt = eye.y + this->W.datum - (planet::body ? std::max(0.0, planet::height(under(), true)) : 0),
                  v = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-    static constexpr const char* AT[planet::BODIES] = { "", "Moon   ", "Rime   ", "Ember   " };
-    const char* at = AT[planet::body];
+    const std::string there = planet::body ? bodyName(planet::body) + "   " : "";
+    const char* at = planet::body != planet::ROCK ? there.c_str()
+                     : planet::rock.of < 0    ? "Asteroid   "
+                     : planet::rock.of        ? "Piece of the moon   "
+                                              : "Piece of the planet   ";
     char how[32];
     if (alt > 2000) snprintf(how, sizeof how, "%.1f km up", alt / 1000);
     else snprintf(how, sizeof how, "%.0f m up", alt);
@@ -96,7 +103,7 @@ void Game::panels() {
     else
       snprintf(t, sizeof t, "%s%s   %s   speed x%.1f (wheel)   WASD fly   Space / Ctrl up, down   Shift faster   F land", at, how,
                go, pace);
-    if (fly || !surv && (hint > 0 || planet::body)) {
+    if (fly || !plays() && (hint > 0 || planet::body)) {
       ui.chip(6, 8, ui.textW(t) + 14.f, ui.lineH + 8.f, 0.6f);
       ui.text(13, 12, t, 0.9f, 0.96f, 1.0f);
     }
@@ -107,9 +114,16 @@ void Game::panels() {
     ui.chip(6, 14.f + ui.lineH + 8, ui.textW(t) + 14.f, ui.lineH + 8.f, 0.6f);
     ui.text(13, 18.f + ui.lineH + 8, t, 0.9f, 0.96f, 1.0f);
   }
-  if (!editing && inSpace) marker(W, H);
+  if (!editing && inSpace) {
+    starMarks(W, H);
+    marker(W, H);
+  }
+  if (!plays() && !prompt.empty() && !editing && !menuOpen) {  // a door, a chair (homestead.inc)
+    ui.chip(W / 2.f - ui.textW(prompt.c_str()) / 2.f - 10, H / 2.f + 25, ui.textW(prompt.c_str()) + 20.f, ui.lineH + 9.f, 0.7f);
+    ui.text(W / 2.f - ui.textW(prompt.c_str()) / 2.f, H / 2.f + 30, prompt.c_str(), 1, 1, 1);
+  }
   if (sandboxOn && sandboxReady && !surv && !editing) sandboxHudWords(W, H);
-  if (surv && !editing) {
+  if (plays() && !editing) {
     survivalWords(W, H);
     if (!in.look && !testing) {
       const char* s = "Click to play   (Tab = make things, Esc = settings)";
@@ -132,7 +146,7 @@ void Game::panels() {
     const char* s =
         shovel ? (load > 0 ? "LMB tip the sand out   RMB fling it   E put the shovel down"
                            : "LMB scoop sand   E put the shovel down")
-               : "LMB take clump   Shift+LMB + wheel reshape   RMB pile   E pick up   Ctrl crouch   Delete editor   Esc settings";
+               : "Y use your power   Tab all powers   F fly   LMB dig   RMB pour   Wheel size   E pick up   Delete editor   Esc settings";
     const float a = std::clamp(hint, 0.f, 1.f);
     if (a > 0 && !hasStick()) {
       ui.chip(6, H - ui.lineH - 12.f, ui.textW(s) + 12.f, ui.lineH + 8.f, 0.45f * a);
@@ -191,7 +205,7 @@ void Game::panels() {
     if (ui.button("Select", place == 0)) place = 0;
     ui.newline();
     ui.label("Pile up:");
-    for (int k = 0; k < 5; k++)
+    for (int k = 0; k < (int)std::size(STUFF); k++)
       if (ui.button(STUFF[k], stuff == k)) {
         stuff = k;
         place = 2;
@@ -275,7 +289,7 @@ void Game::marker(int w, int h) {
     y /= m;
   }
   char t[64];
-  snprintf(t, sizeof t, "%s%s  %.0f km", planet::body ? "Planet" : "Moon", gone() ? " (in pieces)" : "", far_ / 1000);
+  snprintf(t, sizeof t, "%s%s  %.0f km", planet::partner() ? "Moon" : "Planet", gone() ? " (in pieces)" : "", far_ / 1000);
   const float r = std::asin(std::min(1.0, planet::RB[planet::partner()] / (far_ + 1))) / T * h * 0.5f, px = (x + 1) * 0.5f * w,
               py = (1 - y) * 0.5f * h, tw = (float)ui.textW(t);
   if (seen_ && r > h * 0.3f) return;
@@ -284,3 +298,124 @@ void Game::marker(int w, int h) {
   ui.chip(tx - 6, ty - 3, tw + 12, ui.lineH + 6.f, 0.55f);
   ui.text(tx, ty, t, 0.9f, 0.96f, 1.0f);
 }
+
+// ---- F1 issue tickets: capture the frame, write what the player saw, and file it beside the picture
+
+void Game::ticketOpen() {
+  if (ticket.open) return;
+  ticket.id = tickets::nextId();
+  ticket.shot = tickets::shotPath(ticket.id);
+  ticket.open = true;
+  ticket.body.clear();
+  ticket.category = "Bug";
+  ticketScroll = 0;
+  shot = ticket.shot;  // Game::frame writes the PNG at the end of this frame, before the dialog covers it
+  setMenu(false);
+  capture(false);
+  memset(in.key, 0, sizeof in.key);
+  memset(in.hit, 0, sizeof in.hit);
+  ui.mDown = ui.mPressed = ui.mReleased = false;
+}
+
+void Game::ticketSave() {
+  if (!ticket.open) return;
+  char m[400];
+  snprintf(m, sizeof m, "%s seed=%u radius=%.0f km quality=%s fps=%.0f", plays() ? "Survival" : planet::wild ? "Zaluskia" : "Sandbox", planet::worldSeed,
+           set_[Settings::WORLD_RADIUS], set_.level() >= 0 ? Settings::LEVEL[set_.level()] : "custom", fps);
+  tickets::save(ticket, m);
+  ticket.open = false;
+  ticketScroll = 0;
+  capture(false);
+}
+
+void Game::ticketCancel() {
+  if (!ticket.open) return;
+  shot.clear();
+  _wremove(ticket.shot.c_str());
+  ticket.open = false;
+  ticketScroll = 0;
+  capture(false);
+}
+
+void Game::ticketInput(wchar_t ch, bool submit) {
+  if (!ticket.open) return;
+  if (ch == 27) {
+    ticketCancel();
+    return;
+  }
+  if (ch == 13 && submit) {
+    ticketSave();
+    return;
+  }
+  const size_t was = ticket.body.size();
+  ticket.typeChar(ch, false);
+  if (ticket.body.size() != was) ticketScroll = 0;
+}
+
+void Game::ticketDialog(UI& ui, int W, int H) {
+  ui.wantsMouse = true;
+  const bool ledger = plays();
+  const float bw = std::min((float)W - 40.f, 920.f), bh = std::min((float)H - 40.f, 620.f);
+  const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
+  const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };
+  ui.glass(bx, by, bw, bh, 0.98f);
+  ui.rect(bx + 1, by + 1, bw - 2, 3, ledger ? paper : UI::ACCENT);
+  ui.text(bx + 24, by + 20, "Report an issue (F1)", UI::WHITE, 1, 1.7f);
+  const std::wstring wide = ticket.shot;
+  const size_t cut = wide.find_last_of(L"\\/");
+  const std::string file = tickets::narrow(cut == std::wstring::npos ? wide : wide.substr(cut + 1));
+  ui.text(bx + 24, by + 62, ("Picture saved with this ticket: " + file).c_str(), UI::SOFT);
+
+  static const char* CAT[] = { "Bug", "Visual", "Performance", "Idea" };
+  ui.cx = (int)tx;
+  ui.cy = (int)by + 96;
+  for (const char* c : CAT)
+    if (ui.button(c, ticket.category == c, 130, 34)) ticket.category = c;
+
+  const float ty = by + 146, th = bh - 240;
+  ui.rect(tx, ty, tw, th, deep, 0.98f);
+  ui.rect(tx, ty, tw, 1, UI::LINE);
+  ui.text(tx + 12, ty + 10, "Description (Enter for a new line, Ctrl+Enter to save, Esc to cancel)", UI::SOFT, 0.9f);
+
+  // wrap the typed body to the tray, and keep the last typed line in view
+  std::vector<std::string> lines;
+  std::string line;
+  for (const char* p = ticket.body.c_str(); *p; p++) {
+    if (*p == '\n') {
+      lines.push_back(line);
+      line.clear();
+    } else {
+      const std::string next = line + *p;
+      if (!line.empty() && ui.textW(next.c_str()) > (int)tw - 28) {
+        lines.push_back(line);
+        line = std::string(1, *p);
+      } else line = next;
+    }
+  }
+  lines.push_back(line);
+  const float rowH = ui.lineH + 4.f;
+  const int show = std::max(1, int((th - 46) / rowH));
+  ticketScroll = std::clamp(ticketScroll, 0, std::max(0, (int)lines.size() - show));
+  ui.clipped = true;
+  ui.clipX0 = tx + 2;
+  ui.clipY0 = ty + 34;
+  ui.clipX1 = tx + tw - 2;
+  ui.clipY1 = ty + th - 2;
+  for (int i = ticketScroll; i < (int)lines.size() && i < ticketScroll + show; i++)
+    ui.text(tx + 12, ty + 36 + (i - ticketScroll) * rowH, lines[i].c_str(), UI::WHITE);
+  const int caretRow = (int)lines.size() - 1 - ticketScroll;
+  if (caretRow >= 0 && caretRow < show && fmod(now(), 1.0) < 0.6)
+    ui.rect(tx + 12 + ui.textW(lines.back().c_str()), ty + 36 + caretRow * rowH, 2, (float)ui.lineH, UI::ACCENT);
+  ui.clipped = false;
+
+  ui.cx = (int)tx;
+  ui.cy = (int)by + (int)bh - 56;
+  const bool saved = ui.button("Save ticket", true, 150, 40);
+  const bool cancel = ui.button("Cancel", false, 110, 40);
+  const bool folder = ui.button("Open folder", false, 150, 40);
+  ui.text(bx + bw - 260, by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+  if (saved || (testing && in.hit[VK_RETURN] && GetKeyState(VK_CONTROL) < 0)) ticketSave();
+  else if (cancel) ticketCancel();
+  else if (folder && !testing) ShellExecuteW(hwnd, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+

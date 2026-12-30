@@ -26,6 +26,9 @@ static std::wstring docs;
 static UI ui;
 static bool editing = false, menuOpen = false;
 static int menuPage = 0, menuScroll = 0;
+// While an F1 ticket box is open, every key belongs to the box, not to the world
+static void (*ticketChar)(WPARAM) = nullptr;
+static bool (*ticketKey)(WPARAM) = nullptr;  // true when the ticket box took the key
 
 static void capture(bool on) {
   if (in.look == on) return;
@@ -66,10 +69,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       memset(in.key, 0, sizeof in.key);
       return 0;
     case WM_KEYDOWN:
+      if (ticketKey && ticketKey(w)) return 0;
       if (w < 256) {
         if (!in.key[w]) in.hit[w] = true;
         in.key[w] = true;
       }
+      return 0;
+    case WM_CHAR:
+      if (ticketChar) ticketChar(w);
       return 0;
     case WM_KEYUP:
       if (w < 256) in.key[w] = false;

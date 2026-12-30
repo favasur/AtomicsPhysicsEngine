@@ -475,7 +475,7 @@ std::string testPlanet(void (*pump)(), bool pictures) {
     snprintf(b, sizeof b,
              "  %zu tiles kept, %d handed over, %d put back; put back to within %.1f mm; %.1f mm after two seconds of settling, "
              "materials %.3f\n",
-             kept, G.beach.handed, G.beach.restored, built * 1000, worst * 1000, mat);
+             kept, G.engine.handed, G.beach.restored, built * 1000, worst * 1000, mat);
     log += b;
     say("ground you changed is there when you come back", closed && kept > 4 && built < 0.0045 && worst < 0.025 && mat < 0.16);
     pic(L"24_back_again");

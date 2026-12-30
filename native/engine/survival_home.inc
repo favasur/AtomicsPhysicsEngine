@@ -24,7 +24,8 @@ static const HomeTop* topOf(int shape) {
 }
 
 static constexpr float CEILING = Survival::SILL + 2.5f;  // the top of the walls over the floor they stand on
-static constexpr float BEAM_DEEP = 0.187f, HEARTH_TOP = 1.36f, FLUE = 1.5f, FLUE_BACK = -0.12f;
+static constexpr float BEAM_DEEP = 0.187f, HEARTH_TOP = 1.36f, FLUE = 1.5f, FLUE_BACK = -0.12f,
+                       ARM_HIGH = 2.2f, ARM_LONG = 0.34f;  // where on a post a lantern hangs
 
 static bool isWindow(int shape) {
   using S = Survival;
@@ -82,7 +83,7 @@ static bool homeHolds(const Game& G, const Survival::Thing& t, const Survival::H
     case S::ON_WALL:
     case S::IN_WINDOW:
       return pieces([&](const P& o) {
-        return o.group() == P::EDGES && !P::weak(o.shape) && (h.where == S::ON_WALL || isWindow(o.shape)) && std::fabs(u) < 1.6f &&
+        return o.group() == P::EDGES && !P::weak(o.shape) && !o.topless() && (h.where == S::ON_WALL || isWindow(o.shape)) && std::fabs(u) < 1.6f &&
                std::fabs(v) < 0.35f && at.y > c.y - 0.1f && at.y < c.y + 2.6f;
       });
     case S::ON_TOP:
@@ -94,6 +95,10 @@ static bool homeHolds(const Game& G, const Survival::Thing& t, const Survival::H
       return things(S::H_BEAM, [&](const S::Thing&) {
                return std::fabs(u) < 1.5f && std::fabs(v) < 0.2f && std::fabs(at.y - c.y + BEAM_DEEP) < 0.1f;
              }) ||
+             t.b && (things(S::B_POST, [&](const S::Thing&) { return std::hypot(u, v) < 0.5f && std::fabs(at.y - c.y - ARM_HIGH) < 0.3f; }) ||
+                     pieces([&](const P& o) {
+                       return o.shape == S::B_POST && std::hypot(u, v) < 0.5f && std::fabs(at.y - c.y - ARM_HIGH) < 0.3f;
+                     })) ||
              pieces([&](const P& o) {
                return o.group() == P::FLOORS && std::fabs(u) < 1.5f && std::fabs(v) < 1.5f && std::fabs(at.y - c.y + 0.03f) < 0.1f;
              });
@@ -104,7 +109,7 @@ static bool homeHolds(const Game& G, const Survival::Thing& t, const Survival::H
           const Vec3 e = fromAxes(b, way, k, 0, 0);
           for (size_t n = 0; n < s.pieces.size(); n++) {
             const P& o = s.pieces[n];
-            if (rest[n] < 0 || o.group() != P::POSTS && o.group() != P::EDGES || P::weak(o.shape)) continue;
+            if (rest[n] < 0 || o.topless() || o.group() != P::POSTS && o.group() != P::EDGES || P::weak(o.shape)) continue;
             G.pieceAt(s.houses[o.house], o, c, a);
             inAxes(c, a, e, u, v);
             if (std::fabs(b.y - c.y - 2.5f) < 0.2f && std::fabs(v) < 0.3f && std::fabs(u) < (o.group() == P::POSTS ? 0.3f : 1.6f)) return true;
@@ -274,7 +279,26 @@ Survival::Thing Game::homePlaced(const Survival::Home_& h, bool& fits, const cha
         any = true;
         at = add(eye, d, l);
       }
-    if (!any) return done("Look up at a beam or an upper floor");
+    if (!any && h.shape == S::H_HANGLAMP) {
+      // a post you put up: an arm goes on it, on the side you stand
+      float off = 0.35f;
+      auto post = [&](Vec3 p) {
+        const float far_ = std::hypot(p.x - eye.x, p.z - eye.z), flat = std::hypot(d.x, d.z);
+        if (far_ < 0.5f || far_ > 4 || flat < 0.05f) return;
+        const float l = far_ / flat, away = std::hypot(eye.x + d.x * l - p.x, eye.z + d.z * l - p.z), high = eye.y + d.y * l - p.y;
+        if (away > off || high < 0.9f || high > 3.2f) return;
+        off = away;
+        any = true;
+        turn = std::atan2(eye.x - p.x, eye.z - p.z);
+        at = fromAxes(p, turn, 0, ARM_HIGH, ARM_LONG);
+        t.b = 1;
+      };
+      for (const S::Thing& o : s.things)
+        if (o.shape == S::B_POST) thingAt(o, c, a), post(c);
+      for (const P& o : s.pieces)
+        if (o.shape == S::B_POST) pieceAt(s.houses[o.house], o, c, a), post(c);
+    }
+    if (!any) return done(h.shape == S::H_HANGLAMP ? "Look at a post, up at a beam or an upper floor" : "Look up at a beam or an upper floor");
     for (const S::Thing& o : s.things) {
       if (o.shape != h.shape) continue;
       thingAt(o, c, a);
@@ -380,6 +404,7 @@ float Game::homePose(const Survival::Thing& t) const {
     }
     case S::H_COOKPOT: return t.b ? 0.17f * t.b : t.a ? 0.75f : 0;
     case S::H_DRYLINE: return t.b ? 10.f * (t.a == 1 ? 1 : t.t >= DRY_TIME ? 3 : 2) + t.b : 0;
+    case S::H_HANGLAMP: return t.b ? 1.f : 0.f;  // on the arm of a post
     case S::H_SHUTTERS: return t.eased < 0 ? t.how : t.eased;
     case S::H_PANEL:
     case S::H_FIGURE: return t.a + std::min(t.how, 0.99f);

@@ -129,10 +129,14 @@ vec3 sunlight() {
 
 // ---- the planet's air: a thin shell, worked out along each ray. The same sums make the sky, the haze over a far coast and the
 // blue rim seen from space, so one always runs into the other.
-const float AIRTOP = 12000.0, HR = 1600.0, HM = 240.0;
+const float AIRTOP = 12000.0;
+// Zaluskia is only 3 km in radius: from high up its air has to be a thin rim, or there would be no space round it
+#define THIN (WILD ? mix(1.0, 0.16, smoothstep(250.0, 3200.0, PL.alt)) : 1.0)
+#define HR (1600.0 * THIN)
+#define HM (240.0 * THIN)
 #define MIE (PL.falls.w == 3 ? 9.0e-5 : 3.0e-5)
 // Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light
-#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : vec3(2.9e-5, 6.75e-5, 16.55e-5))
+#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y & 255])
 #define AIREXT (PL.falls.w == 3 ? vec3(6.0e-5, 8.5e-5, 13.0e-5) : RAY)
 
 // how much longer the way through the air is than straight up
@@ -170,7 +174,7 @@ vec3 airAlongFrom(float alt, vec3 S, vec3 D, float dist, int n, out vec3 T) {
                   raised(Ts, vec3(0.45)) * smoothstep(-0.12, 0.10, mu) * RAY * rho.x * 0.045);
     T *= T1;
   }
-  return 20.0 * sum;
+  return sunWhite() / vec3(1.0, 0.97, 0.92) * sum;
 }
 
 vec3 airAlong(vec3 D, float dist, int n, out vec3 T) {
@@ -206,7 +210,7 @@ vec3 litAmb(float mu) {
   return grey(a) * (1.0 + 0.30 * pc.g.weather.y);
 }
 
-vec3 litSun(float mu) { return AIRLESS ? vec3(20.0, 19.4, 18.4) * smoothstep(-0.02, 0.01, mu) : litTab(SKW * SKH + 34, mu); }
+vec3 litSun(float mu) { return AIRLESS ? sunWhite() * smoothstep(-0.02, 0.01, mu) : litTab(SKW * SKH + 34, mu); }
 
 // fair-weather clouds in a shell 1.8 km up, the same ones from below and from space
 const float CLOUDY = 1800.0;
@@ -277,9 +281,29 @@ vec4 cloudDome(vec3 d) {
   a = (a < 0.0 ? a + 1.0 : a) * float(CDW) - 0.5;
   int y = min(int(v), CDH - 2), x = int(floor(a)), O = CSN * CSN;
   float fy = v - float(y), fx = a - float(x);
-  int x0 = (x + CDW) % CDW, x1 = (x + 1) % CDW;
-  return mix(mix(pc.g.CLD.d[O + x0 + CDW * y], pc.g.CLD.d[O + x1 + CDW * y], fx),
-             mix(pc.g.CLD.d[O + x0 + CDW * (y + 1)], pc.g.CLD.d[O + x1 + CDW * (y + 1)], fx), fy);
+  // a smooth curve through 4 x 4 places: a place is several pixels wide, and between two of them alone its corners show
+  float gx = 1.0 - fx, gy = 1.0 - fy;
+  vec4 wx = vec4(gx * gx * gx, 4.0 - 6.0 * fx * fx + 3.0 * fx * fx * fx, 4.0 - 6.0 * gx * gx + 3.0 * gx * gx * gx, fx * fx * fx) / 6.0,
+       wy = vec4(gy * gy * gy, 4.0 - 6.0 * fy * fy + 3.0 * fy * fy * fy, 4.0 - 6.0 * gy * gy + 3.0 * gy * gy * gy, fy * fy * fy) / 6.0,
+       c = vec4(0.0);
+  for (int j = 0; j < 4; j++) {
+    int row = O + CDW * clamp(y + j - 1, 0, CDH - 1);
+    for (int i = 0; i < 4; i++) c += wx[i] * wy[j] * pc.g.CLD.d[row + (x + i - 1 + CDW) % CDW];
+  }
+  if (c.a < 0.01) return c;
+  // the wisps are finer than those places: they come from the formula, for every pixel
+  float up = d.y * (PL.R + PL.alt), under = (CLOUDY - PL.alt) * (2.0 * PL.R + PL.alt + CLOUDY), t = under / (up + sqrt(up * up + under)),
+        foot = max(t * 0.0009 / max(d.y, 0.10), 1.0), less, n = 0.0, k = 0.62;
+  vec3 l = vec3(d.x * t, PL.alt - CLOUDY + d.y * t, d.z * t) / (PL.R + CLOUDY), dl = cloudFrom(PL.cd + PL.cx * l.x + PL.cn * l.y + PL.cz * l.z, less);
+  for (int i = 4; i < 8; i++) {
+    int q = i < 6 ? O_CLOUD + i : O_FINE + i - 6;
+    float s = seen(q, foot);
+    if (s <= 0.0) break;
+    n += k * s * (0.30 - abs(planetNoise(q, dl).x));
+    k *= 0.80;
+  }
+  float cover = clamp(c.a + 3.4 * c.a * (1.0 - c.a) * n, 0.0, 1.0);
+  return vec4(c.rgb * (cover / c.a) * (1.0 + 0.30 * n), cover);
 }
 
 vec4 clouds(vec3 D, float dist, out float lit) {  // light already times cover
@@ -342,9 +366,14 @@ vec4 mistLow(vec3 D, float dist) {
   const float H = 16.0;
   float alt = max(PL.alt, 0.0);
   if (alt > 600.0) return vec4(0.0);
-  float S = pc.g.day.y, k = mix(0.00012, 0.0011, smoothstep(0.50, 0.06, S)), e = D.y / H, L = min(dist, 2500.0),
+  float S = pc.g.day.y, k = mix(0.00012, 0.0011, smoothstep(0.50, 0.06, S)), L = min(dist, 2500.0), e = (D.y + (dist < 1e6 ? 0.5 * L / PL.R : 0.0)) / H,
         way = abs(e * L) < 1e-3 ? L : (1.0 - exp(-clamp(e * L, -40.0, 40.0))) / e,
         a = 1.0 - exp(-k * pc.g.opt[3].x * exp(-alt / H) * way);
+  if (dist > 1e6) {  // the ground falls away under a ray that goes on into the sky: a bell of haze over the lowest place it comes to
+    float half_ = sqrt(1.5708 * PL.R * H), low = alt - 0.5 * PL.R * D.y * D.y, x = -D.y * sqrt(PL.R / (2.0 * H));
+    way = D.y < 0.0 ? half_ * (1.0 + x * 1.1 / sqrt(1.0 + 1.21 * x * x)) * exp(-(low - alt) / H) : min(way, half_);
+    a = 1.0 - exp(-k * pc.g.opt[3].x * exp(-max(alt, 0.0) / H) * min(way, 2500.0 * exp(alt / H)));
+  }
   float m = dot(D, pc.g.sun), g = 0.70, ph = (1.0 - g * g) / raised(1.0 + g * g - 2.0 * g * m, 1.5) / (4.0 * PI);
   return vec4(ambient() / PI * 1.05 + pc.g.SKY.d[SKW * SKH + 1].rgb * (0.03 + 0.55 * ph), min(a, 0.85));
 }

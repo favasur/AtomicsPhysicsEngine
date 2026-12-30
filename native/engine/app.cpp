@@ -1,7 +1,7 @@
 // The planet: starting it, one frame of it, films of it, and its tests. All the files of the game are put together here, in one
 // compilation; struct Game is in game.h, its large functions in the .inc files named after what they do.
 //
-// It is a renderer and a simulation in Vulkan (beach.h, vk.h, shaders/): the land, the plants, every grain, wave and sound are
+// It is a renderer and a simulation in Vulkan (engine.h, vk.h, shaders/): the land, the plants, every grain, wave and sound are
 // worked out, almost nothing is loaded. The start menu draws with OpenGL, so the planet gets a child window that covers the
 // program's window while it is played. Leaving to the menu hides it and stops its clock; coming back goes on where it was.
 
@@ -28,6 +28,7 @@
 #include <cstring>
 #include <span>
 #include <map>
+#include <set>
 #include <memory>
 #include <semaphore>
 #include <set>
@@ -116,10 +117,13 @@ namespace beachgame {
 #include "dive.h"
 
 #include "window.h"
+#include "../src/tickets.h"
 #include "png.h"
 #include "picture.h"
 #include "recorder.h"
+#include "quat.h"
 #include "survival.h"
+#include "universe.h"
 #include "survival_lore.inc"
 #include "game.h"
 
@@ -135,9 +139,11 @@ namespace beachgame {
 #include "panels.inc"
 #include "moving.inc"
 #include "space.inc"
+#include "stars.inc"
 #include "survival.inc"
 #include "survival_build.inc"
 #include "survival_home.inc"
+#include "survival_curios.inc"
 #include "survival_play.inc"
 #include "survival_hands.inc"
 #include "survival_cave.inc"
@@ -146,6 +152,10 @@ namespace beachgame {
 #include "survival_tectonics.inc"
 #include "survival_beasts.inc"
 #include "survival_craft.inc"
+#include "fields.inc"
+#include "wreck.inc"
+#include "felling.inc"
+#include "homestead.inc"
 #include "charts.inc"
 #include "sandbox.inc"
 #include "tunnel.inc"
@@ -329,6 +339,13 @@ static bool startContext(platform::NativeWindow engineWindow, const platform::Pa
 static void showGame(Game* g) {
   if (!testing && game != g) g->give();
   game = g;
+  ticketChar = [](WPARAM w) { if (game && game->ticket.open) game->ticketInput((wchar_t)w, false); };
+  ticketKey = [](WPARAM w) {
+    if (!game || !game->ticket.open) return false;
+    if (w == VK_ESCAPE) game->ticketInput(27, false);
+    else if (w == VK_RETURN && (GetKeyState(VK_CONTROL) < 0)) game->ticketInput(13, true);
+    return true;  // the ticket box owns the keyboard until it closes
+  };
   editing = menuOpen = false;
   ready = true;
   fit();
@@ -409,7 +426,11 @@ static void loading(int done, int all) {
 #endif
 }
 
-bool wild() { return planet::wild; }
+bool wild() { return made && made->plays(); }
+
+void setSeed(uint32_t seed) { planet::landSeed(seed); }
+
+uint32_t seed() { return planet::worldSeed; }
 
 int window() { return (int)set_[Settings::WINDOW]; }
 
@@ -430,7 +451,7 @@ bool enter(platform::NativeWindow engineWindow, const platform::Path& docsDir, b
       const platform::Path saves = docsDir / ".." / "saves";
       platform::createDirectory(saves);
       if (!test)
-        g->W.load(saves / platform::pathOf(planet::saveFile()) /* the version and radius go into the name: old digs do not fit changed land */);
+        g->W.load(saves / platform::pathOf(planetStem() + L".bin") /* the version and radius go into the name: old digs do not fit changed land */);
       const std::wstring cmdLine = platform::commandLine();
       if (!test)
         g->beach.cells = dx12::on ? 768 : Settings::cellsFor(set_[Settings::AREA]); /* the other shaders are made for 768 */
@@ -457,7 +478,8 @@ bool enter(platform::NativeWindow engineWindow, const platform::Path& docsDir, b
       return false;
     }
   }
-  g->mode(survival);
+  g->mode(survival, !survival && planet::wild && !g->plays());  // Sandbox goes on in the world where you left it
+  if (!test && !survival && !planet::wild) g->backToStar(g->starFile());
   showGame(g);
   return true;
 }
@@ -488,6 +510,7 @@ void leave() {
   game->W.save();
   game->saveSurvival();
   game->sandboxSave();
+  if (!testing && !planet::wild) game->keepStar(game->starFile());
   game->sound.stop();
   vkDeviceWaitIdle(ctx.dev);
   platform::showEngineView(hwnd, false);
@@ -495,6 +518,8 @@ void leave() {
   mouseTo(parent);
   ready = false;
   game = nullptr;
+  ticketChar = nullptr;
+  ticketKey = nullptr;
 }
 
 void resize() {
@@ -672,6 +697,7 @@ bool frame() {
 #include "plants_test.inc"
 #include "dive_test.inc"
 #include "menu_test.inc"
+#include "tickets_test.inc"
 #include "trailer.inc"
 #include "tour.inc"
 #include "weather_test.inc"
@@ -691,6 +717,9 @@ bool frame() {
 #include "ice_test.inc"
 #include "moon_test.inc"
 #include "world_test.inc"
+#include "space_test.inc"
+#include "homestead_test.inc"
+#include "felling_test.inc"
 #include "survival_test.inc"
 #include "begin_test.inc"
 #include "props_test.inc"

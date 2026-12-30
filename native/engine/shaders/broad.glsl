@@ -380,6 +380,118 @@ vec3 stalk(Broad b, int i, float u, out float r) {  // b.fork: height, b.thick: 
   return vec3(0.0, y0, 0.0) + o * (b.thick * 0.5 + q * sin(t)) + vec3(0.0, q * (1.0 - cos(t)) + max(s - 1.5708 * q, 0.0), 0.0);
 }
 
+// ---- a tree somebody cuts. Its entry in PL.cuts: how high the cut is (metres), how deep, which way it opens. Below 1 the tree
+// stands and `deep` is the share of its thickness that is gone. From 1 on it is 1 + how far it has tipped over (radians) + 4
+// times what became of its trunk: 0 it has its crown, 1 to 16 the crown is off and (17 - n) / 16 of the trunk are left, 17 nothing.
+// Hundreds in the angle say how hard it shudders under the axe. planet.h Bole and felling.inc have the same sums
+bool felled(int kind) { return kind >= 26 && kind < 35 && kind != 31; }
+
+vec4 cutOf(int cut) {  // .w: the shudder
+  if (cut < 0) return vec4(0.0);
+  vec3 C = PL.cuts[cut].yzw;
+  float q = floor((C.z + 50.0) / 100.0);
+  return vec4(C.xy, C.z - 100.0 * q, 0.02 * q);
+}
+
+float boleLeft(vec4 C) {
+  float q = floor((C.y - 1.0) * 0.25);
+  return C.y < 1.0 || q < 0.5 ? 1.0 : clamp((17.0 - q) / 16.0, 0.0, 1.0);
+}
+
+bool crownOff(vec4 C) { return C.y >= 5.0; }
+
+// the middle of the trunk at height y, and how thick it is there
+vec3 trunkMid(Broad b, float y, out float r) {
+  if (b.style == 7) {
+    r = 0.55 * b.size;
+    return vec3(0.0, y, 0.0);
+  }
+  if (b.style > 5) return stalk(b, 0, clamp((y + 0.08) / b.fork, 0.0, 1.0), r);
+  Bough q = boleOf(b);
+  float u = clamp((y + 0.10) / q.len, 0.0, 1.0);
+  r = boughThick(q, u);
+  return boughAt(q, u);
+}
+
+// It turns round a hinge of wood on the side it falls to, and slips off its stump at the end
+struct Fallen {
+  vec3 d, h, move;
+  float c, s;
+};
+
+Fallen fallenOf(Broad b, vec4 C) {
+  Fallen f;
+  float r, a = mod(C.y - 1.0, 4.0), k = smoothstep(0.9, 1.4, a);
+  vec3 m = trunkMid(b, C.x, r);
+  f.d = vec3(cos(C.z), 0.0, sin(C.z));
+  f.h = m + f.d * 0.35 * r;
+  f.move = f.d * 0.6 * k - vec3(0.0, max(C.x - 0.9 * r, 0.0) * k, 0.0);
+  f.c = cos(a);
+  f.s = sin(a);
+  return f;
+}
+
+vec3 tipped(Fallen f, vec3 v, float s) {
+  float l = dot(v, f.d);
+  return v + f.d * (l * f.c + v.y * s - l) + vec3(0.0, v.y * f.c - l * s - v.y, 0.0);
+}
+
+vec3 fallDir(Fallen f, vec3 v) { return tipped(f, v, f.s); }
+
+vec3 fallPoint(Fallen f, vec3 x) { return f.h + tipped(f, x - f.h, f.s) + f.move; }
+
+vec3 riseDir(Fallen f, vec3 v) { return tipped(f, v, -f.s); }
+
+vec3 risePoint(Fallen f, vec3 x) { return f.h + tipped(f, x - f.h - f.move, -f.s); }
+
+// Where ring k of a cut trunk goes: up the stump, over its face, over the face of the part that came off and on along that.
+// u: how far up the trunk; rim: 1 at the bark, 0 in the heart; face: it belongs to a cut; up: it is on the part that fell
+void cutRing(int k, int rows, float at, float end, bool open_, out float u, out float rim, out bool face, out bool up) {
+  int a = rows > 9 ? 3 : rows > 4 ? 1 : 0;
+  rim = 1.0;
+  face = false;
+  up = true;
+  if (a == 0) {
+    u = mix(at, end, float(k) / float(rows));
+    return;
+  }
+  bool rims = rows > 9;  // room for a sharp edge between bark and wood
+  int n = rims ? 2 : 1;
+  if (k <= a) {
+    up = false;
+    u = at * float(k) / float(a);
+  } else if (k <= a + n) {
+    up = false;
+    face = true;
+    u = at;
+    rim = rims && k == a + 1 ? 1.0 : 0.0;
+  } else if (k <= a + 2 * n) {
+    face = k < a + 2 * n || rims;
+    u = at;
+    rim = k == a + n + 1 ? 0.0 : 1.0;
+  } else {
+    int from = a + 2 * n, last = open_ ? rows - 1 : rows;
+    u = mix(at, end, clamp(float(k - from - (rims ? 1 : 0)) / float(max(last - from - (rims ? 1 : 0), 1)), 0.0, 1.0));
+    if (k > last) {
+      rim = 0.0;
+      face = true;
+    }
+  }
+}
+
+// a mouth cut into a trunk: x, on its bark, moves in. o, al: the middle there and the way up; dy: metres over the cut
+float mouth(float r, float dy, vec4 C, vec3 o, vec3 al, inout vec3 x, inout vec3 n) {
+  float open_ = 0.35 * r + 0.75 * r * C.y;
+  if (C.y <= 0.0 || abs(dy) > open_) return 0.0;
+  vec3 d = vec3(cos(C.z), 0.0, sin(C.z));
+  d = normalize(d - al * dot(d, al));
+  float most = r * (1.0 - 2.0 * C.y * (1.0 - abs(dy) / open_)), at = dot(x - o, d);
+  if (at <= most) return 0.0;
+  x -= d * (at - most);
+  n = normalize(d * open_ + al * sign(dy) * 2.0 * r * C.y);
+  return at - most;
+}
+
 // ---- icicles: on the branches of every tree of the cold land, and in rows under a lip of ice on steep rock (kind 35). They grow
 // for a minute or more, snap, fall freely and break; a blast shakes down those near it
 const ivec2 ROD = ivec2(6, 7), LIP = ivec2(20, 12);

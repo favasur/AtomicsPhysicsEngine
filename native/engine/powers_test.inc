@@ -29,7 +29,8 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
     run(120);
     vkDeviceWaitIdle(ctx.dev);
     const double ms = (now() - a) * 1000 / 120;
-    snprintf(b, sizeof b, "  %-34s %6.2f ms, %4.0f fps\n", what, ms, 1000 / ms);
+    snprintf(b, sizeof b, "  %-24s %6.2f ms, %4.0f fps | gpu before %.1f steps %.1f after %.1f draw %.1f picture %.1f\n", what, ms, 1000 / ms,
+             ctx.ms[0], ctx.ms[1], ctx.ms[2], ctx.ms[3], ctx.ms[4]);
     log += b;
   };
   auto use = [&](int p, int frames = 1) {
@@ -244,6 +245,126 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
       pic(L"d5_cannon");
     }
   }
+  // the laser goes through a rock from edge to edge: two halves that fit, one of which is cut again and picked up
+  if (want(L"slice")) {
+    stand(-6, 30, sea * -1.0, -0.5f);
+    const Vec3 d = G.fwd();
+    G.sizes[1] = 0.9f;
+    G.put(1, { G.eye.x + d.x * 2.7f, G.eye.y - 0.5f, G.eye.z + d.z * 2.7f });
+    run(200);
+    const int first = G.slot;
+    auto placeOf = [&](int i) {
+      const float* r = G.beach.stateAt(32 + i);
+      return Vec3 { r[0], r[1], r[2] };
+    };
+    auto sweep = [&](float x0, float y0, float x1, float y1) {
+      const float ys = G.yaw, ps = G.pitch;
+      G.power = P::LASER;
+      for (int i = 0; i <= 40; i++) {
+        const float t = i / 40.f;
+        G.yaw = ys - (x0 + (x1 - x0) * t);
+        G.pitch = ps + y0 + (y1 - y0) * t;
+        in.key['L'] = i > 0;
+        run(1);
+      }
+      in.key['L'] = false;
+      G.yaw = ys;
+      G.pitch = ps;
+      run(1);
+    };
+    aimAt(placeOf(first));
+    run(3);
+    pic(L"s0_whole");
+    const int whole = count(1);
+    sweep(0.03f, 0.40f, -0.05f, -0.40f);
+    pic(L"s1_cut");
+    run(25);
+    pic(L"s2_apart");
+    run(160);
+    pic(L"s3_lies");
+    const int halves = count(1);
+    snprintf(b, sizeof b, "  %d rocks before the cut, %d after\n", whole, halves);
+    log += b;
+    say("the laser cuts a rock in two", halves == whole + 1);
+    auto nearest = [&] {
+      int k = 128;
+      float best = 99;
+      for (int i = 128; i < 224; i++) {
+        const Vec3 q = placeOf(i);
+        const float l = std::hypot(q.x - G.eye.x, std::hypot(q.y - G.eye.y, q.z - G.eye.z));
+        if ((int)G.beach.stateAt(32 + i)[3] == 1 && l < best) best = l, k = i;
+      }
+      return k;
+    };
+    for (int again = 0; again < 3; again++) {
+      aimAt(placeOf(nearest()));
+      run(2);
+      again % 2 ? sweep(0.02f, 0.40f, 0.02f, -0.40f) : sweep(-0.50f, 0.02f, 0.50f, -0.02f);
+      run(70);
+    }
+    const int more = count(1);
+    snprintf(b, sizeof b, "  %d after three more cuts\n", more);
+    log += b;
+    say("and its halves again", more > halves);
+    pic(L"s4_slices");
+    const int piece = nearest();
+    for (int k = 0; k < 8; k++) {
+      aimAt(placeOf(piece));
+      run(1);
+    }
+    in.left = true;
+    run(40);
+    say("a slice can be picked up", G.beach.stateAt(2)[3] == 1);
+    pic(L"s5_held");
+    in.left = false;
+    run(60);
+  }
+  if (want(L"marks")) {  // the rings that show where you dig, pour and aim
+    stand(-6, 0, sea * -1.0, -0.9f);
+    auto rings = [&] {
+      std::vector<Game::Effect> l;
+      G.marks(l, 0);
+      return l;
+    };
+    say("a ring where you would dig", rings().size() == 1 && rings()[0].seed == 1);
+    pic(L"m1_dig");
+    G.brush = 1.0f;
+    run(2);
+    say("the wheel shows how wide you pour", rings().size() == 2);
+    pic(L"m2_wheel");
+    run(120);
+    G.pitch = -0.45f;
+    run(3);
+    in.right = true;
+    run(30);
+    pic(L"m3_pour");
+    in.right = false;
+    G.brush = 0.35f;
+    run(120);
+    G.power = P::BLACKHOLE;
+    G.picked = 6;
+    G.pitch = -0.3f;
+    run(3);
+    say("a power shows how far it reaches", !rings().empty() && rings()[0].R == 5);
+    pic(L"m4_reach");
+    G.power = P::NUKE;
+    use(P::NUKE);
+    run(45);
+    say("a red ring where the nuke comes down", !rings().empty() && rings()[0].S > 0);
+    pic(L"m5_nuke");
+    set_.v[Settings::MARKS] = 0;
+    say("and none when you turn them off", rings().empty());
+    set_.v[Settings::MARKS] = 1;
+    G.picked = 0;
+    run(400);
+    stand(-6, 24, sea * -1.0, -0.3f);
+    in.key['L'] = true;
+    run(8);
+    pic(L"m6_laser");
+    in.key['L'] = false;
+    run(2);
+    speed("one ring");
+  }
   if (want(L"fields")) {
     struct One {
       int p;
@@ -271,6 +392,7 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
       if (only && wcsstr(only, L"some") && o.p != P::BLACKHOLE && o.p != P::TWISTER && o.p != P::ERUPT && o.p != P::SPIN &&
           o.p != P::SHAKEN)
         continue;
+      if (only && wcsstr(only, L"hole") && o.p != P::BLACKHOLE) continue;
       stand(o.ahead, o.side, o.look, o.pitch);
       if (o.p == P::ZEROG || o.p == P::FLIPG)
         for (int i = 0; i < 8; i++) {
@@ -286,6 +408,31 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
       pic(o.n);
       const std::string n(o.n, o.n + wcslen(o.n));
       speed(n.c_str());
+      if (o.p == P::BLACKHOLE) {  // what flies round it comes close to your eye: which part of the picture that costs
+        G.beach.profile = true;
+        run(60);
+        const char* D[] = { "bodies", "plants and props", "land and water", "sky", "particles" };
+        log += "   ";
+        for (int i = 0; i < 5; i++) {
+          snprintf(b, sizeof b, " %s %.1f ms", D[i], ctx.ms[G.beach.names.size() + i]);
+          log += b;
+        }
+        G.beach.only &= ~4u;
+        run(20);
+        snprintf(b, sizeof b, ", without dust %.1f ms\n", ctx.ms[G.beach.names.size() + 4]);
+        log += b;
+        G.beach.only |= 4;
+        log += "    effects:";
+        for (const Game::Effect& e : G.fx) snprintf(b, sizeof b, " %d (%.1f m)", e.kind, e.R), log += b;
+        const auto kept = G.fx;
+        G.fx.clear();
+        run(20);
+        snprintf(b, sizeof b, ", without any %.1f ms\n", ctx.ms[G.beach.names.size() + 4]);
+        log += b;
+        G.fx = kept;
+        G.beach.profile = false;
+        pic(L"e1_later");
+      }
       if (o.p == P::RAISE) say("the hill stands", ground(p) > y + 1.2f);
       if (o.p == P::SINK) say("the sinkhole is deep", ground(p) < y - 1.5f);
       if (o.p == P::DOME) {
@@ -295,6 +442,7 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
         pic(L"e6_dome_outside");
       }
     }
+    if (only && wcsstr(only, L"hole")) return log;
     stand(-6, 360, in_, -0.1f);
     use(P::LEAP);
     float top = 0;

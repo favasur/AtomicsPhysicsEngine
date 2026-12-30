@@ -20,6 +20,7 @@ void main() {
   }
   if (p.w > 5.9) {  // dust: slows down at once, then drifts with the wind and fades
     v.w -= pc.dt;
+    if (anyPower()) v.w -= 9.0 * pc.dt * devoured(p.xyz);
     if (v.w <= 0.0) p.w = 0.0;
     if (AIRLESS) v.y -= GRAV * pc.dt;
     else {

@@ -22,6 +22,8 @@ void main() {
   vC = p.xyz;
   gl_Position = vec4(0, 0, 0, 1);
   if (p.w < 0.5) return;
+  // old dust is widest and hardly to be seen any more: it cost the most of all
+  if (p.w > 5.9 && v.w < 0.14 * dustLife(uint(i))) return;
   vec3 d = p.xyz - pc.g.cam, w = v.xyz;
   float h = hash3(ivec2(i, 1), 2).x, age = 1.0 - v.w / dustLife(uint(i)),
         r = p.w > 5.9   ? 0.06 + 0.42 * sqrt(clamp(age, 0.0, 1.0)) * (0.6 + 0.6 * h)

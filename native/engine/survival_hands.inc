@@ -142,7 +142,7 @@ void Game::stageHands(const Globals& g, const PutThing& put, const PutLamp& ligh
         show({ { 0.13f - 0.05f * span, -0.175f + 0.035f * kick - 0.06f * span, 0.54f - 0.075f * kick - 0.07f * span },
                { -0.04f, 1.0f, -0.16f * kick + 0.55f * span }, { -0.09f, 0.16f * kick - 0.55f * span, 1 } },
              0.9f, w > 0 && w < 0.72f ? 0.f : 1.f);
-      } else if (s.hand != Sv::TORCH && s.hand != Sv::LANTERN) {
+      } else if (s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.hand != Sv::LIGHTER) {
         const bool knife = s.hand == Sv::KNIFE || s.hand == Sv::IRON_KNIFE;
         const bool pick = s.hand == Sv::PICK || s.hand == Sv::COPPER_PICK || s.hand == Sv::IRON_PICK;
         const bool axe = s.hand == Sv::AXE || s.hand == Sv::COPPER_AXE || s.hand == Sv::IRON_AXE || s.hand == Sv::CLUB;
@@ -222,5 +222,12 @@ void Game::stageHands(const Globals& g, const PutThing& put, const PutLamp& ligh
         flame = add(e, d, std::max(0.f, t - 0.25f) / l);
     }
     light(flame, 1);
+  }
+  if (!menuOpen && !editing && !plain && s.lighter()) {
+    // the fire steel held up: a small, steady light that costs nothing
+    const bool right = s.hand == Sv::LIGHTER;
+    const Vec3 p = held_((right ? 0.24f : -0.27f) + sway, -0.06f + walk + idle, 0.56f);
+    put_(p, basis({ 0.10f, 1, 0.14f }, { 0, 0, 1 }), Sv::S_FLINT, 0.5f, 5, 0, 1);
+    light(held_((right ? 0.24f : -0.23f) + sway, -0.02f + walk, 0.62f), 1.6f);
   }
 }

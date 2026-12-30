@@ -132,6 +132,7 @@ void Game::sleepAt() {
   for (Sv::Thing& t : s.things) {
     if (t.shape == Sv::H_HEARTH) t.t = std::max(0.f, t.t - 300);
     if (t.shape == Sv::H_DRYLINE && t.a == 2) t.t = std::min(DRY_TIME, t.t + 300);
+    if (t.shape == Sv::B_SNARE && !t.a) t.t += 300;
   }
   for (Sv::Fire& f : s.fires) f.left -= 300;
   s.dark = 1;
@@ -193,7 +194,7 @@ bool Game::forgeBlow() {
   jerk(0.05f);
   if (w.heat < 0.35f) {
     sound.clang = 0.2f * loud();
-    tell("Too cold to move. Back into the fire with it: E on a furnace.", 2.5f);
+    tell(("Too cold to move, " + celsius(w.K) + ". Back into the fire with it: E on a furnace.").c_str(), 2.5f);
     return true;
   }
   w.progress = std::min(1.f, w.progress + 1.001f / Sv::FORGE[w.shape].blows);
@@ -276,7 +277,7 @@ bool Game::forgeReach(bool doIt, std::string& words) {
     } else if (s.have[Sv::HIDE]) {
       words = "E  hang the hide to dry";
       if (doIt) r.hides += s.have[Sv::HIDE], s.have[Sv::HIDE] = 0, sound.creak = 0.3f * loud();
-    } else words = r.hides ? "Hides drying, " + pct(r.t / RACK_TIME) : "A drying rack. A hide hung here turns to leather";
+    } else words = r.hides ? (driesAt(o.at) ? "Hides drying, " : "The rain keeps the hides wet: put a tarp over them. ") + pct(r.t / RACK_TIME) : "A drying rack. A hide hung here turns to leather";
   } else if (o.shape == Sv::B_ANVIL) {
     if (w.quench > 0) words = "Quenching...";
     else if (w.shape >= 0 && w.progress >= 1) {
@@ -324,7 +325,10 @@ bool Game::forgeReach(bool doIt, std::string& words) {
       f.ores += can;
       sound.rock = 0.2f * loud();
     };
-    if (w.fire == o.key) words = "The bar is heating...";
+    const Melting& ofIt = Melting::of(f.ore);
+    const double in = f.done * ofIt.all();
+    const std::string how = celsius(ofIt.kelvin(in)) + (in > ofIt.solid ? ", " + pct(float((in - ofIt.solid) / ofIt.latent)) + " melted" : "");
+    if (w.fire == o.key) words = "The bar is heating, " + celsius(w.K);
     else if (f.outs) {
       words = "E  take the " + lower(f.out);
       if (doIt) {
@@ -354,10 +358,10 @@ bool Game::forgeReach(bool doIt, std::string& words) {
       words = "E  put in " + lower(ore) + " (" + std::to_string(can) + ")";
       if (doIt) ores();
     } else if (f.ores >= 2 && f.fuel < 2 && fuel >= 0) {
-      words = "E  add " + lower(fuel) + "   (smelting " + pct(f.done) + ")";
+      words = "E  add " + lower(fuel) + "   (" + how + ")";
       if (doIt) feed();
     } else
-      words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + pct(f.done))
+      words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + how)
                           : "Furnace: two lumps of ore make a bar, sand makes glass. It burns charcoal";
   } else if (o.shape == Sv::B_GENERATOR) {
     Sv::Generator& g = s.generators[o.key];
@@ -485,10 +489,10 @@ void Game::forgeTick(float dt) {
     }
   }
   for (auto& [key, r] : s.racks)
-    if (r.hides && (r.t += dt) >= RACK_TIME) r.leather += r.hides, r.hides = 0, r.t = 0;
+    if (r.hides && (sky.rain < 0.05f || dryRack(key)) && (r.t += dt) >= RACK_TIME) r.leather += r.hides, r.hides = 0, r.t = 0;
   for (Sv::Spark& o : s.sparks) {
     o.age += dt;
-    if (!o.steam) o.v.y -= 9.81f * dt;
+    if (!o.steam) o.v.y -= grav() * dt;
     o.p = add(o.p, o.v, dt);
   }
   std::erase_if(s.sparks, [](const Sv::Spark& o) { return o.age > o.life; });
@@ -549,6 +553,13 @@ std::vector<Game::Thing> Game::forgeThings() {
   }
   for (const Sv::Fire& f : s.fires)
     if (f.coal) out.push_back({ add(localOf(f.n, f.y), { 0.3f, 0.05f, 0.1f }), Quat(), Sv::M_CHARCOAL, 0.5f, 9, 0, 0 });
+  for (const Sv::Thing& t : s.things)
+    if (t.shape == Sv::B_SNARE && t.a) {
+      Vec3 at;
+      float turn;
+      thingAt(t, at, turn);
+      out.push_back({ add(at, { 0, 0.02f, 0 }), facing(turn + 1.2f), Sv::A_HARE, 1, 3, 5, 0 });
+    }
   for (auto& [id, p] : pageSpots) out.push_back({ p, facing(float(id % 628) * 0.01f), Sv::M_PAGE, 1, 4, 0, 0 });
   for (const Sv::Spark& o : s.sparks)
     out.push_back({ o.p, Quat(), Sv::S_SPARK, o.steam ? 1 - 0.7f * o.age / o.life : 1 - 0.6f * o.age / o.life, 5,

@@ -53,11 +53,15 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![A black hole over the sand](docs/images/power_blackhole.jpg)
   ![A volcano on the beach](docs/images/power_volcano.jpg)
 
-- **Rocks that break and take a name.** The hammer breaks a rock into pieces you can pick up. Laser eyes and the chisel cut lines into rock and sand. Marks in the sand are lost when you go far away.
+- **Trees that come down.** Chop a notch into any trunk with the axe. It creaks, tips to that side and falls by its own weight, and what stands there is broken. Trim it and cut it into logs.
+
+- **Rocks that break and take a name.** The hammer breaks a rock into pieces you can pick up. The chisel cuts lines into rock and sand. Marks in the sand are lost when you go far away.
 
   ![Letters cut into a rock](docs/images/power_rock.jpg)
 
-- **A moon you can blow up.** Look at it and press J. It cracks and comes apart, the shock wave arrives, and pieces of it come down round you. From the moon you can do the same to the planet, and you can put both back.
+- **A laser that cuts.** Draw the beam of your laser eyes (L) across a rock: it falls apart in two exact halves with the beds and veins of the stone on the cut, and every slice can be cut again and picked up. It cuts logs, furniture and houses too, and in space an asteroid.
+
+- **A moon you can blow up.** Look at it and press J. It cracks and comes apart, the shock wave arrives, and pieces of it come down round you. From the moon you can do the same to the planet, and you can put both back. Fly to one of the pieces that drift away and land on it; there is a belt of loose rocks out there too.
 
   ![The moon in pieces](docs/images/power_moon.jpg)
 
@@ -70,6 +74,11 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![A ruin in the wood](docs/images/survival_ruin.jpg)
 
 - **Rime and Ember.** Two more worlds in the same sky. Rime is a frozen world of smooth ice, snow, pines and floating land. Ember is a hot world of smooth basalt and ash, with lava lakes and volcanoes. On Ember, lava sets grass, wood and trees alight, turns them to charred ground and crust, and makes steam where it meets water. You reach both through space, like the moon.
+- **Zaluskia.** The planet of Survival, in the Sandbox with all your powers: Esc, World. It is so small that you see the land curve, its air is thin, and you glow when you fall back into it from space.
+
+- **Old homesteads.** A few furnished houses stand on the large planet. Esc, World takes you to one. Bombs take it apart piece by piece.
+
+- **Other stars.** Out in space, look at a star and press T. Each has a planet with its own land, weight and sky, a moon and a belt of rocks of its own, and at some there are small worlds too. What you build there is saved.
 
 ## Play it
 
@@ -142,6 +151,7 @@ Packs are not part of this project and keep their authors' terms.
 | E | Pick up a thing |
 | L | Laser eyes |
 | J | Blow up the moon, or the planet when you are on the moon |
+| T | In space: jump to the star you look at |
 | H | Blast |
 | Space | Jump. Again in the air: take off |
 | F | Fly or land (Sandbox) |
@@ -202,6 +212,17 @@ sh native/cmake/package_android.sh local out/build/android-arm64-v8a dist
 ```
 
 The archive uses `c++_static` and contains `lib/libsandbox.a`, the public headers in `include/` and `data/recipes.txt`. Tests are not run on the build host.
+
+Only what has changed is built again, and what can run at the same time does (`tools/build.py`). While you work on the game:
+
+| Command | What it does |
+| --- | --- |
+| `native\build.bat check` | Looks for mistakes in the shaders and the C++ of the planet, builds nothing |
+| `native\build.bat dev` | Builds `AtomicsDev.exe`, Vulkan only, for a quick look |
+| `python tools\test.py look 200 terrain survival curios stones` | Runs one test with it and shows its log and pictures |
+| `native\build.bat next` | Builds the full game as `AtomicsNext.exe` |
+| `python tools\test.py menu`, then `speed` | Tests its start menu, then its speed on Vulkan, DirectX 12 and OpenGL |
+| `python tools\test.py switch` | Makes it the game that `Play.bat` starts and keeps the one before |
 
 How the engine works, file by file, is in [docs/DIRECTION.md](docs/DIRECTION.md).
 

@@ -1,5 +1,5 @@
 // The beach: owns every buffer and pipeline of the simulation and the drawing. The order of passes in a frame is in
-// beach_frame.h, included at the end.
+// engine_frame.h, included at the end.
 #pragma once
 #include "vk.h"
 #include <atomic>
@@ -105,12 +105,13 @@ struct Beach {
   uint32_t tunnelRevision = 0, tunnelCopied = ~0u;  // staged tunnel data changes
   VkPipeline gearDraw[5] = {}, caveDraw = nullptr;  // gearDraw: one for every family of formulas (gear_family.glsl)
   bool indoors = false;  // you are in a house: its walls are drawn before the plants, which they hide
+  float roofed = 0;  // follows it in half a second, as eyes do
   uint32_t things = 0, thingsHeld = 0, families = 0;  // in GEAR; the first ones are in your hands
-  uint32_t only = ~0u;  // for tests: which of the groups of a picture are drawn, 1 trees, 2 things of the survival game
+  uint32_t only = ~0u;  // for tests: which of the groups of a picture are drawn, 1 trees, 2 things of the survival game, 4 dust and drops
   bool inCave = false;  // then nothing outside it is worked out or drawn
   cave::Cave* cave_ = nullptr;  // whose changes have to be copied
 
-  // the crafting screen (survival_craft.inc, beach_craft.h): pictures of things and its board, kept behind the cave in CAVE. The
+  // the crafting screen (survival_craft.inc, engine_craft.h): pictures of things and its board, kept behind the cave in CAVE. The
   // numbers are those of shaders/craft.glsl
   struct Crafting {
     static constexpr int MANY = 112, ONE = 65536 + 16384 + 4096 + 1024, BOARD = 7200000, PARTS = 192, STRIPES = 8;
@@ -197,6 +198,8 @@ public:
   int bareN = 0;
   float floors[48][4] = {};  // survival: the same under what you built
   int floorN = 0;
+  float rockList[48][4] = {};  // loose rocks in the sky (space.inc)
+  int rockN = 0;
   planet::Gpu pg{};
   bool turned = false;  // this frame you walked onto the next chart
   Globals last{};  // for flush()
@@ -257,10 +260,16 @@ public:
   }
 
   // only when somebody plays it
+  // the things that stand about; and with the caves and the crafting pictures of the survival game
+  void makeGear() {
+    if (!GEAR[0].b)
+      for (auto& x : GEAR) x = vk->buffer(160 + 48 * THINGS, false);
+  }
+
   void makeSurvival() {
+    makeGear();
     if (CAVE.b) return;
     const VkDeviceSize cells = (16 + (VkDeviceSize)CAVEX * CAVEY * CAVEZ / 2) * 4;
-    for (auto& x : GEAR) x = vk->buffer(160 + 48 * THINGS, false);
     for (auto& x : caveStage) x = vk->buffer(cells, false);
     CAVE = vk->buffer(cells + (Crafting::MANY * (VkDeviceSize)Crafting::ONE + Crafting::BOARD) * 4, true);
   }
@@ -367,7 +376,7 @@ private:
     bool newWood = false;  // there is a new table of trees in woodStage
   };
 
-  // ---- stages of a frame, in their order (beach_frame.h)
+  // ---- stages of a frame, in their order (engine_frame.h)
   // on the processor
   void bringWindow(Now& now);
   void bringTrees(Now& now);

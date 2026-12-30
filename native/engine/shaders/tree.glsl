@@ -92,7 +92,7 @@ Plant woodAt(int n) {  // place n in the table of the planet's trees
   t.h.x = min(t.h.x, 0.999) + breed;
   t.yaw = fract(v.y * 127.1) * 6.2832;
   t.cut = -1;
-  if (t.kind == 32 && t.size > 1.7) {
+  if ((t.kind == 32 || t.kind == 72) && t.size > 1.7) {
     t.h.x += 1.0;
     t.size = 0.85 + 0.7 * (t.size - 2.0);
   }
@@ -105,7 +105,7 @@ Plant woodAt(int n) {  // place n in the table of the planet's trees
     if (t.kind == 76) t.kind = 40;
     return t;
   }
-  // 64 and 65: a tall and a young palm that was chopped
+  // 64 to 74: a tree that was chopped
   if (t.kind > 60) {
     t.kind -= 40;
     for (int k = 0; k < 64; k++)

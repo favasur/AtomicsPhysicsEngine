@@ -55,6 +55,7 @@ struct Settings {
     INVERT,
     SHAKE,
     SHOWFPS,
+    MARKS,
     UISIZE,
     WEATHER,
     WIND,
@@ -68,6 +69,9 @@ struct Settings {
     WINDOW,
     SYNCDATE,
     SYNCMODE,
+    WORLD_RADIUS,
+    CLOSE_DETAIL,
+    RESTLESS,
     COUNT
   };
 
@@ -93,7 +97,7 @@ struct Settings {
   static constexpr int LEVELS = 6;
   static constexpr const char* LEVEL[LEVELS] = { "Potato", "Low", "Medium", "High", "Ultra", "Max" };
   static constexpr const char* PAGE[PAGES] = { "Picture", "Shader packs",    "Detail",   "Distance", "Physics", "Look",
-                                               "Weather", "Sound and mouse", "Showcase", "Powers",   "Record",  "Worlds", "Cheats" };
+                                               "Weather", "Sound and mouse", "Showcase", "Powers",   "Record",  "World", "Cheats" };
 
   struct Def {
     const char *key, *name;
@@ -163,6 +167,7 @@ struct Settings {
     { "invert", "Turn up and down around", CONTROLS, CHECK, 0, 1, 0, false, {} },
     { "shake", "Camera shake", CONTROLS, SLIDER, 0, 2, 1, false, {} },
     { "show_fps", "Show the frame rate", CONTROLS, CHECK, 0, 1, 0, false, {} },
+    { "marks", "Show where you dig and aim", CONTROLS, CHECK, 0, 1, 1, false, {} },
     // UI::scaleFor
     { "ui_size", "Interface size", CONTROLS, PERCENT, 0.8f, 1.4f, 1, false, {} },
 
@@ -182,6 +187,10 @@ struct Settings {
 
     { "sync_date", "Sync with system date", LOOK, CHECK, 0, 1, 0, false, {} },
     { "sync_date_mode", "System sync mode", LOOK, CHOICE, 0, 1, 0, false, {} },
+    // the sandbox world, from the next start (planet.h radius)
+    { "world_radius", "Planet radius (km)", WORLDPAGE, SLIDER, 120, 900, 600, false, {} },
+    { "close_detail", "Close-up surface detail", LOOK, SLIDER, 0, 2, 1, false, {} },
+    { "restless_planet", "Survival on the restless planet", WORLDPAGE, CHECK, 0, 1, 0, false, {} },
   };
   enum { WINDOWED, BORDERLESS, FULLSCREEN };
   static constexpr const char* WINDOWS[3] = { "Windowed", "Borderless window", "Full screen" };

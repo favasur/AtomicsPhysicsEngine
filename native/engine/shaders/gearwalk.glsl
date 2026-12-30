@@ -16,8 +16,8 @@ layout(depth_less) out float gl_FragDepth;  // see gear.vert
 const int SHADOW_STEPS = 6, NEAR_STEPS = 56;
 const float STRIDE = 0.94;
 #else
-const int SHADOW_STEPS = 14, NEAR_STEPS = 72;
-const float STRIDE = 0.8;
+const int SHADOW_STEPS = 8, NEAR_STEPS = 40;
+const float STRIDE = 0.98;
 #endif
 const int WALK = 0, SLOPE = 1, SHADOW = 2, OPEN = 3, AGAIN = 4, DONE = 5;
 
@@ -30,6 +30,18 @@ void main() {
   if (ghost && hash3(speckle(gl_FragCoord.xy), 9).x > 0.42) {
     discard;
     return;
+  }
+  // The laser went through it: up to two planes n * x = d in its own axes, kept in one of the last places of the list. 1: only
+  // what lies below the plane is left, 2: a slit. How long the quaternion is says which place
+  vec4 cutA = vec4(0.0), cutB = vec4(0.0);
+  float cutHow = 0.0, cutHow2 = 0.0, cutHot = 0.0, slot = length(is.turn);
+  if (slot > 1.5) {
+    Thing c = pc.g.GEAR.d[639 - int(slot - 1.5)];
+    cutA = vec4(c.at, c.size);
+    cutB = c.turn;
+    cutHow = c.seed;
+    cutHow2 = c.pose;
+    cutHot = c.glow;
   }
   bool centred = kindCentred(kind);
   kindBegin(kind, is.glow);
@@ -65,7 +77,7 @@ void main() {
   bool mouth = false;
 #if FAMILY == 0
   mouth = kind == LIFE_MOUTH;
-  if (mouth) thin = 1.0, steps = min(steps, 56);
+  if (mouth) thin = 1.0, steps = near_ ? min(steps, 56) : 48;
 #endif
   float reach = min(1.0, 2.0 * length(h));  // how far round a place its openness is asked
 
@@ -73,7 +85,7 @@ void main() {
   vec3 x = vec3(0.0), n = vec3(0.0);
   float sun = 0.0, open = 1.0, shade = 1.0, s = 0.0, e = 0.0;
   bool hit = false;
-  [[dont_unroll]] for (int i = 0; i < 112 && phase != DONE; i++) {
+  [[dont_unroll]] for (int i = 0; i < 80 && phase != DONE; i++) {
     vec3 q = x;
     vec3 way = vec3(0.0);
     if (phase == WALK) q = c + d * t;
@@ -97,8 +109,18 @@ void main() {
     }
 #endif
     float far = kindDist(kind, q, is.seed, is.pose);
+    if (cutHow > 0.5) {
+      float w = dot(q, cutA.xyz) - cutA.w;
+      far = max(far, cutHow < 1.5 ? w : max(0.011, 0.8 * px) - abs(w));
+      if (cutHow2 > 0.5) {
+        w = dot(q, cutB.xyz) - cutB.w;
+        far = max(far, cutHow2 < 1.5 ? w : max(0.011, 0.8 * px) - abs(w));
+      }
+    }
     if (phase == WALK) {
-      bool close = far < 0.0002 + thin * px;
+      // (the outcrop's formula slows down within 0.1 of parts it has not looked at: a pixel wider than that, seen from far off,
+      // must not take one of them for rock, or its whole box shows as a dark square on the land)
+      bool close = far < 0.0002 + thin * (mouth ? min(px, 0.05) : px);
       // a step that went into the outcrop is taken back, else a thin fold is met from inside and looks like a black slit
       bool deep_ = mouth && far < -px && k < steps - 1;
       k++;
@@ -107,7 +129,7 @@ void main() {
         if (t >= end) phase = DONE;
       } else {
         // (out of steps along the outcrop: what is so near is taken for met, never seen through)
-        if (close || far < (mouth ? 0.12 : 0.002 + 2.0 * px)) {
+        if (close || far < (mouth ? 0.10 : 0.002 + 2.0 * px)) {
           hit = true;
           x = q;
           e = max(0.0004, 0.6 * px);
@@ -185,10 +207,16 @@ void main() {
     discard;
     return;
   }
+#ifdef PACK
+  // a pack does not blend the grains of one picture with those of the last: clear glass, else it looks like snow
+  const float DIRT = 0.0, MIRROR = 0.25;
+#else
+  const float DIRT = 0.16, MIRROR = 0.84;
+#endif
 #if FAMILY == 4
   // a pane is mostly not there: a little dirt, and what it mirrors where you look along it
   if (made == MT_GLASS && !ghost &&
-      hash3(speckle(gl_FragCoord.xy), 13).x > 0.16 + 0.84 * raised(1.0 - min(abs(dot(n, V)), 1.0), 3.0)) {
+      hash3(speckle(gl_FragCoord.xy), 13).x > DIRT + MIRROR * raised(1.0 - min(abs(dot(n, V)), 1.0), 3.0)) {
     discard;
     return;
   }
@@ -207,6 +235,13 @@ void main() {
   }
   if (flat_) g.alb = kindFlat(made, kind, is.seed);
   kindGlow(kind, is.glow, g);
+  if (cutHow > 0.5) {  // charred along the cut, and it glows until it has cooled
+    float w = abs(dot(x, cutA.xyz) - cutA.w);
+    if (cutHow2 > 0.5) w = min(w, abs(dot(x, cutB.xyz) - cutB.w));
+    float wide = max(0.012, px);
+    g.alb *= mix(0.22, 1.0, smoothstep(wide, wide + 0.05, w));
+    g.glow += hotColour(cutHot * smoothstep(3.0 * wide, wide, w));
+  }
   if (near_) n = normalize(n + g.bump);
   open = clamp(open, 0.15, 1.0);
   if (!centred) open *= 0.55 + 0.45 * smoothstep(0.0, 0.5 * reach, x.y);
@@ -238,6 +273,19 @@ void main() {
     lamps += light * (0.12 + 0.88 * max(dot(N, L), 0.0));
     shine += light * max(dot(N, L), 0.0) * raised(max(dot(N, normalize(L + E)), 0.0), power);
   }
+#ifdef PACK
+  // a pack has its own colour for the light of lamps and wants only how strong it is, on its scale, which falls evenly with the
+  // way from the lamp. What glows is lit in full and keeps its colour
+  if (lamps.x > 0.0) packFire = max(packFire, clamp(0.89 + 0.08 * log2(lamps.x), 0.0, 1.0));
+  lamps = shine = vec3(0.0);
+  // in a house its roof keeps off the sun, and a little of the sky
+  packSun *= 1.0 - pc.g.GEAR.cave.z;
+  packSky = 1.0 - 0.12 * pc.g.GEAR.cave.z;
+  float hot = max(g.glow.x, max(g.glow.y, g.glow.z));
+  packFire = max(packFire, smoothstep(0.05, 0.8, hot));
+  g.glow /= max(hot, 1.0);
+  g.alb *= 1.0 - smoothstep(0.05, 0.8, hot);
+#endif
   shine += sunC * raised(max(dot(N, normalize(pc.g.sun + E)), 0.0), power);
   vec3 F = mix(vec3(0.04), g.alb, g.metal);
   vec3 col = g.alb * (1.0 - 0.7 * g.metal) / PI * (sunC + amb * open * (0.62 + 0.38 * N.y) + ground * open + lamps) + g.glow;
