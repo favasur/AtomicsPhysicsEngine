@@ -1,4 +1,5 @@
 native/bin/
+/out/
 native/obj/
 native/dlss/
 docs/*.png
@@ -7,5 +8,4 @@ docs/*.bin
 saves/
 shaderpacks/
 recordings/
-docs/small/
-__pycache__/
+.venv/

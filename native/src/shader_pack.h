@@ -1,9 +1,13 @@
 // Which shader pack is used: packs for Iris and OptiFine lie in the folder shaderpacks, next to Play.bat, as they were
 // downloaded. The settings pages of the start menu and of the Esc menu choose one; the game reads it (beach/pack/).
 #pragma once
-#include <windows.h>
+#include "../platform/platform.h"
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 #include <algorithm>
+#include <cctype>
+#include <cwctype>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -11,6 +15,12 @@
 #include "graphics_api.h"
 
 namespace shaderpack {
+
+#ifdef _WIN32
+inline constexpr bool available = true;
+#else
+inline constexpr bool available = false;  // the pack compiler is Windows only in this build
+#endif
 
 struct Choice {
   std::string name;  // of the file or folder, UTF-8; empty: none
@@ -26,19 +36,50 @@ struct Choice {
   }
 
   static std::wstring wide(const std::string& s) {
+#ifdef _WIN32
     std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0);
     MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
     return w;
+#else
+    std::wstring w;
+    for (unsigned char c : s) w.push_back(static_cast<wchar_t>(c));
+    return w;
+#endif
   }
 
-  std::filesystem::path path() const { return folder / wide(name); }
+  static bool zipExtension(const std::filesystem::path& p) {
+#ifdef _WIN32
+    std::wstring e = p.extension().wstring();
+    for (wchar_t& c : e) c = static_cast<wchar_t>(std::towlower(c));
+    return e == L".zip";
+#else
+    std::string e = p.extension().string();
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e == ".zip";
+#endif
+  }
+
+  static bool endsZip(const std::string& n) {
+    if (n.size() < 4) return false;
+    std::string e = n.substr(n.size() - 4);
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e == ".zip";
+  }
+
+  std::filesystem::path path() const {
+#ifdef _WIN32
+    return folder / wide(name);
+#else
+    return folder / name;
+#endif
+  }
 
   void load(const std::filesystem::path& saves) {
     folder = saves / ".." / "shaderpacks";
     file = saves / "shaderpack.txt";
     std::error_code e;
     std::filesystem::create_directories(folder, e);
-    if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    if (FILE* f = platform::fopen(file, "rb")) {
       char b[1024];
       std::string* to[2] = { &name, &profile };
       for (std::string* s : to)
@@ -55,7 +96,7 @@ struct Choice {
     there.clear();
     std::error_code e;
     for (auto& x : std::filesystem::directory_iterator(folder, e)) {
-      const bool zip = x.is_regular_file(e) && _wcsicmp(x.path().extension().c_str(), L".zip") == 0;
+      const bool zip = x.is_regular_file(e) && zipExtension(x.path());
       if (zip || std::filesystem::is_directory(x.path() / "shaders", e)) there.push_back(utf8(x.path().filename()));
       else if (x.is_directory(e))  // unpacked into a folder of its own name
         for (auto& y : std::filesystem::directory_iterator(x.path(), e))
@@ -77,7 +118,7 @@ struct Choice {
 
   void save() const {
     if (file.empty()) return;
-    if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    if (FILE* f = platform::fopen(file, "wb")) {
       fprintf(f, "%s\n%s\n", name.c_str(), profile.c_str());
       fclose(f);
     }
@@ -86,15 +127,29 @@ struct Choice {
 
 inline Choice choice;
 
-inline void show(const wchar_t* what) { ShellExecuteW(nullptr, L"open", what, nullptr, nullptr, SW_SHOWNORMAL); }
+inline void show(const std::wstring& what) {
+#ifdef _WIN32
+  ShellExecuteW(nullptr, L"open", what.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+  (void)what;
+#endif
+}
 
 // the page of the settings, in the start menu and in the Esc menu, which draw with different kinds of UI
 template <class U>
 void page(U& ui, bool vulkan) {
+#ifndef _WIN32
+  (void)vulkan;
+  const int layer = ui.cy;
+  ui.round((float)ui.cx, (float)layer, (float)ui.cw, 58.f, U::SHELF);
+  ui.text(ui.cx + 16.f, layer + (58 - ui.lineH + 3) / 2.f, "Shader packs are available on Windows only in this build.", U::WHITE);
+  ui.cy = layer + 70;
+  return;
+#endif
   Choice& c = choice;
-  static ULONGLONG looked = 0;
-  if (GetTickCount64() - looked > 1000) {
-    looked = GetTickCount64();
+  static uint64_t looked = 0;
+  if (platform::monotonicMilliseconds() - looked > 1000) {
+    looked = platform::monotonicMilliseconds();
     c.look();
   }
   auto tell = [&](int y, const char* text) {
@@ -136,14 +191,14 @@ void page(U& ui, bool vulkan) {
   if (step("1", "Download a shader pack made for Iris or OptiFine. It comes as a .zip file.", "Find packs", U::LINK))
     show(L"https://modrinth.com/shaders");
   if (step("2", "Put the .zip into the packs folder. Leave it zipped.", "Open packs folder", U::FOLDER))
-    show(c.folder.lexically_normal().c_str());
+    show(c.folder.lexically_normal().wstring());
   step("3", "Click it in the list below. It shows up here by itself.", nullptr, 0);
 
   ui.heading("Your packs");
   auto entry = [&](const char* name, bool on) {
     const float x = (float)ui.cx, y = (float)ui.cy, w = (float)ui.cw, h = 42;
     const bool here = ui.over(x, y, w, h);
-    ui.matter(x, y, w, h, on ? U::SAND : U::KEY, here ? 1.f : 0.f, 1, (int)strlen(name));
+    ui.round(x, y, w, h, on ? U::ACCENT : here ? U::RAISED : U::SHELF, on ? 1.f : 0.85f);
     ui.sign(on ? U::TICK : U::SPARK, x + 12, y + 9, on ? U::INK : U::SOFT);
     ui.text(x + 48, y + (h - ui.lineH + 3) / 2, name, on ? U::INK : U::WHITE);
     ui.cy += 48;
@@ -152,7 +207,7 @@ void page(U& ui, bool vulkan) {
   if (entry("None: the light of the game itself", c.name.empty()) && !c.name.empty()) c.take("", "");
   for (size_t k = 0; k < c.there.size(); k++) {
     std::string n = c.there[k];
-    if (n.size() > 4 && _stricmp(n.c_str() + n.size() - 4, ".zip") == 0) n.resize(n.size() - 4);
+    if (Choice::endsZip(n)) n.resize(n.size() - 4);
     while (n.size() > 8 && ui.textW(n.c_str()) > ui.cw - 70) n.pop_back();
     if (entry(n.c_str(), c.there[k] == c.name) && c.there[k] != c.name) {
       const std::string all = c.there[k];

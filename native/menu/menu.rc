@@ -10,9 +10,6 @@
 9 10 "9.jpg"
 31 10 "sandbox.jpg"
 32 10 "survival.jpg"
-33 10 "menu_board.png"
-34 10 "menu_canvas.png"
-35 10 "menu_metal.png"
 #ifdef REAL_SOUNDS
 20 10 "../sound/real.pack"
 #endif

@@ -8,7 +8,7 @@ Usage: python translate.py OBJ    writes OBJ/dxil.pack and OBJ/shader_names.inc;
 """
 import concurrent.futures as cf, glob, hashlib, os, re, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', '..', 'native', 'beach', 'shaders')
+SRC = os.path.join(HERE, '..', '..', 'native', 'engine', 'shaders')
 BIN = os.path.join(os.environ['VULKAN_SDK'], 'Bin')
 KINDS = {'V4': 'v4_', 'U1': 'u1_', 'Store': 'store_'}
 
@@ -58,7 +58,7 @@ def change(name, s):
         s = re.sub(r'(buffer Planet_ \{.*?\n\});', r'\1 pln_[512];', s, count=1, flags=re.S)
     s = s.replace('pc.g.PLN.', 'pln_[g_.PLN.x].').replace('pc.g.GEAR.', 'gear_[g_.GEAR.x].')
     s = re.sub(r'#define PL pc\.g\.PLN\b', '#define PL pln_[g_.PLN.x]', s)
-    s = re.sub(r'(?m)^Pairs voxStore\(\)[^\n]*\n', '', s).replace('voxStore().d[', 'pairs_[g_.INST.x].d[')
+    s = re.sub(r'(?m)^Pairs blockStore\(\)[^\n]*\n', '', s).replace('blockStore().d[', 'pairs_[g_.INST.x].d[')
     # DirectX wants more of a shader that promises to move depth one way only
     s = re.sub(r'(?m)^layout\(depth_less\) out float gl_FragDepth;[^\n]*\n', '', s)
     s = re.sub(r'\bPairs\(pc\.g\.(\w+)\)\.d\[', r'pairs_[g_.\1.x].d[', s)
@@ -128,13 +128,6 @@ def constant(p):
     open(p, 'w').write(s[:i] + head + s[i:])
 
 
-def keep_loops(p):
-    """the driver unrolls what it can. In the program that moves the bodies, loops lie in loops: NVIDIA's compiler was still at it
-    after five minutes, and the game did not start. With every loop kept as one it takes twelve seconds"""
-    s = re.sub(r'(?m)^(\s*)(for \(|do$)', r'\1[loop] \2', open(p).read())
-    open(p, 'w').write(re.sub(r'\[(?:loop|unroll)\]\s*\n\s*\[loop\]', '[loop]', s))
-
-
 def one(f, out):
     stage = {'.comp': 'cs', '.vert': 'vs', '.frag': 'ps'}[os.path.splitext(f)[1]]
     p = os.path.join(out, f)
@@ -157,7 +150,6 @@ def one(f, out):
         if what == 'hlsl':
             position_first(p + '.hlsl')
             constant(p + '.hlsl')
-            if f == 'body.comp': keep_loops(p + '.hlsl')
     open(p + '.mark', 'w').write(mark)
     return f, '', ''
 

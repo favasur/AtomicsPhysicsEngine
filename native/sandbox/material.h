@@ -28,12 +28,15 @@ constexpr bool isBulk(Material m) {
 }
 
 // Volume in cubic metres of one carried item. A normal bulk item is one dig scoop (0.25 m3). A loose cobblestone
-// shard is one quarter of a stone dig, so grabbing and throwing a shard move the same 0.0625 m3.
+// shard is one quarter of a stone dig, so grabbing and throwing a shard move the same 0.0625 m3. Ore shards move the
+// same 0.0625 m3.
 constexpr double BulkItemVolume = 0.25;
 constexpr double ShardItemVolume = 0.0625;
 
 constexpr double itemVolume(Material m) {
-  return m == Material::StoneShard ? ShardItemVolume : BulkItemVolume;
+  return m == Material::StoneShard || m == Material::CopperOre || m == Material::TinOre || m == Material::IronOre
+             ? ShardItemVolume
+             : BulkItemVolume;
 }
 
 // Number of carried items that hold a bulk volume. The volume rounds to the nearest item; a positive volume that
