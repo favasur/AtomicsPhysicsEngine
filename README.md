@@ -78,6 +78,7 @@ Download the archive for your system from the [Releases](../../releases) page:
 - **Windows x64:** unzip `engine-<tag>-windows-x64.zip` and run `Play.bat`.
 - **Linux x86_64:** extract `engine-<tag>-linux-x64.tar.gz` and run `./Run.sh`. It needs a Vulkan 1.3 driver (NVIDIA, AMD or Intel).
 - **macOS arm64 (Apple Silicon):** extract `engine-<tag>-macos-arm64.tar.gz` and run `./Run.command`. It needs macOS 13 or later. MoltenVK is included. If macOS says the app is damaged or comes from an unidentified developer, run `xattr -dr com.apple.quarantine .` in the extracted folder once.
+- **Android arm64-v8a:** extract `engine-<tag>-android-arm64-v8a.tar.gz` for C/C++ integrators. It has `lib/libsandbox.a`, the sandbox headers and `data/recipes.txt`. It is a library, not an app.
 
 There is nothing to set up: the game picks the graphics and the quality for your PC. Shader packs and film recording work on Windows only in this build.
 
@@ -189,6 +190,18 @@ cmake --preset macos-arm64 -DCMAKE_PREFIX_PATH="$(brew --prefix)"
 cmake --build --preset macos-arm64
 ctest --preset macos-arm64
 ```
+
+### Android arm64-v8a
+
+The headless sandbox library cross-compiles with the Android NDK CMake toolchain. With `ANDROID_NDK_LATEST_HOME` set to the NDK folder:
+
+```sh
+cmake --preset android-arm64-v8a
+cmake --build --preset android-arm64-v8a
+sh native/cmake/package_android.sh local out/build/android-arm64-v8a dist
+```
+
+The archive uses `c++_static` and contains `lib/libsandbox.a`, the public headers in `include/` and `data/recipes.txt`. Tests are not run on the build host.
 
 How the engine works, file by file, is in [docs/DIRECTION.md](docs/DIRECTION.md).
 
