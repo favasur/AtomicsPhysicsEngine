@@ -608,6 +608,7 @@ static void runTests(const wchar_t* line) {
         snprintf(b, sizeof b, "Back into the same planet after %.2f s %s\n", now() - from,
                  playing && now() - from < 5 ? "ok" : "FAILED");
         log += b;
+        if (!playing) log += "  the game says: " + (msg.empty() ? "nothing" : msg) + "\n";
         if (playing) stopPlaying();
         // the other game, and back
         for (int go : { StartMenu::SURVIVAL, StartMenu::PLAY }) {

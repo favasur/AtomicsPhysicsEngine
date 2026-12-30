@@ -18,6 +18,8 @@ Where a line of theirs had to change, and why:
 - The plates of Survival start only when `planet::restless` is on. The quiet planet keeps the land of the old saves.
 - `moonPosition` asks `starMoon` when you are at another star. `Game::toLand` gives every world its own file of tunnels.
 - Breath and stamina are drawn as the other bars (`UI::meter`).
+- Swimming never started: `groundAt` gives at least the height of the sea, so `groundAt < -1.8f` was never true, and floating and diving were only worked out before the ground is simulated. `inDeepWater`, `waterTop`, `waterBed` and `deepWater` (`moving.inc`) ask the simulated water now. The strokes, the breath and the drowning are theirs, untouched.
+- An earthquake raised walls of kilometres on the restless planet: `out.scarp` (`survival_tectonics.inc`) was in metres, and the ground formula counts in radii.
 - `native/build.bat` has one step more, which writes `obj/uimatter.inc` (`tools/uimatter.py`); `compile_shaders.py` does the same for Linux and macOS.
 
 DirectX 12 and OpenGL answer what the start of the engine asks a card (`offers.h`); without it neither starts. When `vk_device.h` asks for one feature more, add it there.
@@ -71,11 +73,7 @@ Dust is the dearest thing in the picture when much of it is in the air: `part.fr
 
 ## Known gaps
 
-Two in favasur's code, left as they are until favasur or the owner decides:
-- Swimming in Survival never starts. `groundAt` (`game.h`) gives at least the height of the sea (`std::max(height, 0)`), so its test for deep water, `groundAt < -1.8f`, is never true. The four swimming checks of `terrain survival hazards` fail for this reason, in the unchanged 26.26 as well.
-- On the restless planet (off unless you switch it on) an earthquake raises walls of kilometres. `out.scarp = in.scarpOffsetM` in `survival_tectonics.inc` is in metres, but `tectonicLift` counts in radii of the planet; it wants `/ planet::R`. `terrain survival restless` fails at "the planet lives".
-
 - On the beach on High a frame takes 36 to 37 ms on Vulkan (DirectX 12: 41, OpenGL: 43). Before 1.12 it was 35. The passes for land and for the last picture are the ones that grew. Reading the colours of the air without a table, and skipping `bent` when no power is at work, changed nothing that could be measured.
 - Every planet you can jump to is made by the formulas of the large planet, and each has one moon, though `universe.h` gives some of them several.
 - `saves\star.txt` keeps where you stood on the planet of a star. If you were in space, on its moon or on a small world, you come back above the planet.
-- Pull requests 5 and 6 on GitHub are not merged. From 6 the crystal, the metals and what is listed under 1.14 were taken; the 600 km planet, tunnels, eclipses, cave stream, the folder name and the platform layer were not.
+- Pull request 5 on GitHub is still open.

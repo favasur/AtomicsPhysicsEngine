@@ -134,7 +134,7 @@ void Game::syncTectonicLandforms() {
     out.amp = in.amplitudeFrac;
     out.width = in.widthFrac;
     out.side = in.sideSign;
-    out.scarp = in.scarpOffsetM;
+    out.scarp = in.scarpOffsetM / planet::R;  // the ground formula counts in radii
     out.scarpCentre = in.scarpCentre;
     out.scarpSpan = in.scarpSpan;
   }

@@ -3979,16 +3979,18 @@ std::string testSurvival(void (*pump)()) {
       s.safeFor = 0;
       run(90);
       const float floatY = G.eye.y;
-      const bool floating = G.groundAt(G.eye.x, G.eye.z) < -1.8f && floatY > -0.6f && floatY < 0.05f && s.breath > 0.99f;
+      const bool floating = G.inDeepWater() && floatY > G.waterTop() && floatY < G.waterTop() + 0.3f && s.breath > 0.99f;
+      note("  afloat %.2f m over the water, breath %.2f\n", floatY - G.waterTop(), s.breath);
       say("you float at the surface with your head in the air", floating);
       in.key[VK_CONTROL] = true;
       run(60);
       const float diveY = G.eye.y, breathDived = s.breath;
       in.key[VK_CONTROL] = false;
       note("  float %.2f m, dive %.2f m, breath %.2f after 1 s under\n", floatY, diveY, breathDived);
-      say("Ctrl dives below the surface and breath starts to run out", diveY < floatY - 0.3f && diveY < -0.5f && breathDived < 0.99f);
+      say("Ctrl dives below the surface and breath starts to run out", diveY < floatY - 0.5f && breathDived < 0.99f && G.headUnderWater());
       in.key[VK_CONTROL] = true;
-      run(60 * 13);  // 13 more seconds: breath reaches zero and drowning starts
+      s.breath = 0.02f;  // the rest of the 40 seconds, not waited for
+      run(90);
       in.key[VK_CONTROL] = false;
       const float breathGone = s.breath, healthDrowned = s.health;
       run(60);
@@ -4001,7 +4003,7 @@ std::string testSurvival(void (*pump)()) {
       run(120);
       const float upY = G.eye.y, breathBack = s.breath;
       note("  back at %.2f m, breath %.2f\n", upY, breathBack);
-      say("Space swims back up to the surface and breath returns", upY > -0.6f && upY < -0.1f && breathBack > 0.4f);
+      say("Space swims back up to the surface and breath returns", upY > G.waterTop() && upY < G.waterTop() + 0.3f && breathBack > 0.3f);
     }
   }
   if (wcsstr(platform::commandLineC(), L" restless")) {

@@ -1046,6 +1046,9 @@ struct Game {
   void lookRound();
   bool headUnderWater() const;
   bool inDeepWater() const;
+  float waterTop() const;
+  float waterBed() const;
+  bool deepWater(float dt);
   void flyBirds(float dt);
   void swimFish(float dt);
   void flyThings(float dt);

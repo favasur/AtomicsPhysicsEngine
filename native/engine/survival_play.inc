@@ -852,10 +852,10 @@ void Game::survive(float dt, const Input& mine) {
   s.drink = std::max(0.f, s.drink - dt / 900 * (runs ? 1.8f : 1) * slow);
   // ---- swimming: one stroke oscillator drives posture, surge, breath stamina and drowning
   const sandbox::SwimParams& sw = sandbox::defaultSwimParams();
-  const bool deepNow = !s.inCave && !fly && groundAt(eye.x, eye.z) < -1.8f;
+  const bool deepNow = inDeepWater();
   double headDepthM = 0.0;
   if (deepNow)
-    headDepthM = std::max(0.0, double(-eye.y));
+    headDepthM = std::max(0.0, double(waterTop() - eye.y));
   else if (s.inCave && s.cave_.water > -1e8f)
     headDepthM = std::max(0.0, double(s.cave_.water - s.caveEye.y));
   const bool under = headDepthM > 0.02;
@@ -1375,7 +1375,7 @@ void Game::survivalWords(int w, int h) {
                       : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
                                            : "";
   std::string line = !prompt.empty() ? prompt : help;
-  if (prompt.empty() && !s.inCave && groundAt(eye.x, eye.z) < -1.8f)
+  if (prompt.empty() && inDeepWater())
     line = "Space  swim up     Ctrl  dive     Shift  sprint     WASD  stroke";
   if (s.hand == Sv::BOW || s.hand == Sv::CROSSBOW) line += "   " + std::to_string(s.have[Sv::ARROW]) + " arrows";
   if (s.making >= 0) {

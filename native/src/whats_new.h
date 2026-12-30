@@ -11,6 +11,8 @@ static constexpr News NEWS[] = {
   { "Two engines in one",
     "The planet, its moving plates, seasons, swimming, power and tunnels are favasur's own 26.26. The stars, "
     "space, houses that break, the laser and the menus stand on top of it." },
+  { "Swimming and earthquakes put right", "You float, dive and drown in deep water again, and an earthquake on the restless planet no "
+    "longer raises walls of kilometres." },
   { "A planet of 600 km", "The sandbox is five times as wide as it was. It starts a save of its own; the old one is kept." },
   { "Release 26.26: interior physics, plate tectonics, faults and earthquakes, volcanoes, steam vortex rings, landslides, soil liquefaction, seasons, 600 km planet, Ember polish", nullptr },
   { "Planetary interior physics",
