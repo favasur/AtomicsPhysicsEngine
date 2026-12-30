@@ -204,7 +204,7 @@ void Game::panels() {
     if (ui.button("Select", place == 0)) place = 0;
     ui.newline();
     ui.label("Pile up:");
-    for (int k = 0; k < 5; k++)
+    for (int k = 0; k < (int)std::size(STUFF); k++)
       if (ui.button(STUFF[k], stuff == k)) {
         stuff = k;
         place = 2;

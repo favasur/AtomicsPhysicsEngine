@@ -353,8 +353,7 @@ void Game::travel(int b) {
     planet::rock = some[rand() % some.size()];
     goTo(planet::ROCK);
     roll = 0;
-    const float t = 0.45f, s = sunAngle;
-    const D3 sun = planet::unit(home[0] * (-std::cos(s) * std::cos(t)) + home[1] * std::sin(s) + home[2] * (std::cos(s) * std::sin(t))),
+    const D3 sun = sunVector(),
              side = planet::unit(planet::cross(sun, D3{ 0.3, 0.8, 0.52 }));
     placeOn(planet::unit(sun * 0.45 + side * 0.9), side * -1.0 + planet::cross(sun, side) * 1.2, 1.7);
     pitch = -0.05f;
@@ -369,9 +368,7 @@ void Game::travel(int b) {
     return;
   }
   // the place to begin with: where the sun stands well, a wide view from a hillside
-  const float a = sunAngle, t = 0.45f;
-  const D3 sun =
-      planet::unit(home[0] * (-std::cos(a) * std::cos(t)) + home[1] * std::sin(a) + home[2] * (std::cos(a) * std::sin(t)));
+  const D3 sun = sunVectorFor(sunAngle, yearAngle());
   D3 best = home[1], look = home[0];
   if (b >= 2) {
     double score = -1e9;

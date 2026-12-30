@@ -128,8 +128,7 @@ void Game::land(const universe::Star& s) {
   // above its day side, with the edge of the world across the picture
   goTo(0);
   roll = 0;
-  const float t = 0.45f, a = sunAngle = 0.9f;
-  const D3 sun = planet::unit(home[0] * (-std::cos(a) * std::cos(t)) + home[1] * std::sin(a) + home[2] * (std::cos(a) * std::sin(t))),
+  const D3 sun = sunVectorFor(sunAngle = 0.9f, yearAngle()),
            side = planet::unit(planet::cross(sun, D3{ 0.3, 0.8, 0.52 })), at = planet::unit(sun * 0.55 + side * 0.84) * (2.6 * planet::R);
   Frame3 q;
   q.F = planet::unit(at * -1.0 + planet::cross(at, side) * 0.12);

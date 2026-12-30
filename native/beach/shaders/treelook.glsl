@@ -82,6 +82,9 @@ void leafLit() {
       green *= mix(mix(vec3(1.0), vec3(0.68, 0.95, 0.70), c.y), vec3(0.95, 1.10, 0.85), c.z);
       dry = max(dry * (1.0 - 0.75 * max(c.y, c.z)), c.x * step(vW.w, 0.75));
     }
+    float dormancy = 1.0 - seasonWarmth(vH.w - PL.sea);
+    green = mix(green, green * vec3(1.28, 0.92, 0.40), 0.55 * dormancy);
+    dry = max(dry, 0.55 * dormancy);
     vec3 straw = mix(vec3(0.285, 0.225, 0.118), vec3(0.200, 0.160, 0.095), old_);
     vec3 alb = mix(green, straw, 0.85 * dry);
     alb = mix(vec3(0.190, 0.165, 0.092), alb, smoothstep(0.02, 0.30, s)) * (0.80 + 0.40 * vH.x) *

@@ -119,9 +119,14 @@ void main() {
   if ((pc.k & 2u) != 0u) {
     // second pass of the step: friction, soaking into dry sand, the open sea
     float h = q.x, sp = length(q.yz) / max(h, 1e-4);
-    q.yz /= 1.0 + pc.dt * WG * 0.00035 * sp / raised(max(h, 2e-3), 4.0 / 3.0);
+    // bottom friction scales with the derived dynamic viscosity: cold water is thicker and damps faster
+    float cellViscosityRatio = PL.clime.w > 0.5 ? 1.51497 : waterViscosityRatio();
+    q.yz /= 1.0 + pc.dt * WG * 0.00035 * cellViscosityRatio * sp / raised(max(h, 2e-3), 4.0 / 3.0);
     if (pc.g.sea.z > 0.5 && o.b > SEA() - 0.02) {
-      float wet = pc.g.S[pc.s].d[idx(c)].y, left = h - whole(min(h, pc.dt * (0.004 * (1.0 - wet) + 0.00012)));
+      // soaking into dry sand carries the derived ambient water density (which peaks at 4 C)
+      float soakDensity = PL.clime.w > 0.5 ? 0.999831 : pc.g.waterA.z / 1000.0;
+      float wet = pc.g.S[pc.s].d[idx(c)].y,
+            left = h - whole(min(h, pc.dt * (0.004 * soakDensity * (1.0 - wet) + 0.00012)));
       q.yz *= left / max(h, 1e-6);
       q.x = left;
     }
@@ -158,9 +163,11 @@ void main() {
     }
   }
   if ((pc.k & 2u) != 0u && iceCell(pc.g.M[pc.s].d[idx(c)].w)) {
-    // on the ice water freezes; in a hole it comes up from below
+    // on the ice water freezes; in a hole it comes up from below. The freezing rate comes from the water model's
+    // latent heat, ice density and undercooling; above the melting point it is zero.
+    float freeze = PL.clime.w > 0.5 ? max(pc.g.waterD.z, 0.371762) : pc.g.waterD.z;
     if (pc.g.S[pc.s].d[idx(c)].x > SEA() - 0.2) {
-      q *= q.x > 0.3 ? 0.0 : exp(-0.4 * pc.dt);
+      if (freeze > 0.0) q *= q.x > 0.3 ? 0.0 : exp(-freeze * pc.dt);
       if (q.x < 4e-4) q = vec3(0.0);
     } else {
       float was = q.x;
@@ -168,6 +175,16 @@ void main() {
       if (was > 1e-3) q.yz *= q.x / was * exp(-0.6 * pc.dt);
     }
     q.x = whole(q.x);
+  }
+  // shallow surface puddles and water layers freeze away when the local air is below zero
+  if (!LUNA && q.x > 1e-5 && q.x < 0.35) {
+    float surf = o.b + q.x - SEA();
+    float T = seasonAirTemp(surf);
+    if (T < 0.0) {
+      q.x = max(0.0, q.x - pc.dt * (0.25 + 0.12 * min(-T, 8.0)));
+      if (q.x < 4e-4) q = vec3(0.0);
+      q.x = whole(q.x);
+    }
   }
   pc.g.U[1u - pc.u].d[idx(c)] = vec4(q, 0.0);
 }

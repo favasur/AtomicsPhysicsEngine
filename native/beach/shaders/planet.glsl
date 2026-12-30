@@ -1,6 +1,6 @@
 // The planet: one set of formulas for its ground, its ocean and its light, from a grain of sand under your feet to the whole
 // globe. Positions near you are metres on a flat chart that touches the globe (x, z) with height y. Floats cannot hold a place on
-// a globe of 120 km to a millimetre, so the program works out in double precision where the chart touches every octave of noise
+// a globe of 600 km to a millimetre, so the program works out in double precision where the chart touches every octave of noise
 // (I: whole cells, F: the rest), and the shaders only ever add the small step `dl` from there, in units of the radius. planet.h
 // holds the same formulas for the processor: change both.
 layout(buffer_reference, scalar) buffer Planet {
@@ -73,4 +73,15 @@ layout(buffer_reference, scalar) buffer Planet {
   // z: which leaves (0 away from the planet), rain (hundredths, signed), then air and leaves once more, for the planet in the sky.
   // w: the moon. 3 bits colour, 5 how its great craters are turned, 10 its size (thousandths), 4 how many great craters
   ivec4 seed;
+  // seasons in 16 to 23: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain (Game::planetFrame).
+  // 0 to 15 are free: another size or seed of the planet is told by F, f and seed
+  float build[24];
+  // tectonic landforms of the survival planet (planet.h tectonicArcs): 16 boundary arcs, four vec4 each (start dir
+  // and style; end dir and overriding side; height and width over R; scarp offset, centre and span), and how many are used
+  vec4 arc[64];
+  ivec4 arcN;
+  // volcanoes of the survival planet (planet.h volcanoes): 12 vents, two vec4 each (centre+kind,
+  // radius+height+crater+depression), and how many are used
+  vec4 volcano[24];
+  ivec4 volcN;
 };

@@ -1,11 +1,11 @@
-// Looking at a voxel world: columns kept on the card, and a ray that steps through them.
+// Looking at a column world: columns kept on the card, and a ray that steps through them.
 //
 // Every wall between columns lies in a plane through the middle of the world, so where a ray meets the wall j is one division:
 // the program hands over one wall near the camera (PL.voxN, PL.voxT) and every other is that one turned by j steps. All of it is
 // relative to the camera, so it is exact beside you and off by less than a pixel far away.
 //
 // Kept (vox.comp) in the memory of the trees, which stand on the other planet: for 3 faces and 8 levels 512 x 512 columns, then for
-// each 8 x 8 of them the highest, the highest ground and the lowest thing that hangs over it. A column is two numbers: height in steps of 1/8 m and what it is, then from where to where
+// each 8 x 8 of them the highest, the highest ground and the lowest thing that hangs over it. A column is two numbers: height in steps of 1/16 m and what it is, then from where to where
 // something hangs over it, in steps of 1/4 m.
 Pairs voxStore() { return Pairs(pc.g.INST); }
 
@@ -17,11 +17,11 @@ int voxAt(int s, int k, ivec2 c) { return (s * 8 + k) * VOXS * VOXS + (c.x & 511
 int voxTopAt(int s, int k, ivec2 b) { return VOXCOARSE + (s * 8 + k) * 4096 + (b.x & 63) + 64 * (b.y & 63); }
 
 uvec2 voxPack(VoxCol o) {
-  return uvec2(uint(o.h * 8.0 + 0.5) | uint(o.mat) << 16 | uint(o.over) << 20, uint(o.lo * 4.0 + 0.5) | uint(o.hi * 4.0 + 0.5) << 16);
+  return uvec2(uint(o.h * 16.0 + 0.5) | uint(o.mat) << 16 | uint(o.over) << 20, uint(o.lo * 4.0 + 0.5) | uint(o.hi * 4.0 + 0.5) << 16);
 }
 
 VoxCol voxOpen(uvec2 e) {
-  return VoxCol(float(e.x & 65535u) / 8.0, float(e.y & 65535u) / 4.0, float(e.y >> 16) / 4.0, int(e.x >> 16 & 15u), int(e.x >> 20 & 15u));
+  return VoxCol(float(e.x & 65535u) / 16.0, float(e.y & 65535u) / 4.0, float(e.y >> 16) / 4.0, int(e.x >> 16 & 15u), int(e.x >> 20 & 15u));
 }
 
 // is the block b (8 x 8 columns) of this level kept, with a column to spare all round?
@@ -160,7 +160,7 @@ VoxHit voxMarch(vec3 from, vec3 d, float away, float t, float most, int steps, f
     if (!fine) {
       uvec2 e = voxStore().d[voxTopAt(s, k, b)];
       float low = min(y0, y1), slack = 0.01;
-      if (low < float(e.y & 65535u) / 8.0 + slack || low < float(e.x) / 8.0 + slack && max(y0, y1) > float(e.y >> 16) / 8.0 - slack) {  // something here may be in the way: look at its columns
+      if (low < float(e.y & 65535u) / 16.0 + slack || low < float(e.x) / 16.0 + slack && max(y0, y1) > float(e.y >> 16) / 16.0 - slack) {  // something here may be in the way: look at its columns
         fine = true;
         vec2 x = (vec2(voxIndex(U, t), voxIndex(V, t)) + vec2(U.i0, V.i0)) / float(1 << k);
         c = clamp(ivec2(floor(x)), b * 8, b * 8 + 7);

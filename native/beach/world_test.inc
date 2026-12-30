@@ -1,4 +1,4 @@
-// --beach-shot terrain worlds [rime ember walk fly speed]: the two voxel worlds from the ground, from the air and from space, the
+// --beach-shot terrain worlds [rime ember walk fly speed]: the two outer worlds from the ground, from the air and from space, the
 // ground under your feet against the formula, digging, and the way there and back. Writes docs\world_*.png. Included by
 // beachmap.cpp.
 std::string testWorlds(void (*pump)()) {
@@ -75,9 +75,9 @@ std::string testWorlds(void (*pump)()) {
           const auto v = planet::vox::voxColumn(w, face, (x << k) + mid, (z << k) + mid, k);
           const uint32_t e = q[2 * ((l * 512 + (z & 511)) * 512 + (x & 511))];
           looked++;
-          if (std::fabs((e & 65535) / 8.0 - v.h) > 0.6 || (e >> 16 & 15) != (uint32_t)v.mat) {
+          if (std::fabs((e & 65535) / 16.0 - v.h) > 0.2 || (e >> 16 & 15) != (uint32_t)v.mat) {
             wrong++;
-            said = (e & 65535) / 8.0;
+            said = (e & 65535) / 16.0;
             is = v.h;
           }
         }
@@ -88,8 +88,8 @@ std::string testWorlds(void (*pump)()) {
           for (int u = 0; u < 64; u++) {
             const uint32_t* e = q + 2 * ((l * 512 + z * 8 + u / 8) * 512 + x * 8 + u % 8);
             ground = std::max(ground, e[0] & 65535);
-            top = std::max(top, std::max(e[0] & 65535, (e[1] >> 16) * 2));
-            if (e[1] >> 16) hang = std::min(hang, (e[1] & 65535) * 2);
+            top = std::max(top, std::max(e[0] & 65535, (e[1] >> 16) * 4));
+            if (e[1] >> 16) hang = std::min(hang, (e[1] & 65535) * 4);
           }
           const uint32_t* e = q + 2 * (24 * 512 * 512 + l * 4096 + z * 64 + x);
           low += e[0] != top || e[1] != (ground | hang << 16);

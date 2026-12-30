@@ -3,11 +3,19 @@ add_library(sandbox STATIC
   edit_store.cpp
   geology.cpp
   interaction.cpp
+  interior.cpp
   inventory.cpp
+  landslides.cpp
+  liquefaction.cpp
   material_physics.cpp
+  power_grid.cpp
   prospect.cpp
   raycast.cpp
   recipes.cpp
+  swimming.cpp
+  tectonics.cpp
+  volcanoes.cpp
+  vortex_rings.cpp
 )
 
 target_include_directories(sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

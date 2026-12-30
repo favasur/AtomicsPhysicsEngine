@@ -20,7 +20,7 @@ struct EngineEdit {
   int brushMode = 0;      // 1 = dig, 2 = pile (Globals::brush[0])
   float radius = 0.35f;   // metres (Globals::brush[1])
   float amount = 0.25f;   // cubic metres moved this frame
-  float paint[4] = {};    // dirt, gravel, moss, water (Globals::paint)
+  float paint[4] = {};    // dirt, gravel, moss, water (Globals::paint); lava uses gravel = 2
 
   bool spawn = false;     // spawn a body this frame (224 slots in Beach)
   int bodyType = 0;       // engine body type: 1 = rock, 11 = log (shaders/bodies.glsl)
@@ -30,7 +30,8 @@ struct EngineEdit {
 };
 
 // Maps a sandbox material to the engine's ground paint values. The engine ground paint has dirt, gravel and moss;
-// anything unpainted is sand. Returns false for a material that is not bulk ground.
+// anything unpainted is sand. Molten rock uses the gravel channel above 1, which the terrain shaders treat as lava.
+// Returns false for a material that is not bulk ground.
 inline bool paintFor(Material material, float paint[4]) {
   paint[0] = paint[1] = paint[2] = paint[3] = 0;
   switch (material) {
@@ -47,6 +48,9 @@ inline bool paintFor(Material material, float paint[4]) {
       return true;
     case Material::Water:
       paint[3] = 1;  // pouring water
+      return true;
+    case Material::Lava:
+      paint[1] = 2;  // molten rock paint: terrain shaders treat gravel > 1.5 as lava
       return true;
     default:
       return false;

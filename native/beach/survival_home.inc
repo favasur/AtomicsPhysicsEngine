@@ -424,7 +424,7 @@ const Game::Lamp* Game::lampOf(int shape) {
   using S = Survival;
   static constexpr Lamp LAMPS[] = { { S::B_WALLTORCH, 1.95f, 0.30f, 1.0f }, { S::H_HANGLAMP, -0.62f, 0, 1.0f },
                                     { S::H_CANDLE, 0.24f, 0.02f, 0.45f },   { S::H_DESK, 1.02f, 0.10f, 0.40f },
-                                    { S::H_SURVEYLAMP, 1.38f, 0.35f, 3.0f } };
+                                    { S::H_SURVEYLAMP, 1.38f, 0.35f, 3.0f }, { S::B_GENERATOR, 0.62f, 0.04f, 2.2f } };
   for (const Lamp& l : LAMPS)
     if (l.shape == shape) return &l;
   return nullptr;

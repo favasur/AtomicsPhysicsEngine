@@ -70,6 +70,69 @@ void Game::options(Globals& g) {
     g.opt[7][2] -= 0.10f;
     g.opt[7][3] = std::min(1.f, g.opt[7][3] + 0.35f);
   }
+  const sandbox::PlanetaryInterior& interior = sandbox::PlanetaryInterior::cached(planet::body, planet::R, sandbox::InteriorMode::Physical);
+  const sandbox::D3 interiorHere{ under().x, under().y, under().z };
+  const double interiorTempK = interior.sampleInterior(interiorHere, 0.0).temperatureK;
+  // Sand flow model from the lattice physics module. Cold worlds use pore ice: no capillary cohesion, no soaking or
+  // drainage, and ice-density pore fill. Temperate worlds use liquid water at room temperature.
+  {
+    static const sandbox::SandFlowParameters temperate = sandbox::sandFlowParameters(sandbox::RoomTemperatureK);
+    static const sandbox::SandFlowParameters ice = sandbox::sandFlowParameters(265.0);
+    // Sand parameters are now chosen per cell in sand.comp from PL.clime.w, so the global upload stays temperate.
+    const bool frozen = false;
+    const sandbox::SandFlowParameters& sp = temperate;
+    const float a[4] = { (float)sp.dryFrictionCoefficient, (float)sp.saturatedFrictionCoefficient,
+                         (float)sp.capillaryFrictionCoefficient, (float)sp.dryBulkDensityKgM3 };
+    const float b[4] = { (float)sp.saturatedBulkDensityKgM3, (float)sp.wettingRatePerS, (float)sp.dryingRatePerS,
+                         (float)sp.soakedDryingRatePerS };
+    const float c[4] = { (float)sp.capillaryCohesionPa, 0.0f, 0.0f, 0.0f };
+    memcpy(g.sandA, a, sizeof a);
+    memcpy(g.sandB, b, sizeof b);
+    memcpy(g.sandC, c, sizeof c);
+  }
+  // Water flow model from the same lattice physics module. A frozen world holds water at an ice-shelf underside
+  // temperature (265 K) so existing ice stays frozen and holes refreeze. Other worlds run from 20 C to 1 C as the
+  // climate cools, crossing the 4 C density maximum; colder water is more viscous and flows more slowly.
+  {
+    // Water freezing and pore ice are now decided per cell in water.comp and sand.comp from PL.clime.w.
+    // Keep a temperate global water model; cold cells override the few values that matter.
+    static double cachedT = -1.0;
+    static sandbox::WaterFlowParameters wp;
+    const double waterT = 293.15;
+    if (std::fabs(waterT - cachedT) > 1.0e-3) {
+      wp = sandbox::waterFlowParameters(waterT);
+      cachedT = waterT;
+    }
+    const float wa[4] = { (float)wp.viscosityPaS, (float)wp.referenceViscosityPaS, (float)wp.densityKgM3,
+                          (float)wp.surfaceTensionNPerM };
+    const float wb[4] = { (float)wp.iceDensityKgM3, (float)wp.iceExpansionRatio, (float)wp.meltingPointK,
+                          (float)wp.boilingPointK };
+    const float wc[4] = { (float)wp.latentHeatFusionJPerKg, (float)wp.latentHeatVaporizationJPerKg,
+                          (float)wp.densityMaxTemperatureK, (float)wp.densityMaxKgM3 };
+    const float wd[4] = { (float)wp.densityCurvaturePerK2, (float)waterT, (float)wp.freezeRatePerS,
+                          (float)wp.meltRatePerS };
+    memcpy(g.waterA, wa, sizeof wa);
+    memcpy(g.waterB, wb, sizeof wb);
+    memcpy(g.waterC, wc, sizeof wc);
+    memcpy(g.waterD, wd, sizeof wd);
+  }
+  // Lava flow model from the basalt/lava physics. Ember's exposed lava is held near 1450 K: molten, hot and
+  // hundreds of times more viscous than water, so the crust drifts slowly.
+  {
+    const sandbox::LavaFlowParameters lp = sandbox::lavaFlowParameters(1450.0);
+    const float la[4] = { (float)lp.viscosityPaS, (float)lp.referenceViscosityPaS, (float)lp.densityKgM3,
+                          (float)lp.surfaceTensionNPerM };
+    const float lb[4] = { (float)lp.solidDensityKgM3, (float)lp.solidExpansionRatio, (float)lp.meltingPointK,
+                          (float)lp.boilingPointK };
+    const float lc[4] = { (float)lp.latentHeatFusionJPerKg, (float)lp.latentHeatVaporizationJPerKg,
+                          (float)lp.referenceTemperatureK, (float)lp.temperatureK };
+    const float ld[4] = { (float)lp.heatCapacityJPerKgK, (float)lp.thermalConductivityWPerMK, (float)lp.freezeRatePerS,
+                          (float)lp.meltRatePerS };
+    memcpy(g.lavaA, la, sizeof la);
+    memcpy(g.lavaB, lb, sizeof lb);
+    memcpy(g.lavaC, lc, sizeof lc);
+    memcpy(g.lavaD, ld, sizeof ld);
+  }
   g.lens[0] = 0.014f * s[S::FOCUS];
   g.lens[1] = focusAt;
   g.lens[2] = s[Settings::CLOSE_DETAIL];

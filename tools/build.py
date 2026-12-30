@@ -14,7 +14,7 @@ NATIVE = os.path.normpath(os.path.join(HERE, '..', 'native'))
 SHADERS = os.path.join('beach', 'shaders')
 # what draws the world, once more for shader packs: without light (beach/shaders/pack.glsl)
 PACK = 'surface surffar body tree prop gear gear_build gear_metal gear_beast gear_home vox voxfar'.split()
-SANDBOX = 'adapter edit_store geology interaction inventory material_physics raycast recipes'.split()
+SANDBOX = 'adapter edit_store geology interaction interior inventory landslides liquefaction material_physics power_grid raycast recipes swimming tectonics volcanoes vortex_rings'.split()
 PARTS = 8  # of the C++ that holds the shaders
 WARN = ['/W3', '/DNDEBUG', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS']
 LOW = subprocess.BELOW_NORMAL_PRIORITY_CLASS

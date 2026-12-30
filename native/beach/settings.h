@@ -69,6 +69,10 @@ struct Settings {
     WINDOW,
     WORLD_RADIUS,
     CLOSE_DETAIL,
+    RESTLESS,
+    SYNCDATE,
+    SYNCMODE,
+    SEASON,
     COUNT
   };
 
@@ -158,7 +162,7 @@ struct Settings {
     { "vignette", "Dark corners", LOOK, SLIDER, 0, 1, 0, false, {} },
     { "focus", "Depth of field (0 = off)", LOOK, SLIDER, 0, 3, 1, false, {} },
     { "cloud_cover", "More or fewer clouds", WEATHERPAGE, SLIDER, -1, 1, 0, false, {} },
-    { "day_speed", "Day length (0 = stand still)", LOOK, SLIDER, 0, 2, 0, false, {} },
+    { "day_speed", "Faster days (0 = a real day)", LOOK, SLIDER, 0, 2, 0, false, {} },
 
     { "volume", "Volume", CONTROLS, PERCENT, 0, 1.5f, 1, false, {} },
     { "mouse", "Mouse speed", CONTROLS, SLIDER, 0.2f, 4, 1, false, {} },
@@ -185,10 +189,17 @@ struct Settings {
     // the sandbox world, from the next start (planet.h radius)
     { "world_radius", "Planet radius (km)", WORLDPAGE, SLIDER, 60, 240, 120, false, {} },
     { "close_detail", "Close-up surface detail", LOOK, SLIDER, 0, 2, 1, false, {} },
+    { "restless_planet", "Survival on the restless planet", WORLDPAGE, CHECK, 0, 1, 0, false, {} },
+
+    { "sync_date", "Sync with system date", LOOK, CHECK, 0, 1, 0, false, {} },
+    { "sync_date_mode", "System sync mode", LOOK, CHOICE, 0, 1, 0, false, {} },
+    { "season", "Season", WEATHERPAGE, CHOICE, 0, 4, 0, false, {} },
   };
   enum { WINDOWED, BORDERLESS, FULLSCREEN };
   static constexpr const char* WINDOWS[3] = { "Windowed", "Borderless window", "Full screen" };
   static constexpr const char* SKIES[5] = { "Changes by itself", "Clear", "Cloudy", "Rain", "Storm" };
+  static constexpr const char* SEASONS[5] = { "As the calendar runs", "Spring", "Summer", "Autumn", "Winter" };
+  static constexpr const char* SYNC_MODES[2] = { "Date and clock (UTC)", "Date only (keep time of day)" };
 
   // what the settings pages say about each
   static constexpr const char* ABOUT[COUNT] = {

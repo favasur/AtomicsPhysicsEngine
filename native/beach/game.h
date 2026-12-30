@@ -50,8 +50,8 @@ struct Game {
 
   bool hasStick() const { return beach.stateAt(2)[3] == STICK; }
 
-  // what the brush piles up (keys 1 to 5, also on the number pad; water only on the planet)
-  static constexpr const char* STUFF[5] = { "Sand", "Dirt", "Gravel", "Moss", "Water" };
+  // what the brush piles up (keys 1 to 6, also on the number pad; water only on the planet)
+  static constexpr const char* STUFF[6] = { "Sand", "Dirt", "Gravel", "Moss", "Water", "Lava" };
 
   // editor.inc
   void setEdit(bool on);
@@ -115,10 +115,24 @@ struct Game {
   // weather.inc
   void strike(float away, float side);
   void weather(float dt);
+  // seasons and calendar: spin axis from the start point, year angle from the UTC timestamp, sun and air temperature
+  double simUtcSeconds = 0, timeScale = 1.0, systemZoneOffset = 0;
+  bool syncDateWithSystem = false, syncDateOnly = false, clockInit = false;
+  float clockSun = 0;  // sunAngle as the clock left it
+  int seasonWas = 0;   // the season the calendar was last turned to (Settings::SEASON)
+  planet::D3 spinAxis() const;
+  double yearAngle() const;
+  double longitudeDeg() const;
+  double localSolarHour() const;
+  void updateClock(double dt);
+  planet::D3 sunVectorFor(float a, double theta) const;
+  Vec3 sunHomeFor(float a, double theta) const;
+  planet::D3 sunVector() const { return sunVectorFor(sunAngle, yearAngle()); }
+  float airTempC(const planet::D3& n, double height) const;
 
   // metres per second
   float windy() const {
-    return planet::voxel() && !bubble ? 4.5f * set_[Settings::WIND]
+    return planet::columnWorld() && !bubble ? 4.5f * set_[Settings::WIND]
            : planet::body || bubble   ? 0.f
                                       : sky.wind * set_[Settings::WIND];
   }
@@ -271,7 +285,7 @@ struct Game {
     { "Sky", "Blow up", "The moon, or the planet when you are on the moon. Look at it. J does the same." },
     { "Sky", "Put it back", "Runs the explosion backwards." },
     { "Fire", "Campfire", "Stones, wood and a fire, where you look. What you throw in burns too." },
-    { "Voxels", "Planck dive",
+    { "Deep dive", "Planck dive",
       "Look at anything near you, ground, water, trees or things, and shrink into it, down to 1.6e-35 m." }
   };
 
@@ -743,6 +757,57 @@ struct Game {
 
   bool playing_ = false;
   static inline Survival* clearedBy = nullptr;
+  // ---- the survival planet's live interior and planet-scale tectonics (survival_tectonics.inc). Runtime only: the
+  // plate world starts again with each visit to the survival world and the survival save stays as it was.
+  std::unique_ptr<sandbox::PlateTectonics> tectWorld;  // null outside the restless planet of the survival game
+  struct TectonicLogEntry {
+    float magnitude = 0, depthM = 0, age = 0;  // age in real seconds ago
+    int feature = 0;                           // sandbox::TectonicFeature
+  };
+  double tectAccum = 0, tectTime = 0;          // real-time accumulator, geological seconds simulated
+  double tectLastMagnitude = 0, tectLargestMagnitude = 0;
+  double tectSurfaceK = 0, tectSurfaceG = 0;   // interior sample at the surface under the player
+  double tectSlabLengthM = 0, tectSlabThicknessM = 0, tectSlabTipDepthM = 0, tectSlabTipCoreK = 0, tectSlabTipAmbientK = 0;
+  double tectSlabSinkMps = 0, tectBrittleDepthM = 0;
+  float tectShake = 0, tectQuiet = 999.f, tectLoad[3] = {};  // decay left, seconds since felt, load of 3 nearest faults
+  int tectPlates = 0, tectFaults = 0, tectSlabs = 0, tectSeismogenic = 0, tectDeepNodes = 0;
+  int tectNearFault[3] = { -1, -1, -1 }, tectNearStyle[3] = {};  // three nearest boundary faults to the player
+  double tectNearDistM[3] = {}, tectNearestFaultM = 0, tectNearestSlabM = 0;
+  int tectEvents = 0, tectFelt = 0;
+  int tectEpochs = 0, tectBorn = 0, tectRetired = 0, tectSplits = 0, tectMerges = 0, tectScarps = 0;
+  double tectScarpM = 0;
+  struct VolcanoLogEntry {
+    float age = 0, volumeM3 = 0, columnM = 0, intensity = 0;  // age in real seconds ago
+    int kind = 0, style = 0;                                   // sandbox::VolcanoKind, sandbox::EruptionStyle
+    bool caldera = false;
+  };
+  int tectVolcanoes = 0, tectVolcanoMelting = 0, tectVolcanoNearest = -1;
+  int tectEruptions = 0, tectVolcanoExplosive = 0, tectCalderas = 0, tectVolcanoKind = 0;
+  double tectNearestVolcanoM = 0, tectVolcanoPressureFrac = 0;
+  std::vector<VolcanoLogEntry> tectVolcanoLog;  // newest first
+  std::unique_ptr<sandbox::VortexRingSystem> tectRings;  // steam rings from basaltic vents (real-time)
+  int tectRingsMade = 0, tectRingsActive = 0, tectRingsGone = 0, tectNearestRing = -1;
+  double tectNearestRingM = 0, tectRingRadiusM = 0, tectRingCoreM = 0, tectRingAltitudeM = 0, tectRingCloud = 0,
+         tectRingFormation = 0;
+  std::vector<TectonicLogEntry> tectLog;  // newest first
+  // The local hillside patch near the player: rain builds perched water and quakes add Newmark displacement.
+  std::unique_ptr<sandbox::AnalyticAdapter> tectAdapter;       // world interface for the geology strata
+  std::unique_ptr<sandbox::LandslideModel> tectSlopeModel;     // Section 6 infinite-slope, rain and Newmark model
+  std::unique_ptr<sandbox::LiquefactionModel> tectLiquefaction;  // Section 7 cyclic pore-pressure and sand-boil model
+  bool tectSlopeReady = false, tectSlopeRooted = true;
+  bool tectLiquefiedAnnounced = false, tectSandBoilSeen = false;
+  sandbox::LandslideState tectSlope;
+  sandbox::LiquefactionState tectLiquefied;
+  double tectSlopeAngleRad = 0;
+  int tectSlides = 0, tectSandBoils = 0;
+  double tectLastSlideDisplacementM = 0, tectLastSlideRunoutM = 0, tectLastSlideDepositM = 0;
+  float tectLastSlideAge = -1.f;  // real seconds since the last slide, negative when none
+  int tectStructuresCracked = 0, tectStructuresCollapsed = 0;  // player-built pieces and things hurt or lost to quakes
+  // swimming: stroke oscillator state, surge, stamina speed factor and current head depth
+  double swimPhase = 0.0;
+  int swimStroke = 0;
+  float swimSpeedCmd = 0.f, swimEffort = 0.f, swimHeadDepthM = 0.f, swimSurge = 1.f, swimSpeedFactor = 1.f;
+  bool swimActive = false;
 
   // something you cannot walk through, or can stand on: a box, turned; x and z of c are its middle
   struct Solid {
@@ -953,6 +1018,24 @@ struct Game {
   void gain(int item, int n);
   void hurt(float much, const char* why);
   void lookRound();
+  bool headUnderWater() const;
+  // survival_tectonics.inc: the plate mosaic, boundary faults, slabs, earthquakes and landforms of the survival world
+  void tectonicsInit();
+  void tectonicsClear();
+  void tectonicsAdvance(double geologicalSeconds);
+  void tectonicsTick(float dt);
+  void tectonicsFelt(const sandbox::TectonicEvent& e);
+  void tectonicsEruption(const sandbox::VolcanoEruption& e);
+  void tectonicsShakeStructures(float s, double magnitude);
+  void syncTectonicLandforms();
+  void refreshTectonicSnapshot();
+  void tectonicsLandslideAnchor();
+  void tectonicsLandslide(double realDt);
+  void tectonicsLandslideReport(bool shaken);
+  void tectonicsJournal();
+  bool inDeepWater() const;
+  float waterTop() const;
+  bool deepWater(float dt);
   void flyBirds(float dt);
   void swimFish(float dt);
   void flyThings(float dt);
@@ -1034,6 +1117,7 @@ struct Game {
   bool stationNear(int shape, float far_) const;
   bool stationSeen(Station& out, int shape) const;
   float stationGlow(const Vec3& at) const;
+  float generatorGlow(const Survival::Thing& t) const;
   float sunUp(float a) const;
   void sleepAt();
   void sparks(Vec3 at, int n, bool steam);
@@ -1043,6 +1127,7 @@ struct Game {
   void openPage(int page);
   bool forgeReach(bool doIt, std::string& words);
   void forgeTick(float dt);
+  void powerTick(float dt);
   std::vector<Thing> forgeThings();
   bool goalDone(int i) const;
   const char* goalWords() const;

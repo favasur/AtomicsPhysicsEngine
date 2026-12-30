@@ -285,7 +285,7 @@ void main() {
     atomicAdd(pc.g.CNT.d[16], n);
     return;
   }
-  if (br.x > 1.5 && br.x < 2.5 && pc.g.paint.w > 0.5) {  // pouring water
+  if (br.x > 1.5 && br.x < 2.5 && pc.g.paint.w > 0.5 && pc.g.paint.w < 1.5) {  // pouring water
     vec2 d = localDelta(p - hit.xz);
     float k = exp(-2.0 * dot(d, d) / (br.y * br.y)), a = whole(0.45 * br.z * br.w * k);
     if (hit.w < 0.5 || k < 0.02 || !inWinBy(p, 0.4, 0.4) || a <= 0.0) return;

@@ -1,6 +1,123 @@
 // The weather: which kind comes next, lightning and thunder, and the numbers of it all for the card. Part of struct Game
 // (game.h).
 
+planet::D3 Game::spinAxis() const {
+  using planet::D3;
+  constexpr double t = 0.45;
+  const D3 ex = planet::unit(home[0] * (-std::cos(t)) + home[2] * std::sin(t)), ec = planet::cross(ex, home[1]);
+  return planet::unit(ec * std::cos(sandbox::seasons::OBLIQUITY_RAD) + home[1] * std::sin(sandbox::seasons::OBLIQUITY_RAD));
+}
+
+double Game::yearAngle() const { return sandbox::seasons::yearAngle(simUtcSeconds); }
+
+// Longitude in degrees, east positive, from the start meridian around the spin axis.
+double Game::longitudeDeg() const {
+  using planet::D3;
+  const D3 P = spinAxis();
+  D3 Q = home[1] - P * planet::dot(home[1], P);
+  if (planet::dot(Q, Q) < 1e-12) Q = D3{ 1, 0, 0 } - P * P.x;
+  Q = planet::unit(Q);
+  const D3 R = planet::cross(P, Q), n = planet::unit(under());
+  return std::atan2(planet::dot(n, R), planet::dot(n, Q)) * 180.0 / sandbox::seasons::PI;
+}
+
+double Game::localSolarHour() const {
+  return sandbox::seasons::localSolarHour(simUtcSeconds, longitudeDeg());
+}
+
+// One UTC timestamp drives the calendar, the local solar day and the sun. Sync reads the OS clock in UTC only;
+// date-only mode copies the system date and keeps the game's time of day.
+void Game::updateClock(double dt) {
+  using namespace sandbox::seasons;
+  // Who puts the sun somewhere (a new game, sleep, the arrival at another world) puts the clock there too
+  auto shift = [&] { simUtcSeconds += std::remainder(sunAngle - sunAngleFromUtc(simUtcSeconds, 0), 2 * PI) / (2 * PI) * SECONDS_PER_DAY; };
+  if (clockInit && !testing && !cine && !syncDateWithSystem && std::fabs(sunAngle - clockSun) > 1e-5f) shift();
+  if (!clockInit) {
+    if (W.clockLoaded) {
+      simUtcSeconds = W.simUtcSeconds;
+      timeScale = W.timeScale;
+      syncDateWithSystem = W.syncDateWithSystem;
+      syncDateOnly = W.syncDateOnly;
+      set_.v[Settings::SYNCDATE] = syncDateWithSystem ? 1.f : 0.f;
+      set_.v[Settings::SYNCMODE] = syncDateOnly ? 1.f : 0.f;
+      set_.v[Settings::SPEED] = (float)timeScale;
+      speedOfTime = (float)timeScale;
+      seasonWas = (int)set_[Settings::SEASON];  // the calendar of this world has gone on since
+    } else {
+      // a new calendar starts at the March equinox, morning on the start meridian
+      simUtcSeconds = utcFromCivil(2026, 3, 20, 7, 0, 0);
+      timeScale = std::clamp((double)set_[Settings::SPEED], 0.0, 10.0);
+      syncDateWithSystem = set_.on(Settings::SYNCDATE);
+      syncDateOnly = set_[Settings::SYNCMODE] > 0.5f;
+      speedOfTime = (float)timeScale;
+      seasonWas = 0;
+      shift();
+    }
+    systemZoneOffset = systemTimeZoneOffsetSeconds();
+    clockInit = true;
+  }
+  if (const int q = std::clamp((int)set_[Settings::SEASON], 0, 4); q != seasonWas) {
+    seasonWas = q;
+    if (q) simUtcSeconds = utcFromCivil(2026, 3 * q, 21) + utcSecondsOfDay(simUtcSeconds);
+  }
+  const bool wantSync = set_.on(Settings::SYNCDATE);
+  const bool wantOnly = set_[Settings::SYNCMODE] > 0.5f;
+  const bool turnedOn = wantSync && !syncDateWithSystem;
+  syncDateWithSystem = wantSync;
+  syncDateOnly = wantOnly;
+  timeScale = std::clamp((double)speedOfTime, 0.0, 10.0);
+  // "Faster days": 1 makes a day of about five minutes
+  const double rate = timeRate() * (1 + 288.8 * set_[Settings::DAYSPEED]);
+  if (syncDateWithSystem) {
+    const double sys = systemUtcSeconds();
+    if (syncDateOnly) {
+      // keep our seconds of the day, but take the computer's UTC calendar date
+      const double sysDay = std::floor(sys / SECONDS_PER_DAY) * SECONDS_PER_DAY;
+      if (turnedOn || std::floor(simUtcSeconds / SECONDS_PER_DAY) != std::floor(sysDay / SECONDS_PER_DAY)) {
+        simUtcSeconds = sysDay + utcSecondsOfDay(simUtcSeconds);
+      }
+      simUtcSeconds += dt * rate;
+      simUtcSeconds = sysDay + utcSecondsOfDay(simUtcSeconds);
+    } else {
+      simUtcSeconds = sys;
+    }
+  } else {
+    simUtcSeconds += dt * rate;
+  }
+  // The clock drives the sun in normal play. Tests and films set sunAngle directly for their pictures.
+  // sunAngle is that of the start meridian: sunVectorFor gives the sun in the world, and where you stand turns it (planetSun)
+  if (!testing && !cine) sunAngle = (float)sunAngleFromUtc(simUtcSeconds, 0);
+  clockSun = sunAngle;
+  W.simUtcSeconds = simUtcSeconds;
+  W.timeScale = timeScale;
+  W.syncDateWithSystem = syncDateWithSystem;
+  W.syncDateOnly = syncDateOnly;
+  W.clockLoaded = true;
+}
+
+// The sun from hour angle H and the seasonal declination. The home place lies at 23.5 degrees north, so the equinox noon sun
+// stands high there and the summer solstice sun passes overhead.
+planet::D3 Game::sunVectorFor(float a, double theta) const {
+  using planet::D3;
+  const D3 P = spinAxis();
+  const D3 Q = planet::unit(home[1] - P * planet::dot(home[1], P));
+  const D3 R = planet::cross(P, Q);
+  const double H = double(a) - planet::PI * 0.5, dec = sandbox::seasons::solarDeclination(theta), cd = std::cos(dec), sd = std::sin(dec);
+  return Q * (cd * std::cos(H)) + R * (cd * std::sin(H)) + P * sd;
+}
+
+// The same sun in the home frame, which planetSun expects.
+Vec3 Game::sunHomeFor(float a, double theta) const {
+  const planet::D3 w = sunVectorFor(a, theta);
+  return { (float)planet::dot(w, home[0]), (float)planet::dot(w, home[1]), (float)planet::dot(w, home[2]) };
+}
+
+float Game::airTempC(const planet::D3& n, double height) const {
+  const double sinLat = planet::dot(planet::unit(n), spinAxis());
+  const double H = double(sunAngle) - planet::PI * 0.5;
+  return (float)sandbox::seasons::airTemperatureAtLatitudeC(sinLat, height, yearAngle(), H, sky.cover, sky.rain);
+}
+
 void Game::strike(float away, float side) {
   const float a = yaw + side;
   bolt[0] = std::sin(a);
@@ -60,17 +177,19 @@ void Game::skyNumbers(Globals& g) {
     g.wind[0] = x / l;
     g.wind[1] = z / l;
   }
-  // in the cold land it snows most of the time, now more, now less
+  // in cold air it snows most of the time, now more, now less
   g.wind[2] = windy();
   g.wind[3] = blown;
   const float low = high(1200, 1700);
-  const float frost = !planet::body ? (float)planet::step(0.4, 0.7, planet::clime(under()).cold) : 0.f,
+  const float frost = !planet::body
+                          ? (float)sandbox::seasons::snowFraction(airTempC(under(), std::max(0.0, planet::height(under()))))
+                          : 0.f,
               flurry = frost * std::max(0.f, 0.22f + 0.30f * std::sin(blown * 0.006f));
   g.weather[0] = std::max(sky.rain, flurry) * low;
   g.weather[1] = sky.gloom * high(1500, 3500);
   g.weather[2] = !planet::body ? damp : 0;
   g.weather[3] = set_.on(Settings::FLASHES) ? flash * high(1500, 4000) : 0;
-  if (planet::voxel()) {  // snow falls on Rime, ash on Ember
+  if (planet::columnWorld()) {  // snow falls on Rime, ash on Ember
     const float y = eye.y + (float)W.datum, thin = float(1 - planet::step(900, 1500, y));
     g.weather[0] = thin * (planet::body == 2 ? 0.34f + 0.20f * std::sin(blown * 0.011f) : 0.22f);
     g.weather[1] = 0;

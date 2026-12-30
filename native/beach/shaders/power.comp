@@ -498,7 +498,8 @@ void slabs(int k) {
       }
       pc.g.RK.d[i * 12 + 4].w = ICE_MARK;
       pc.g.RK.d[i * 12 + 7].w = pc.g.time + 0.8;
-      b.m = 4.0 * b.r.x * b.r.y * b.r.z * 880.0;
+      // ice density follows from the liquid density at freezing divided by the volume expansion on freezing
+      b.m = 4.0 * b.r.x * b.r.y * b.r.z * (pc.g.waterA.z / max(pc.g.waterB.y, 1.0));
       float an = bearing(-ax.y, ax.x);
       b.q = vec4(0.0, sin(0.5 * an), 0.0, cos(0.5 * an));
       b.w = vec3(g.x - 0.5, 0.4 * (g.y - 0.5), g.z - 0.5) * 1.6;

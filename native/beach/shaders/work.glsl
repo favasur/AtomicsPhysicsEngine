@@ -5,7 +5,7 @@ const int BK_LEANTO = 100, BK_DEBRIS = 101, BK_TARP = 102, BK_FOUNDATION = 110, 
           BK_STONEWINDOW = 118, BK_STONEDOOR = 119, BK_HALFWALL = 120, BK_STAIRS = 121, BK_THATCH = 122, BK_SHINGLES = 123,
           BK_GABLE = 124, BK_POST = 125, BK_FENCE = 126, BK_LOGWINDOW = 127, BK_WORKBENCH = 140, BK_FURNACE = 141, BK_ANVIL = 142,
           BK_CHEST = 143, BK_BED = 144, BK_RACK = 145, BK_WALLTORCH = 146, BK_TABLE = 147, BK_STOOL = 148,
-          BK_TARP_POSTS = 153, BK_RAINCATCH = 170, BK_CAIRN = 171, BK_TRIPOD = 172, BK_HARP = 173, BK_SEISMO = 174,
+          BK_GENERATOR = 149, BK_TARP_POSTS = 153, BK_RAINCATCH = 170, BK_CAIRN = 171, BK_TRIPOD = 172, BK_HARP = 173, BK_SEISMO = 174,
           BK_SUNDIAL = 175, BK_GLASSJAR = 176, BK_LODESTONE = 177,
           BK_SNARE = 178, BK_GRINDSTONE = 179;
 const int HK_CHAIR = 400, HK_BENCH = 401, HK_SHELF = 402, HK_TOOLRACK = 403, HK_CRATE = 404, HK_BARREL = 405, HK_SACK = 406,
@@ -595,5 +595,6 @@ vec3 kindFlat(int made, int kind, float seed) {
 // the fire lights itself; a cold furnace and a dead torch show nothing
 void kindGlow(int kind, float glow, inout GearLook g) {
   if (glow <= 0.0) g.glow = vec3(0.0);
+  if (kind == BK_GENERATOR && glow > 0.0) g.glow += vec3(3.0, 0.55, 0.08) * glow;
 }
 #endif

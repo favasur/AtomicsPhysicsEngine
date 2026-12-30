@@ -7,6 +7,21 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.14: The living planet, by favasur", nullptr },
+  { "Made by favasur",
+    "Swimming, seasons, lava, the generator, the water of real salt and weight, and the restless planet are the work of favasur, "
+    "contributor to this engine." },
+  { "Swim",
+    "In deep water you float. Space takes you up, Ctrl down, Shift swims a fast crawl. Under water your breath runs out, and hard "
+    "swimming tires you." },
+  { "Seasons",
+    "The sun stands higher in summer and lower in winter. Far north and south it snows and the woods go bare. Pick a season under "
+    "Settings, Weather, or let the game follow the date of your computer." },
+  { "Lava", "Key 6 pours it. It glows, crusts over, burns what it touches and steams in water. Ember has more of it." },
+  { "Generator", "Build one in Survival and feed it charcoal. It heats a copper wire, and its lamps light the house." },
+  { "The restless planet",
+    "Survival, Planet: restless. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
+    "slide, and earthquakes that crack your house. It has a save of its own; the quiet planet stays as it was." },
   { "Version 1.13: Moons and rings of other stars", nullptr },
   { "Every star has its own moon",
     "Rust, ice, sulphur, coal, copper or rose, small and far away or large and low over the land. Its craters lie elsewhere, and you "

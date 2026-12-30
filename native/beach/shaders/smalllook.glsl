@@ -85,6 +85,8 @@ vec3 leafColour(int what, int kind, float x, float s, out float thin) {
   vec3 green = mix(vec3(0.050, 0.088, 0.022), vec3(0.090, 0.125, 0.032), vW.x) *
                mix(vec3(0.86, 0.95, 0.88), vec3(1.16, 1.04, 0.88), vH.x);
   green *= mix(mix(vec3(1.0), vec3(0.68, 0.95, 0.70), PL.clime.y), vec3(0.95, 1.10, 0.85), PL.clime.z);
+  float dormancy = 1.0 - seasonWarmth(vH.w - PL.sea);
+  green = mix(green, green * vec3(1.45, 1.00, 0.38), 0.50 * dormancy);
   thin = 1.0;
   switch (what) {
     case FROND: {

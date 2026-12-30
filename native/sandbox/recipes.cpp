@@ -94,6 +94,7 @@ bool RecipeBook::parseMaterial(const std::string& name, Material& out) {
   if (name == "gravel") { out = Material::Gravel; return true; }
   if (name == "stone_shard") { out = Material::StoneShard; return true; }
   if (name == "water") { out = Material::Water; return true; }
+  if (name == "lava") { out = Material::Lava; return true; }
   if (name == "wood") { out = Material::Wood; return true; }
   return false;
 }

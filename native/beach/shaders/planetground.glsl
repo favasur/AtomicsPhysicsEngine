@@ -47,6 +47,126 @@ const float OAMP[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
 #define WILD (PL.ices.w == 1)
 const float OWILD[7] = float[](40.0, 24.0, 12.0, 7.0, 4.0, 2.0, 0.8), WMOUNT = 0.15, WHILL = 0.20, WLAND = 14.0;
 
+// Tectonic landforms on the survival planet (planet.h tectonicLift has the same sums): plate-boundary arcs on the
+// sphere. Style 0 convergent: a trench beside a mountain belt on the overriding side; 1 divergent: a rift valley with
+// raised shoulders; 2 transform: a shallow trough and low ridge. The scarp slot is the fresh offset grown by large
+// earthquakes: a step across the boundary (thrust/normal) or a pressure ridge and furrow (transform). Returns the
+// height change (m) and adds slope per radius.
+const float SCARP_WIDTH = 0.005;
+float arcBell(float x, float c, float s, out float d) {
+  float q = (x - c) / s, e = exp(-q * q);
+  d = -2.0 * q / s * e;
+  return e;
+}
+float tectonicLift(vec3 dl, inout vec3 g) {
+  if (PL.arcN.x <= 0 && PL.volcN.x <= 0) return 0.0;
+  vec3 n = normalize(PL.N + dl), grad = vec3(0.0);
+  float lift = 0.0;
+  for (int k = 0; k < 16; k++) {
+    if (k >= PL.arcN.x) break;
+    vec4 A4 = PL.arc[4 * k], B4 = PL.arc[4 * k + 1], P4 = PL.arc[4 * k + 2], S4 = PL.arc[4 * k + 3];
+    vec3 a = A4.xyz, b = B4.xyz;
+    float style = A4.w, side = B4.w, amp = P4.x, width = P4.y, scarp = S4.x, scarpCentre = S4.y, scarpSpan = S4.z;
+    vec3 cr = cross(a, b);
+    float cl = length(cr);
+    if (cl <= 1e-9) continue;
+    vec3 v = cr / cl, t0 = cross(v, a);
+    float L = bearing(dot(b, t0), dot(b, a));
+    if (L <= 1e-6) continue;
+    float al = bearing(dot(n, t0), dot(n, a));
+    if (al <= 0.0 || al >= L) continue;
+    float margin = min(0.12 * L, 0.45), wa = smoothstep(0.0, margin, al), wb = smoothstep(0.0, margin, L - al), wIn = wa * wb;
+    if (wIn <= 0.0) continue;
+    float across = asin(clamp(dot(n, v), -1.0, 1.0));
+    float cosA = max(sqrt(max(0.0, 1.0 - dot(n, v) * dot(n, v))), 1e-3);
+    vec3 acrossDir = v / cosA;
+    if (width > 1e-6) {
+      float u = across / width;
+      float f = 0.0, df = 0.0, d1, d2, d3;
+      if (style < 0.5) {
+        float x = u * side;
+        float ridge = arcBell(x, 0.55, 0.50, d1), foot = arcBell(x, 1.45, 0.80, d2), trench = arcBell(x, -0.40, 0.38, d3);
+        f = ridge + 0.30 * foot - 0.50 * trench;
+        df = (d1 + 0.30 * d2 - 0.50 * d3) * side;
+      } else if (style < 1.5) {
+        float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
+        float rift = arcBell(u, 0.0, 0.38, d1), sh = arcBell(au, 0.95, 0.50, d2);
+        f = -0.55 * rift + 0.35 * sh;
+        df = -0.55 * d1 + 0.35 * d2 * su;
+      } else {
+        float au = abs(u), su = u < 0.0 ? -1.0 : 1.0;
+        float tr = arcBell(u, 0.0, 0.28, d1), sh = arcBell(au, 0.70, 0.45, d2);
+        f = -0.15 * tr + 0.10 * sh;
+        df = -0.15 * d1 + 0.10 * d2 * su;
+      }
+      float A = amp * PL.R;
+      lift += A * wIn * f;
+      float tIn = clamp(al / margin, 0.0, 1.0), tOut = clamp((L - al) / margin, 0.0, 1.0);
+      float dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
+      grad += acrossDir * (A * wIn * df / width) + t0 * (A * f * dwIn);
+    }
+    if (scarp > 0.0) {
+      float spanAng = max(scarpSpan, 1e-4) * L, off = al - scarpCentre * L;
+      float fade = max(0.30 * spanAng, 0.02 * L);
+      float waS = smoothstep(0.0, fade, spanAng + off), wbS = smoothstep(0.0, fade, spanAng - off), wS = waS * wbS;
+      if (wS > 0.0) {
+        float uS = across / SCARP_WIDTH;
+        float fS = 0.0, dfS = 0.0;
+        if (style < 1.5) {
+          float x = uS * side, tt = clamp((x + 1.0) * 0.5, 0.0, 1.0);
+          float st = tt * tt * (3.0 - 2.0 * tt) - 0.5;
+          if (style < 0.5) {
+            fS = st;
+            dfS = 3.0 * tt * (1.0 - tt) * side;
+          } else {
+            fS = -st;
+            dfS = -3.0 * tt * (1.0 - tt) * side;
+          }
+        } else {
+          float d1, d2;
+          float r1 = arcBell(uS, 0.9, 0.55, d1), r2 = arcBell(uS, -0.9, 0.55, d2);
+          fS = 0.6 * (r1 - r2);
+          dfS = 0.6 * (d1 - d2);
+        }
+        float AS = scarp * PL.R;
+        lift += AS * wS * fS;
+        float tS1 = clamp((spanAng + off) / fade, 0.0, 1.0), tS2 = clamp((spanAng - off) / fade, 0.0, 1.0);
+        float dwS = (6.0 * tS1 * (1.0 - tS1) / fade) * wbS - waS * (6.0 * tS2 * (1.0 - tS2) / fade);
+        grad += acrossDir * (AS * wS * dfS / SCARP_WIDTH) + t0 * (AS * fS * dwS);
+      }
+    }
+  }
+  // Volcano cones: the same shape and slope as planet.h tectonicLift (concave flanks, bowl crater, caldera basin).
+  for (int k = 0; k < 12; k++) {
+    if (k >= PL.volcN.x) break;
+    vec4 C4 = PL.volcano[2 * k], S4 = PL.volcano[2 * k + 1];
+    vec3 c = C4.xyz;
+    float vr = S4.x, vh = S4.y, vcrater = S4.z, vdep = S4.w;
+    if (vr <= 1e-6 || vh <= 0.0) continue;
+    float ang = acos(clamp(dot(n, c), -1.0, 1.0)), u = ang / vr;
+    if (u < 0.0 || u >= 1.0) continue;
+    float uc = clamp(vcrater, 0.02, 0.65);
+    float f = 0.0, df = 0.0;
+    if (u < uc) {
+      float q = u / uc, drop = min(vdep / max(vh, 1e-6), 2.5);
+      f = 1.0 - drop * (1.0 - q * q);
+      df = 2.0 * drop * q / uc;
+    } else {
+      float s = (u - uc) / (1.0 - uc), rem = max(0.0, 1.0 - s);
+      f = rem * sqrt(rem);
+      df = -1.5 * sqrt(rem) / (1.0 - uc);
+    }
+    float A = vh * PL.R;
+    lift += A * f;
+    vec3 toward = c - n * dot(n, c);
+    float tl = length(toward);
+    if (tl > 1e-9) grad -= toward * (A * df / (vr * tl));
+  }
+  grad -= n * dot(grad, n);
+  g += grad;
+  return lift;
+}
+
 uint phash(uint v) {
   v ^= v >> 16;
   v *= 0x7feb352du;
@@ -753,6 +873,12 @@ Earth earthAt(vec3 dl, float foot) {
       }
     }
   }
+  // plate boundaries: mountains over subduction zones, trenches beside them, rift valleys and transform troughs
+  if (WILD && (PL.arcN.x > 0 || PL.volcN.x > 0)) {
+    vec3 gTec = vec3(0.0);
+    o.y += tectonicLift(dl, gTec);
+    o.g += gTec;  // tectonicLift already removed the radial part against the surface normal
+  }
   int fi;
   vec2 uv;
   if (PL.falls.x > 0 && foot < 12.0 && fallHere(dl, fi, uv)) {
@@ -807,13 +933,31 @@ vec2 chartSlope(vec3 g) { return vec2(dot(g, PL.X), dot(g, PL.Z)) / PL.R; }
 
 // high up: bare rock where it is steep, and snow, which is sand to the physics and white to the eye
 const vec3 SNOWC = vec3(0.66, 0.70, 0.77);
-float coldUp = -1.0;  // how much lower snow lies in the cold land: -1 asks for where you are
+float coldUp = -1.0;  // kept for the far land: -1 asks for where you are
 
+// Seasons: air temperature in Celsius at a height over the sea, from the shared season fields in PL.build.
+// build[16..18] spin axis, [19] sin(theta - lag), [20] sin(declination), [21] hour angle, [22] cloud cover, [23] rain.
+float seasonAirTemp(float heightOverSea) {
+  if (LUNA) return 10.0;
+  vec3 axis = vec3(PL.build[16], PL.build[17], PL.build[18]);
+  float sinLat = clamp(dot(normalize(PL.N), axis), -1.0, 1.0);
+  float t = 28.0 - 42.0 * sinLat * sinLat + 16.0 * sinLat * PL.build[19];
+  t -= 0.0065 * heightOverSea;
+  t += 5.5 * cos(PL.build[21] - 0.6);
+  t -= 3.0 * clamp(PL.build[22], 0.0, 1.0) + 2.5 * clamp(PL.build[23], 0.0, 1.0);
+  return t;
+}
+
+// 0 = full winter dormancy, 1 = warm growing weather.
+float seasonWarmth(float heightOverSea) { return clamp((seasonAirTemp(heightOverSea) + 2.0) / 14.0, 0.0, 1.0); }
+
+// Snow lies where the air is at or below freezing. It drops toward sea level in winter and climbs uphill in spring.
 float snowHere(float y) {
   if (LUNA) return 0.0;
+  // the cold land keeps its snow all the year: its ground gives way as snow does (`high` in strataAt), else it would be bare sand
   float c = coldUp < 0.0 ? PL.clime.w : coldUp;
-  // white by the time the ground gives way to it (`high` in strataAt), else its edge would be bare sand
-  return smoothstep(290.0, 330.0, y + 330.0 * smoothstep(0.28, 0.44, c) * smoothstep(0.0590, 0.0602, y));
+  return max(smoothstep(1.8, -0.4, seasonAirTemp(y)),
+             smoothstep(290.0, 330.0, y + 330.0 * smoothstep(0.28, 0.44, c) * smoothstep(0.0590, 0.0602, y)));
 }
 
 // soil does not stay on steep ground: bare rock from a slope of about 0.42 (23 degrees), all of it by 0.68
@@ -827,9 +971,9 @@ const vec2 PLOT = vec2(12.0, 16.0);
 const float SQUARE = 4.83;
 // squares to a quarter turn (Wood::M in planet.h): 195000 at 600000 m, so a square stays about 4.83 m
 const float FARM_TURN = ATOMICS_WOOD_M * 0.63661977;
-
+// squares to a quarter turn (Wood::M in planet.h), uploaded for the live world radius: 195000 at 600000 m, so a square stays
+// about 4.83 m
 vec2 farmCell(vec3 dl, out ivec2 whole) {
-  // ATOMICS_WOOD_M squares to a quarter turn
   int ax = PL.farmI.x;
   float s = PL.farmI.y == 1 ? -1.0 : 1.0, d0 = dl[ax] * s, n0 = PL.N[ax] * s + d0;
   vec2 q0 = PL.farm.xy, dq = (vec2(dl[(ax + 1) % 3], dl[(ax + 2) % 3]) - q0 * d0) / n0, t = dq / (1.0 + (q0 + dq) * q0),

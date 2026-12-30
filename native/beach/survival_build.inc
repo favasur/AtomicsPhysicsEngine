@@ -56,6 +56,8 @@ static constexpr BuildPlan HOUSE[] = {
   { Survival::B_WALLTORCH, 4, "Wall torch", { { Survival::STICK, 2 }, { Survival::FIBRE, 2 } }, "Look at a wall" },
   { Survival::B_TABLE, 4, "Table", { { Survival::PLANK, 4 } }, "A place to sit down to" },
   { Survival::B_STOOL, 4, "Stool", { { Survival::PLANK, 2 } }, "To sit on" },
+  { Survival::B_GENERATOR, 7, "Generator", { { Survival::COPPER, 4 }, { Survival::IRON_BAR, 2 }, { Survival::PLANK, 2 } },
+    "Burns charcoal. Hot wires cut its light" },
   { Survival::B_RAINCATCH, 0, "Rain catcher", { { Survival::CANVAS, 1 }, { Survival::STICK, 3 } },
     "Under the low edge of a tarp on posts. Fills in rain" },
   { Survival::B_CAIRN, 0, "Trail cairn", { { Survival::STONE, 6 }, { Survival::STICK, 1 } },
@@ -142,6 +144,7 @@ static BuildBox boxOf(int shape) {
     case S::B_WALLTORCH: return { 1.65f, 0.17f, 0.45f, 0.3f };
     case S::B_TABLE: return { 0.38f, 0.7f, 0.38f, 0.45f };
     case S::B_STOOL: return { 0.23f, 0.23f, 0.23f, 0.23f };
+    case S::B_GENERATOR: return { 0.45f, 0.50f, 0.45f, 0.34f };
     default: return { 1.25f, 1.5f, 1.25f, 0.16f };  // a wall
   }
 }
@@ -227,6 +230,11 @@ void Game::spill(const Survival::Thing& t) {
       back(S::HIDE, r->second.hides);
       back(S::LEATHER, r->second.leather);
       s.racks.erase(r);
+    }
+  } else if (t.shape == S::B_GENERATOR) {
+    if (const auto g = s.generators.find(key); g != s.generators.end()) {
+      if (g->second.burn > 0) back(S::CHARCOAL, 1);
+      s.generators.erase(g);
     }
   } else if (t.shape == S::B_ANVIL && s.work.shape >= 0 && s.work.anvil == key) {
     for (const S::Recipe& r : S::BOOK)
@@ -1343,6 +1351,7 @@ std::vector<Game::Shown> Game::buildShown() {
                     : t.shape == S::B_WALLTORCH ? 1.f
                     : t.shape == S::B_FURNACE   ? stationGlow(c)
                     : t.shape == S::B_TRIPOD    ? 0.f
+                    : t.shape == S::B_GENERATOR ? generatorGlow(t)
                     : t.shape >= S::H_CHAIR     ? homeGlow(t)
                                                  : 0.f,
                     t.shape == S::H_COOKPOT ? 0.68f : 1.f });
@@ -1491,7 +1500,7 @@ void Game::buildTick(float dt) {
     fire = fire || f.left > 0 && std::hypot(p.x - eye.x, p.y - eye.y + 1, p.z - eye.z) < 4;
   }
   fire = fire || homeWarm;
-  const bool night = std::sin(sunAngle) < 0.02f, rain = sky.rain > 0.1f, dry = shelter >= 0.5f;
+  const bool night = sunUp(sunAngle) < 0.02f, rain = sky.rain > 0.1f, dry = shelter >= 0.5f;
   const float was = s.warmth, cold = ((night ? dt / 600 * (1 - shelter) : 0) + (rain && !dry ? dt / 480 : 0)) * (s.have[S::CLOAK] ? 0.5f : 1.f);
   if (fire) s.warmth += dt / 45;
   else if (dry) s.warmth += dt / 120 * (night && !s.inCave && openWindows() ? 0.25f : 1.f);  // the cold comes in by an open window

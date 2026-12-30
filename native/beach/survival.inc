@@ -5,10 +5,9 @@
 // name of the survival world, by its seed. The default world keeps its old file
 static std::wstring survivalStem() {
   const uint32_t s = planet::worldSeed;
-  if (!s) return L"survival_1";
-  wchar_t b[32];
-  swprintf(b, std::size(b), L"survival_%08x", s);
-  return b;
+  wchar_t b[32] = L"survival_1";
+  if (s) swprintf(b, std::size(b), L"survival_%08x", s);
+  return b + std::wstring(planet::restless ? L"_restless" : L"");
 }
 
 // name of the sandbox world, by its seed. The default world keeps its old file
@@ -42,7 +41,8 @@ void Game::mode(bool survival, bool zaluskia) {
   static double radiusWas = planet::RPLANET;
   const uint32_t seed = planet::worldSeed;
   const double rad = away() ? star_.world.land.radius : set_.v[Settings::WORLD_RADIUS] * 1000;
-  if (survival == plays() && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {
+  const bool restless = survival && set_.on(Settings::RESTLESS);
+  if (survival == plays() && restless == planet::restless && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {
     if (!surv) makeGuest();
     return;
   }
@@ -52,6 +52,8 @@ void Game::mode(bool survival, bool zaluskia) {
   if (had && beach.live()) closeWindow();
   W.save();
   saveSurvival();
+  tectonicsClear();
+  planet::restless = restless;
   const planet::D3 sun0 = W.sun0;
   W = planet::World();
   W.sun0 = sun0;
@@ -63,6 +65,7 @@ void Game::mode(bool survival, bool zaluskia) {
   }
   for (Lost& l : lost) l = {};
   if (!testing) W.load(docs + L"\\..\\saves\\" + (survival ? survivalStem() : zaluskia ? zaluskiaStem() : planetStem()) + L".bin");
+  clockInit = false;
   seat = -1;
   mapOpen = beach.indoors = false;
   delete surv;
@@ -82,6 +85,9 @@ void Game::mode(bool survival, bool zaluskia) {
   goTo(0);
   beach.cave_ = small_ ? &surv->cave_ : nullptr;
   if (small_ && beach.vk) beach.makeSurvival();
+  // The plate world and its landforms are ready before the spawn place is chosen, so the ground under the player
+  // already carries the mountains, trenches and rifts, and trees and plants grow on the finished shape.
+  if (restless) tectonicsInit();
   if (small_) startSurvival();
   else startPlanet();
   beach.world = &W;

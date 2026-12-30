@@ -15,11 +15,16 @@ enum class Material : uint8_t {
   StoneShard,  // coarse pieces, larger than gravel
   Water,
   Wood,        // carried as log segments; isBulk(Wood) is false
+  CopperOre,   // ore shards: 0.0625 m3 each, from tunnel digs in copper discs
+  TinOre,
+  IronOre,
+  Lava,
 };
 
 constexpr bool isBulk(Material m) {
   return m == Material::Sand || m == Material::Dirt || m == Material::Gravel || m == Material::StoneShard ||
-         m == Material::Water;
+         m == Material::Water || m == Material::CopperOre || m == Material::TinOre || m == Material::IronOre ||
+         m == Material::Lava;
 }
 
 // Volume in cubic metres of one carried item. A normal bulk item is one dig scoop (0.25 m3). A loose cobblestone
@@ -47,6 +52,10 @@ inline const char* materialName(Material m) {
     case Material::StoneShard: return "stone shard";
     case Material::Water: return "water";
     case Material::Wood: return "wood";
+    case Material::CopperOre: return "copper ore";
+    case Material::TinOre: return "tin ore";
+    case Material::IronOre: return "iron ore";
+    case Material::Lava: return "lava";
     default: return "none";
   }
 }

@@ -36,8 +36,8 @@ void main() {
     y[k] = h > 1e-3 ? b[k] + pc.g.S[pc.s].d[n].z + h : w.x < 1e-3 ? b[k] + h : e;
   }
   if (w.x <= 2e-3 && s.z > 0.01) y = vec4(0.0);  // the kept level is flat
-  // on a voxel world the ground is drawn from its columns, but for those somebody has changed
-  if (VOXEL && abs(s.x - pc.g.M[pc.s].d[i].w) > 0.012) {
+  // on an outer world the ground is drawn from its columns, but for those somebody has changed or covered with water
+  if (VOXEL && (abs(s.x - pc.g.M[pc.s].d[i].w) > 0.012 || w.x > 0.002)) {
     ivec3 v = voxCellOf(PL.N + chartStep((vec2(c) + 0.5) * DX));
     pc.g.GRS.d[voxMarkAt(v.xy)] = voxMark(v.z, v.xy);
   }

@@ -100,6 +100,24 @@ bool settingsRows(U& ui, Settings& s, int page, int cells, const char* dlss) {
       changed = true;
     }
     explain(y, S::ABOUT[S::WEATHER]);
+    int q = std::clamp((int)s[S::SEASON], 0, 4);
+    static const std::vector<std::string> seasons(S::SEASONS, S::SEASONS + 5);
+    const int y1 = ui.cy;
+    if (ui.choice("Season", q, seasons)) {
+      s.v[S::SEASON] = (float)q;
+      changed = true;
+    }
+    explain(y1, S::ABOUT[S::SEASON]);
+  }
+  if (page == S::LOOK) {
+    int k = std::clamp((int)s[S::SYNCMODE], 0, 1);
+    static const std::vector<std::string> names(S::SYNC_MODES, S::SYNC_MODES + 2);
+    const int y = ui.cy;
+    if (ui.choice("System sync", k, names)) {
+      s.v[S::SYNCMODE] = (float)k;
+      changed = true;
+    }
+    explain(y, S::ABOUT[S::SYNCMODE]);
   }
   for (int i = 0; i < S::COUNT; i++) {
     const S::Def& d = S::D[i];

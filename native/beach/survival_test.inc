@@ -3901,5 +3901,223 @@ std::string testSurvival(void (*pump)()) {
       say("a broken bed is no place to wake any more", got && planet::dot(s.bed, s.bed) < 0.5);
     }
   }
+  if (wcsstr(GetCommandLineW(), L" hazards")) {
+    // ---- deep water can be swum and drowned in
+    Survival& s = *G.surv;
+    using Sv = Survival;
+    using P = Sv::Piece;
+    run(30);
+    s.hand = -1;
+    if (G.fly) G.fly = false;
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    s.inCave = false;
+    s.creative = false;
+    s.safeFor = 0;
+    s.health = s.food = s.drink = s.breath = 1;
+    // ---- swimming and drowning in deep water
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    const D3 home = G.home[1];
+    const D3 e1 = std::fabs(home.x) < 0.75 ? D3{ 1, 0, 0 } : D3{ 0, 0, 1 };
+    const D3 ax = planet::unit(e1 - home * planet::dot(e1, home)), az = planet::cross(ax, home);
+    D3 sea{};
+    double bestDepth = 0;
+    for (double r = 10; r < 4000 && bestDepth > -4.0; r += 8)
+      for (int k = 0; k < 96; k++) {
+        const double a = k * 0.06544985;
+        const D3 n = planet::unit(home + ax * (r * std::cos(a) / planet::R) + az * (r * std::sin(a) / planet::R));
+        const double y = planet::height(n, true);
+        if (y < bestDepth) {
+          bestDepth = y;
+          sea = n;
+          if (y < -12) break;
+        }
+      }
+    note("  deepest water nearby: %.1f m\n", bestDepth);
+    say("there is deep water to swim in", bestDepth < -1.8);
+    if (bestDepth < -1.8) {
+      double px = 0, pz = 0;
+      G.W.chart.at(sea, px, pz);
+      G.eye = { (float)px, 0.2f, (float)pz };
+      G.vel = {};
+      G.airborne = false;
+      G.fly = false;
+      s.breath = 1;
+      s.health = 1;
+      s.food = s.drink = 1;
+      s.safeFor = 0;
+      run(90);
+      const float floatY = G.eye.y;
+      const bool floating = G.inDeepWater() && floatY > G.waterTop() && floatY < G.waterTop() + 0.3f && s.breath > 0.99f;
+      note("  afloat %.2f m over the water, breath %.2f\n", floatY - G.waterTop(), s.breath);
+      say("you float at the surface with your head in the air", floating);
+      in.key[VK_CONTROL] = true;
+      run(60);
+      const float diveY = G.eye.y, breathDived = s.breath;
+      in.key[VK_CONTROL] = false;
+      note("  float %.2f m, dive %.2f m, breath %.2f after 1 s under\n", floatY, diveY, breathDived);
+      say("Ctrl dives below the surface and breath starts to run out", diveY < floatY - 0.5f && breathDived < 0.99f && G.headUnderWater());
+      in.key[VK_CONTROL] = true;
+      s.breath = 0.02f;  // the rest of the 40 seconds, not waited for
+      run(90);
+      in.key[VK_CONTROL] = false;
+      const float breathGone = s.breath, healthDrowned = s.health;
+      run(60);
+      const float healthMore = s.health;
+      note("  breath %.2f, health %.2f then %.2f after drowning\n", breathGone, healthDrowned, healthMore);
+      say("breath runs out and you drown", breathGone == 0.f && healthMore < healthDrowned && healthMore < 0.99f);
+      in.key[VK_SPACE] = true;
+      run(150);
+      in.key[VK_SPACE] = false;
+      run(120);
+      const float upY = G.eye.y, breathBack = s.breath;
+      note("  back at %.2f m, breath %.2f\n", upY, breathBack);
+      say("Space swims back up to the surface and breath returns", upY > G.waterTop() && upY < G.waterTop() + 0.3f && breathBack > 0.3f);
+    }
+
+    // ---- a generator burns charcoal and heats its wire
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    Sv::Thing gen;
+    gen.shape = Sv::B_GENERATOR;
+    gen.n = G.under();
+    gen.y = G.groundAt(G.eye.x, G.eye.z);
+    s.things.push_back(gen);
+    run(2);
+    if (s.generators.size() == 1) {
+      Sv::Generator& o = s.generators.begin()->second;
+      o.burn = 60;
+      o.on = true;
+      run(120);
+      note("  generator: load %.2f, wire %.0f K, %.1f W, %.0f s of coal left\n", o.output, o.wireT, o.wireHeat, o.burn);
+      say("the generator carries its load and warms its wire", o.output > 0.3f && o.wireHeat > 1 && o.burn < 59);
+    } else say("the generator is there", false);
+
+    // ---- the year: 60 degrees north, in summer and in winter
+    {
+      const D3 P = G.spinAxis(), e = planet::unit(G.home[1] - P * planet::dot(G.home[1], P));
+      D3 north = planet::unit(P * std::sin(1.05) + e * std::cos(1.05));
+      double best = -1e9;
+      for (int k = 0; k < 720; k++) {  // dry, level land on that circle
+        const double a = k * 0.0087266;
+        const D3 n = planet::unit(P * std::sin(1.05) + (e * std::cos(a) + planet::cross(P, e) * std::sin(a)) * std::cos(1.05));
+        const double h = planet::height(n, true), v = (h > 2 && h < 25 ? 4 * planet::Wood::density(n, h) : -50) - 5 * planet::grade(n);
+        if (v > best) best = v, north = n;
+      }
+      float T[2];
+      for (int k = 0; k < 2; k++) {
+        set_.v[Settings::SEASON] = k ? 4.f : 2.f;
+        G.sunAngle = 1.2f;
+        G.placeOn(north, planet::cross(P, north), 1.7);
+        G.fly = false;
+        run(150);
+        T[k] = G.airTempC(north, planet::height(north, true));
+        pic(k ? L"winter" : L"summer");
+      }
+      set_.v[Settings::SEASON] = 0;
+      note("  60 degrees north: %.1f C in summer, %.1f C in winter\n", T[0], T[1]);
+      say("summer is warm and winter freezes", T[0] > 5 && T[1] < 0);
+    }
+
+    // ---- the restless planet: another world with another save, and the usual one stays as it is
+    const D3 stands = G.home[1];
+    double still = 0, moved = 0;
+    for (int k = 0; k < 400; k++) still += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
+    set_.v[Settings::RESTLESS] = 1;
+    G.mode(true);
+    say("the restless planet has plates, volcanoes and its own save",
+        planet::restless && G.tectWorld && planet::tectonicArcCount > 0 && planet::volcanoCount > 0 && survivalStem() != L"survival_1");
+    run(60);
+    {
+      double worst = 0, here0 = planet::height(G.under(), true), drift = 0;
+      const D3 me = G.under();
+      std::vector<double> was;
+      for (int k = 0; k < 400; k++) was.push_back(planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true));
+      const double t1 = now();
+      for (int k = 0; k < 600; k++) {  // ten minutes of play
+        G.tectonicsTick(1.f);
+        drift = std::max(drift, std::fabs(planet::height(me, true) - here0));
+      }
+      const double ms = (now() - t1) * 1000 / 600;
+      for (int k = 0; k < 400; k++) {
+        const double d = std::fabs(planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true) - was[k]);
+        worst = std::max(worst, d);
+        moved += d > 0.02;
+      }
+      note("  ten minutes: %d quakes (%d felt), %d eruptions, %d epochs; the ground under you moved %.2f m, elsewhere up to %.1f m at %.0f of 400 places; %.2f ms a second\n",
+           G.tectEvents, G.tectFelt, G.tectEruptions, G.tectEpochs, drift, worst, moved, ms);
+      say("the planet lives, and the ground you stand on stays", G.tectEvents > 0 && drift < 0.05 && worst < 100);
+      const double t2 = now();
+      for (int k = 0; k < 300; k++) G.tectonicsTick(1 / 60.f);
+      note("  one frame of it takes %.3f ms\n", (now() - t2) * 1000 / 300);
+      // the ground on the card is the ground here
+      const planet::Volcano& v = planet::volcanoes[0];
+      const D3 side = planet::unit(planet::cross(v.c, D3{ 0.3, 0.8, 0.5 })), at = planet::unit(v.c + side * (v.radius * 1.5));
+      G.placeOn(at, v.c - at, 14);
+      G.fly = true;
+      run(150);
+      pic(L"volcano");
+      const float card = G.beach.stateAt(1)[0], cpu = float(planet::height(G.under(), true) - G.W.datum);
+      note("  beside a volcano: ground %.2f m on the card, %.2f m by the formula\n", card, cpu);
+      say("card and formula agree about the raised ground", !G.beach.live() || std::fabs(card - cpu) < 1.5f);
+      G.fly = false;
+      G.placeOn(me, G.home[0], 1.7);
+      run(30);
+    }
+    {
+      Survival& s = *G.surv;
+      s.creative = false;
+      s.houses.push_back({ G.under(), G.groundAt(G.eye.x, G.eye.z), 0.f });
+      s.pieces.push_back({ 0, Sv::S_FLOOR, 0, 0, 0, 0 });
+      s.pieces.push_back({ 0, Sv::S_FLOOR, 1, 0, 0, 0 });
+      s.pieces.push_back({ 0, Sv::S_FLOOR, 2, 0, 0, 0 });
+      Sv::Thing bench;
+      bench.shape = Sv::B_WORKBENCH;
+      bench.n = G.under();
+      bench.y = G.groundAt(G.eye.x, G.eye.z);
+      s.things.push_back(bench);
+      const size_t p0 = s.pieces.size(), t0 = s.things.size();
+      const int cr0 = G.tectStructuresCracked, cl0 = G.tectStructuresCollapsed;
+      G.tectonicsShakeStructures(0.05f, 3.0f);
+      say("a faint tremor leaves what you built untouched",
+          s.pieces.size() == p0 && s.things.size() == t0 && G.tectStructuresCracked == cr0 &&
+              s.pieces[0].integrity == 1.f && s.things[0].integrity == 1.f);
+      s.pieces[0].integrity = s.pieces[1].integrity = s.things[0].integrity = 1.f;
+      G.tectonicsShakeStructures(0.5f, 4.0f);
+      const float lowPiece = s.pieces[0].integrity, lowThing = s.things[0].integrity;
+      s.pieces[0].integrity = s.pieces[1].integrity = s.things[0].integrity = 1.f;
+      G.tectonicsShakeStructures(0.5f, 7.5f);
+      const float highPiece = s.pieces[0].integrity, highThing = s.things[0].integrity;
+      note("  one quake at s 0.5: M 4.0 leaves piece %.2f and thing %.2f; M 7.5 leaves piece %.2f and thing %.2f\n", lowPiece, lowThing,
+           highPiece, highThing);
+      say("a stronger earthquake takes more integrity", lowPiece < 1.f && highPiece < lowPiece && highThing < lowThing);
+      int quakes = 0;
+      while (s.pieces.size() == p0 && quakes < 20) {
+        G.tectonicsShakeStructures(0.9f, 6.5f);
+        quakes++;
+      }
+      run(5);
+      note("  after %d strong quakes: %d of %d pieces, %d of %d things, %d cracked, %d down, %d falling\n", quakes,
+           (int)s.pieces.size(), (int)p0, (int)s.things.size(), (int)t0, G.tectStructuresCracked, G.tectStructuresCollapsed,
+           (int)s.falls.size());
+      say("strong shaking breaks your building and brings it down",
+          s.pieces.size() < p0 && G.tectStructuresCollapsed >= cl0 + 3 && G.tectStructuresCracked > cr0);
+      // damage and breath are kept by the save
+      s.pieces.push_back({ 0, Sv::S_FLOOR, 3, 0, 0, 0 });
+      s.pieces.back().integrity = 0.42f;
+      s.breath = 0.37f;
+      const std::wstring hzFile = docs + L"\\survival_hazard_test.txt";
+      s.save(hzFile);
+      Survival again;
+      const bool readAgain = again.load(hzFile);
+      DeleteFileW(hzFile.c_str());
+      say("structure damage and breath are saved and read",
+          readAgain && !again.pieces.empty() && std::fabs(again.pieces.back().integrity - 0.42f) < 1e-4f &&
+              std::fabs(again.breath - 0.37f) < 1e-4f);
+    }
+    set_.v[Settings::RESTLESS] = 0;
+    G.mode(true);
+    double again_ = 0;
+    for (int k = 0; k < 400; k++) again_ += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
+    say("the usual survival planet is unchanged", !planet::restless && !G.tectWorld && planet::tectonicArcCount == 0 && again_ == still);
+  }
   return log;
 }

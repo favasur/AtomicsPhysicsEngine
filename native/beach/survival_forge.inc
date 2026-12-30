@@ -57,7 +57,7 @@ std::vector<Game::Station> Game::stations() const {
   const Sv& s = *surv;
   std::vector<Station> out;
   for (const Sv::Piece& p : s.pieces) {
-    if (p.shape < Sv::B_WORKBENCH || p.shape > Sv::B_RACK) continue;
+    if ((p.shape < Sv::B_WORKBENCH || p.shape > Sv::B_RACK) && p.shape != Sv::B_GENERATOR) continue;
     const Sv::House& h = s.houses[p.house];
     Station o;
     o.shape = p.shape;
@@ -74,7 +74,7 @@ std::vector<Game::Station> Game::stations() const {
   }
   // the ones built from the strip stand free
   for (const Sv::Thing& t : s.things) {
-    if (t.shape < Sv::B_WORKBENCH || t.shape > Sv::B_RACK) continue;
+    if ((t.shape < Sv::B_WORKBENCH || t.shape > Sv::B_RACK) && t.shape != Sv::B_GENERATOR) continue;
     Station o;
     o.shape = t.shape;
     thingAt(t, o.at, o.turn);
@@ -123,8 +123,7 @@ float Game::stationGlow(const Vec3& at) const {
 // ---- the sun, for sleeping
 
 float Game::sunUp(float a) const {
-  const float t = 0.45f;
-  return planetSun(unit({ -std::cos(a) * std::cos(t), std::sin(a), std::cos(a) * std::sin(t) })).y;
+  return planetSun(sunHomeFor(a, yearAngle())).y;
 }
 
 void Game::sleepAt() {
@@ -138,6 +137,8 @@ void Game::sleepAt() {
   for (int i = 1; i < 400; i++) {
     const float a = sunAngle + i * 0.0158f;
     if (sunUp(a) > 0.22f && sunUp(a) > sunUp(a - 0.02f)) {
+      const double turn = sandbox::seasons::wrapTurn(double(a) - double(sunAngle));
+      simUtcSeconds += turn / (2.0 * sandbox::seasons::PI) * sandbox::seasons::SECONDS_PER_DAY;
       sunAngle = std::fmod(a, 6.2831853f);
       break;
     }
@@ -379,6 +380,29 @@ bool Game::forgeReach(bool doIt, std::string& words) {
     } else
       words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + how)
                           : "Furnace: two lumps of ore make a bar, sand makes glass. It burns charcoal";
+  } else if (o.shape == Sv::B_GENERATOR) {
+    Sv::Generator& g = s.generators[o.key];
+    if (g.on) {
+      words = "E  stop the generator   " + pct(g.output);
+      if (doIt) {
+        g.on = false;
+        sound.creak = 0.2f * loud();
+      }
+    } else if (g.burn > 0) {
+      words = "E  start the generator   wire " + std::to_string(int(g.wireT - 273.15f)) + " C";
+      if (doIt) {
+        g.on = true;
+        sound.thud = 0.3f * loud();
+      }
+    } else if (s.have[Sv::CHARCOAL]) {
+      words = "E  put in charcoal and start the generator";
+      if (doIt) {
+        s.have[Sv::CHARCOAL] = std::max(0, s.have[Sv::CHARCOAL] - 1);
+        g.burn = 90;
+        g.on = true;
+        sound.thud = 0.3f * loud();
+      }
+    } else words = "A generator. It burns charcoal and lights its coil";
   }
   return true;
 }
@@ -575,6 +599,10 @@ const char* Game::goalWords() const {
 void Game::journalPage() {
   Sv& s = *surv;
   if (mapOpen) return mapPage();
+  if (tectWorld) {
+    tectonicsJournal();
+    ui.cy += 10;
+  }
   if (!s.pages) {
     ui.words("No pages yet. The Hollow Survey left them at their camps, in their ruins and by the ways into the caves.");
     return;

@@ -31,6 +31,7 @@ void Game::hurt(float much, const char* why) {
   for (int i = 0; i < Sv::ITEMS; i++)
     if (!Sv::held(i)) s.have[i] /= 2;
   s.health = 1;
+  s.breath = s.stamina = 1;
   s.food = s.drink = 0.6f;
   if (s.inCave) leaveCave();
   s.at = s.bed;
@@ -812,7 +813,7 @@ void Game::creative(float dt) {
   }
   if (!on) return;
   for (int i = 0; i < Sv::ITEMS; i++) s.have[i] = Sv::held(i) ? 1 : 999;
-  s.health = s.food = s.drink = s.warmth = 1;
+  s.health = s.food = s.drink = s.warmth = s.breath = s.stamina = 1;
   s.torchLeft = 300;
   s.lanternLeft = 600;
 }
@@ -849,9 +850,56 @@ void Game::survive(float dt, const Input& mine) {
   const float slow = s.rested > 0 ? 0.6f : 1.f;  // rested by your own fire
   s.food = std::max(0.f, s.food - dt / 1500 * (runs ? 1.8f : 1) * slow);
   s.drink = std::max(0.f, s.drink - dt / 900 * (runs ? 1.8f : 1) * slow);
+  // ---- swimming: one stroke oscillator drives posture, surge, breath stamina and drowning
+  const sandbox::SwimParams& sw = sandbox::defaultSwimParams();
+  const bool deepNow = inDeepWater();
+  double headDepthM = 0.0;
+  if (deepNow)
+    headDepthM = std::max(0.0, double(waterTop() - eye.y));
+  else if (s.inCave && s.cave_.water > -1e8f)
+    headDepthM = std::max(0.0, double(s.cave_.water - s.caveEye.y));
+  const bool under = headDepthM > 0.02;
+  const bool moveKey = in.key['W'] || in.key['S'] || in.key['A'] || in.key['D'];
+  const bool sprintSwim = deepNow && moveKey && in.key[VK_SHIFT] && s.stamina > 0.05f;
+  double effort = 0.0;
+  if (deepNow) {
+    if (sprintSwim)
+      effort = 1.3;
+    else if (moveKey)
+      effort = 0.55;
+    else if (in.key[VK_SPACE] || in.key[VK_CONTROL])
+      effort = 0.4;
+    else
+      effort = 0.12;
+  } else if (s.inCave && s.cave_.water > -1e8f && moveKey) {
+    effort = 0.35;
+  }
+  const double speedCmd = deepNow && moveKey ? (sprintSwim ? 0.9 : 0.45) : 0.0;
+  swimHeadDepthM = float(headDepthM);
+  swimSpeedCmd = float(speedCmd);
+  swimEffort = float(effort);
+  swimActive = deepNow || under || (s.inCave && s.cave_.water > -1e8f);
+  swimStroke = int(sandbox::swimStrokeFor(speedCmd, headDepthM, sw));
+  if (swimActive) {
+    const double freq = sandbox::swimStrokeFrequencyHz(static_cast<sandbox::SwimStroke>(swimStroke), sw) *
+                        (sprintSwim ? 1.15 : 1.0);
+    swimPhase = sandbox::advanceSwimPhase(swimPhase, freq, dt);
+  }
+  swimSurge = float(sandbox::swimStrokeSurge(static_cast<sandbox::SwimStroke>(std::clamp(swimStroke, 0, 3)), swimPhase));
+  if (s.creative) {
+    s.breath = s.stamina = 1.f;
+    swimSpeedFactor = 1.f;
+  } else {
+    sandbox::SwimBreathState bst{ s.breath, s.stamina };
+    const sandbox::SwimBreathResult br = sandbox::stepSwimBreath(bst, sw, dt, headDepthM, effort);
+    s.breath = float(bst.breath);
+    s.stamina = float(bst.stamina);
+    swimSpeedFactor = float(br.speedFactor);
+    if (br.drowningDamage > 0.0 && (s.health -= float(br.drowningDamage)) <= 0.f) hurt(0.01f, "You drowned");
+  }
   if (s.food <= 0 || s.drink <= 0) {
     if ((s.health -= dt / 120) <= 0) hurt(0.01f, s.food <= 0 ? "You starved" : "You died of thirst");
-  } else if (s.food > 0.3f && s.drink > 0.3f) s.health = std::min(1.f, s.health + dt / 150);
+  } else if (!under && s.food > 0.3f && s.drink > 0.3f) s.health = std::min(1.f, s.health + dt / 150);
   for (Sv::Fire& f : s.fires) f.left -= dt;
   std::erase_if(s.fires, [](const Sv::Fire& f) { return f.left < -120 && !f.logs && !f.coal; });
   chartOn();
@@ -864,6 +912,8 @@ void Game::survive(float dt, const Input& mine) {
   }
   flyThings(dt);
   forgeTick(dt);
+  powerTick(dt);
+  tectonicsTick(dt);  // the geological clock: slab sinking, faults loading and snapping, felt earthquakes
   const Vec3 e = s.inCave ? s.caveEye : eye;
   // lumps of rock you walk over go into the bag
   for (Sv::Lump& o : s.lumps)
@@ -1199,7 +1249,8 @@ void Game::stage(Globals& g) {
     for (const Shown& o : built) {
       if (o.glow <= 0) continue;
       const Vec3 z = o.q.turn({ 0, 0, 1 });
-      if (const Lamp* l = lampOf(o.kind)) burns(add(add(o.p, { 0, l->up, 0 }), z, l->ahead), l->much, 40);
+      if (const Lamp* l = lampOf(o.kind))
+        burns(add(add(o.p, { 0, l->up, 0 }), z, l->ahead), l->much * (o.kind == Sv::B_GENERATOR ? std::max(0.f, o.glow) : 1.f), 40);
       if (o.kind == Sv::H_HEARTH) burns(add(add(o.p, { 0, 0.40f, 0 }), z, 0.48f), 1.9f * o.glow, 50);
     }
     for (const Sv::Fire& f : s.fires)
@@ -1246,7 +1297,7 @@ void Game::stage(Globals& g) {
   head[3] = inHand;
   float* c = lamp + 32;
   c[0] = s.inCave ? s.cave_.water : -1e9f;
-  c[1] = std::clamp((std::sin(sunAngle) + 0.1f) * 3, 0.03f, 1.f);
+  c[1] = std::clamp((sunUp(sunAngle) + 0.1f) * 3, 0.03f, 1.f);
   beach.roofed += ((beach.indoors ? 1.f : 0.f) - beach.roofed) * (1 - std::exp(-5 * g.brush[3]));
   c[2] = beach.roofed;
   c[3] = 0;
@@ -1267,7 +1318,10 @@ void Game::survivalWords(int w, int h) {
     ui.text(x, y, told, 1, 1, 1, std::clamp(toldFor * 2, 0.f, 1.f));
   }
   if (s.dark > 0) ui.rect(0, 0, (float)w, (float)h, 0, 0, 0, std::min(1.f, 1.4f * s.dark));
-  const float bw = 150, x0 = 16, y0 = h - 74.f;
+  const bool showBreath = !s.creative && s.breath < 0.999f;
+  const bool showStamina = !s.creative && s.stamina < 0.999f;
+  const int extraRows = int(showBreath) + int(showStamina);
+  const float bw = 150, x0 = 16, y0 = h - (74.f + 19.f * extraRows);
 
   struct Bar {
     const char* name;
@@ -1276,7 +1330,7 @@ void Game::survivalWords(int w, int h) {
                       { "Food", s.food, 0.82f, 0.60f, 0.24f },
                       { "Water", s.drink, 0.30f, 0.60f, 0.84f } };
 
-  ui.chip(x0 - 8, y0 - 8, bw + 78.f, 70, 0.5f);
+  ui.chip(x0 - 8, y0 - 8, bw + 78.f, 70.f + 19.f * extraRows, 0.5f);
   if (s.creative) {
     ui.text(x0, y0 - 2, "Creative mode", 1, 0.92f, 0.70f, 0.95f);
     ui.text(x0, y0 + 17, s.inCave ? "Everything is free" : fly ? "F: land" : "Space twice: fly", 0.86f, 0.88f, 0.86f, 0.9f);
@@ -1287,6 +1341,20 @@ void Game::survivalWords(int w, int h) {
     ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
     ui.rect(x0 + 58, y + 4, bw * std::clamp(bars[i].v, 0.f, 1.f), 6, bars[i].r, bars[i].g, bars[i].b,
             bars[i].v < 0.2f ? 0.6f + 0.4f * std::sin(6 * (float)s.lived) : 0.95f);
+  }
+  if (showBreath) {
+    const float y = y0 + 57;
+    ui.text(x0, y - 2, "Breath", 0.86f, 0.88f, 0.86f, 0.9f);
+    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
+    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.breath, 0.f, 1.f), 6, 0.55f, 0.82f, 0.96f,
+            s.breath < 0.25f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
+  }
+  if (showStamina) {
+    const float y = y0 + 57 + (showBreath ? 19.f : 0.f);
+    ui.text(x0, y - 2, "Stamina", 0.86f, 0.88f, 0.86f, 0.9f);
+    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
+    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.stamina, 0.f, 1.f), 6, 0.90f, 0.74f, 0.36f,
+            s.stamina < 0.2f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
   }
   // what you own, by number
   float x = x0 + bw + 88, up = 0;
@@ -1318,6 +1386,8 @@ void Game::survivalWords(int w, int h) {
                       : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
                                            : "";
   std::string line = !prompt.empty() ? prompt : help;
+  if (prompt.empty() && inDeepWater())
+    line = "Space  swim up     Ctrl  dive     Shift  sprint     WASD  stroke";
   if (s.hand == Sv::BOW || s.hand == Sv::CROSSBOW) line += "   " + std::to_string(s.have[Sv::ARROW]) + " arrows";
   if (s.making >= 0) {
     const Sv::Recipe& r = Sv::BOOK[s.making];

@@ -135,6 +135,36 @@ CrystalLattice makeIronLattice() {
   return l;
 }
 
+// An idealised cubic forsterite Mg2SiO4 cell: two isolated SiO4 tetrahedra, four Mg and eight O.
+// It gives basalt and lava a real atomic density, molar mass, Si-O bond length and elastic/thermal scale.
+CrystalLattice makeBasaltLattice() {
+  const double a = 5.35 * Angstrom;
+  const double d = 1.60 * Angstrom / (a * 1.7320508075688772);
+  CrystalLattice l;
+  l.substance = Substance::Basalt;
+  l.crystalName = "forsterite Mg2SiO4 (idealised)";
+  l.cellVectorsMeters[0][0] = a;
+  l.cellVectorsMeters[1][1] = a;
+  l.cellVectorsMeters[2][2] = a;
+  l.basis = {
+    { Element::Magnesium, 0.25, 0.25, 0.75 },
+    { Element::Magnesium, 0.75, 0.75, 0.25 },
+    { Element::Magnesium, 0.25, 0.75, 0.25 },
+    { Element::Magnesium, 0.75, 0.25, 0.75 },
+    { Element::Silicon, 0.0, 0.0, 0.0 },
+    { Element::Silicon, 0.5, 0.5, 0.5 },
+    { Element::Oxygen, d, d, d },
+    { Element::Oxygen, 1.0 - d, 1.0 - d, d },
+    { Element::Oxygen, 1.0 - d, d, 1.0 - d },
+    { Element::Oxygen, d, 1.0 - d, 1.0 - d },
+    { Element::Oxygen, 0.5 + d, 0.5 + d, 0.5 + d },
+    { Element::Oxygen, 0.5 - d, 0.5 - d, 0.5 + d },
+    { Element::Oxygen, 0.5 - d, 0.5 + d, 0.5 - d },
+    { Element::Oxygen, 0.5 + d, 0.5 - d, 0.5 - d },
+  };
+  return l;
+}
+
 // ---- bond counting ----------------------------------------------------------------------------------------------
 
 struct BondAccumulator {
@@ -315,11 +345,17 @@ const SpeciesModel& speciesModel(Substance s) {
     0.0, false, true, IronRoomResistivityOhmMeters, 2.0, 1811.0, 3134.0, 247000.0, 6.09e6, 820.0, 372.4, 0.065,
     1.0e-4, 40.0, 5.5e-3, 1.90, 2.0, 0.040, 1.8e-5, 0.0,
   };
+  static const SpeciesModel basalt{
+    "basalt", "Mg2SiO4", "forsterite Mg2SiO4 (idealised)", 293.15, 50.0e9, 28.0e9, 1.2, 900.0, 450.0, 0.0,
+    2.0, true, false, 0.0, 0.0, 1373.15, 3000.0, 400000.0, 6.0e6, 1200.0, 1200.0, 0.08, 5.0e-5, 1.6, 250.0,
+    0.36, 0.0, 0.10, 3.0e-5, 0.0,
+  };
   switch (s) {
     case Substance::Silica: return silica;
     case Substance::Water: return water;
     case Substance::Copper: return copper;
     case Substance::Iron: return iron;
+    case Substance::Basalt: return basalt;
   }
   return silica;
 }
@@ -472,6 +508,24 @@ double waterLiquidSurfaceTensionNPerM(double temperatureK) {
   return gammaRef * scaled;
 }
 
+// ---- basalt and lava liquid properties --------------------------------------------------------------------------
+constexpr double BasaltReferenceTemperatureK = 1473.15;
+constexpr double BasaltReferenceViscosityPaS = 250.0;
+constexpr double BasaltViscosityActivationOverR = 150000.0 / 8.314462618;
+constexpr double BasaltCriticalTemperatureK = 3000.0;
+
+// Arrhenius viscosity: hot basaltic lava is still far thicker than water, and cools into a stiff, glassy flow.
+double basaltLiquidViscosityPaS(double temperatureK) {
+  if (!(temperatureK > 0.0)) return Infinity;
+  return BasaltReferenceViscosityPaS * std::exp(BasaltViscosityActivationOverR * (1.0 / temperatureK - 1.0 / BasaltReferenceTemperatureK));
+}
+
+double basaltLiquidSurfaceTensionNPerM(double temperatureK) {
+  const double reduced = std::clamp((BasaltCriticalTemperatureK - temperatureK) /
+                                        (BasaltCriticalTemperatureK - BasaltReferenceTemperatureK), 0.0, 1.0);
+  return 0.36 * std::pow(reduced, 1.2);
+}
+
 // ---- liquid and gas property functions --------------------------------------------------------------------------
 
 double liquidCpAt(Substance s, double temperatureK) {
@@ -546,6 +600,7 @@ const char* substanceName(Substance substance) {
     case Substance::Water: return "water";
     case Substance::Copper: return "copper";
     case Substance::Iron: return "iron";
+    case Substance::Basalt: return "basalt";
   }
   return "unknown";
 }
@@ -556,6 +611,7 @@ const char* substanceFormula(Substance substance) {
     case Substance::Water: return "H2O";
     case Substance::Copper: return "Cu";
     case Substance::Iron: return "Fe";
+    case Substance::Basalt: return "Mg2SiO4";
   }
   return "";
 }
@@ -576,6 +632,7 @@ const char* elementSymbol(Element element) {
     case Element::Hydrogen: return "H";
     case Element::Copper: return "Cu";
     case Element::Iron: return "Fe";
+    case Element::Magnesium: return "Mg";
   }
   return "?";
 }
@@ -587,6 +644,7 @@ double elementMolarMassKgPerMol(Element element) {
     case Element::Hydrogen: return 0.001008;
     case Element::Copper: return 0.063546;
     case Element::Iron: return 0.055845;
+    case Element::Magnesium: return 0.024305;
   }
   return 0.0;
 }
@@ -599,6 +657,17 @@ bool substanceForMaterial(Material material, Substance& out) {
     case Material::Water:
       out = Substance::Water;
       return true;
+    case Material::CopperOre:
+      out = Substance::Copper;
+      return true;
+    case Material::IronOre:
+      out = Substance::Iron;
+      return true;
+    case Material::Gravel:
+    case Material::StoneShard:
+    case Material::Lava:
+      out = Substance::Basalt;
+      return true;
     default:
       return false;
   }
@@ -609,11 +678,13 @@ const CrystalLattice& crystalLattice(Substance substance) {
   static const CrystalLattice water = makeIceLattice();
   static const CrystalLattice copper = makeCopperLattice();
   static const CrystalLattice iron = makeIronLattice();
+  static const CrystalLattice basalt = makeBasaltLattice();
   switch (substance) {
     case Substance::Silica: return silica;
     case Substance::Water: return water;
     case Substance::Copper: return copper;
     case Substance::Iron: return iron;
+    case Substance::Basalt: return basalt;
   }
   return silica;
 }
@@ -626,7 +697,8 @@ LatticeGeometry latticeGeometry(Substance substance) {
   const double cellMassKgPerMol = cellMolarMassKgMol(lattice);
   const double cellMassKg = cellMassKgPerMol / AvogadroConstant;
   const double atomsPerCell = static_cast<double>(lattice.basis.size());
-  const double atomsPerFormulaUnit = substance == Substance::Silica || substance == Substance::Water ? 3.0 : 1.0;
+  const double atomsPerFormulaUnit =
+      substance == Substance::Silica || substance == Substance::Water ? 3.0 : substance == Substance::Basalt ? 7.0 : 1.0;
 
   out.cellVolumeM3 = volume;
   out.cellMassKg = cellMassKg;
@@ -654,6 +726,9 @@ LatticeGeometry latticeGeometry(Substance substance) {
       break;
     case Substance::Iron:
       primary = countBonds(lattice, 2.75 * Angstrom, metalPair);
+      break;
+    case Substance::Basalt:
+      primary = countBonds(lattice, 1.9 * Angstrom, silicaPair);
       break;
   }
   out.bondsPerCell = primary.count;
@@ -738,6 +813,10 @@ BulkProperties bulkProperties(Substance substance, double temperatureK) {
       out.thermalConductivityWPerMK = waterLiquidThermalConductivityWPerMK(temperatureK);
       out.viscosityPaS = waterLiquidViscosityPaS(temperatureK);
       out.surfaceTensionNPerM = waterLiquidSurfaceTensionNPerM(temperatureK);
+    } else if (substance == Substance::Basalt) {
+      out.thermalConductivityWPerMK = m.liquidThermalConductivityRefWPerMK;
+      out.viscosityPaS = basaltLiquidViscosityPaS(temperatureK);
+      out.surfaceTensionNPerM = basaltLiquidSurfaceTensionNPerM(temperatureK);
     } else if (m.metallic) {
       out.electricalResistivityOhmM = liquidMetalResistivity(substance, temperatureK);
     }
@@ -931,6 +1010,89 @@ WaterFlowParameters waterFlowParameters(double temperatureK) {
 double waterCurveDensityKgM3(const WaterFlowParameters& params, double temperatureK) {
   const double dt = temperatureK - params.densityMaxTemperatureK;
   return std::max(0.0, params.densityMaxKgM3 * (1.0 - params.densityCurvaturePerK2 * dt * dt));
+}
+
+LavaFlowParameters lavaFlowParameters(double temperatureK) {
+  LavaFlowParameters out;
+  if (!(temperatureK > 0.0) || !std::isfinite(temperatureK) || temperatureK > ThermalBody::MaxTemperatureK) return out;
+  const SpeciesModel& m = speciesModel(Substance::Basalt);
+  const double meltK = m.meltingPointK, boilK = m.boilingPointK;
+  out.temperatureK = temperatureK;
+  out.phase = temperatureK <= meltK ? MatterPhase::Solid
+              : temperatureK <= boilK ? MatterPhase::Liquid
+                                       : MatterPhase::Gas;
+  // Flow properties are those of the liquid melt, held just inside the melting/boiling range for solid or vapour states.
+  const double liquidK = std::clamp(temperatureK, meltK + 1.0e-3, boilK - 1.0e-3);
+  out.densityKgM3 = liquidDensityAt(Substance::Basalt, liquidK);
+  out.viscosityPaS = basaltLiquidViscosityPaS(liquidK);
+  out.referenceViscosityPaS = basaltLiquidViscosityPaS(BasaltReferenceTemperatureK);
+  out.referenceTemperatureK = BasaltReferenceTemperatureK;
+  out.surfaceTensionNPerM = basaltLiquidSurfaceTensionNPerM(liquidK);
+  out.meltingPointK = meltK;
+  out.boilingPointK = boilK;
+  out.solidDensityKgM3 = solidDensityAt(Substance::Basalt, meltK);
+  const double liquidAtMelt = liquidDensityAt(Substance::Basalt, meltK + 1.0e-6);
+  out.solidExpansionRatio = out.solidDensityKgM3 > 0.0 ? liquidAtMelt / out.solidDensityKgM3 : 1.0;
+  out.latentHeatFusionJPerKg = m.latentHeatFusionJPerKg;
+  out.latentHeatVaporizationJPerKg = m.latentHeatVaporizationJPerKg;
+  out.heatCapacityJPerKgK = liquidCpAt(Substance::Basalt, liquidK);
+  out.thermalConductivityWPerMK = m.liquidThermalConductivityRefWPerMK;
+  constexpr double LavaCrustThicknessM = 0.05;
+  constexpr double LavaPhaseHeatTransferWPerM2K = 4.0e4;
+  const double energyPerM2 = out.solidDensityKgM3 * LavaCrustThicknessM * out.latentHeatFusionJPerKg;
+  if (energyPerM2 > 0.0) {
+    out.freezeRatePerS = temperatureK < meltK ? LavaPhaseHeatTransferWPerM2K * (meltK - temperatureK) / energyPerM2 : 0.0;
+    out.meltRatePerS = temperatureK > meltK ? LavaPhaseHeatTransferWPerM2K * (temperatureK - meltK) / energyPerM2 : 0.0;
+  }
+  return out;
+}
+
+OrganicIgnition lavaOrganicContact(double lavaTemperatureK, OrganicFuel fuel, double moisture) {
+  OrganicIgnition out;
+  if (!(lavaTemperatureK > 0.0) || !std::isfinite(lavaTemperatureK) || fuel == OrganicFuel::None) return out;
+  const double wet = std::clamp(std::isfinite(moisture) ? moisture : 0.0, 0.0, 1.0);
+  const double ignitionK = (fuel == OrganicFuel::Grass ? 520.0 : 573.0) + 40.0 * wet;
+  if (lavaTemperatureK < ignitionK) return out;
+  const double excess = (lavaTemperatureK - ignitionK) / 200.0;
+  out.ignites = true;
+  out.ignitionTimeS = (fuel == OrganicFuel::Grass ? 0.08 : 0.20) / (0.5 + excess) + 0.05 * wet;
+  out.charRatePerS = (fuel == OrganicFuel::Grass ? 0.90 : 0.35) / (0.5 + 0.15 * wet);
+  const double ambient = RoomTemperatureK;
+  out.heatFluxWPerM2 = StefanBoltzmannConstant * (std::pow(lavaTemperatureK, 4.0) - std::pow(ambient, 4.0));
+  return out;
+}
+
+LavaWaterContact lavaWaterContact(double lavaMassKg, double lavaTemperatureK, double waterMassKg,
+                                  double waterTemperatureK) {
+  LavaWaterContact out;
+  if (!(lavaMassKg > 0.0) || !(waterMassKg > 0.0) || !(lavaTemperatureK > 0.0) || !(waterTemperatureK > 0.0) ||
+      !std::isfinite(lavaMassKg) || !std::isfinite(waterMassKg) || !std::isfinite(lavaTemperatureK) ||
+      !std::isfinite(waterTemperatureK) || lavaTemperatureK > ThermalBody::MaxTemperatureK ||
+      waterTemperatureK > ThermalBody::MaxTemperatureK || lavaTemperatureK <= speciesModel(Substance::Basalt).meltingPointK)
+    return out;
+  ThermalBody lava(Substance::Basalt, lavaMassKg, lavaTemperatureK);
+  ThermalBody water(Substance::Water, waterMassKg, waterTemperatureK);
+  if (!lava.valid() || !water.valid()) return out;
+  // Find the heat flow q from the lava to the water where the two temperatures meet.
+  double lo = 0.0, hi = lava.enthalpyJ();
+  for (int i = 0; i < 64; i++) {
+    const double mid = 0.5 * (lo + hi);
+    ThermalBody l = lava, w = water;
+    l.addHeat(-mid);
+    w.addHeat(mid);
+    if (l.temperatureK() > w.temperatureK()) lo = mid;
+    else hi = mid;
+  }
+  const double q = 0.5 * (lo + hi);
+  lava.addHeat(-q);
+  water.addHeat(q);
+  out.contact = true;
+  out.steamMassKg = waterMassKg * water.vaporizedFraction();
+  out.quenchedFraction = 1.0 - lava.meltedFraction();
+  out.finalLavaTemperatureK = lava.temperatureK();
+  out.finalWaterTemperatureK = water.temperatureK();
+  out.lavaSolidified = lava.phase() == MatterPhase::Solid || lava.meltedFraction() < 1.0;
+  return out;
 }
 
 // ---- ThermalBody ------------------------------------------------------------------------------------------------

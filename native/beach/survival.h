@@ -151,6 +151,7 @@ struct Survival {
     B_WALLTORCH,
     B_TABLE,
     B_STOOL,
+    B_GENERATOR = 149,  // burns charcoal, its hot wire dims the light
     B_TARP_POSTS = 153,  // canvas hung between two posts you put up
     // things of the camp that work (survival_curios.inc). 154 to 169 are kept free
     B_RAINCATCH = 170,
@@ -466,6 +467,8 @@ struct Survival {
   int bag[ITEMS] = {};
   float safeFor = 0;  // nothing hurts for so long after it
   float health = 1, food = 1, drink = 1, torchLeft = 300;
+  float breath = 1;  // air left while your head is under water
+  float stamina = 1;  // exertion: sprinting and hard swimming use it up, rest restores it
   double lived = 0;
   // where you were, for the next time
   planet::D3 at{ 0, 0, 0 };
@@ -719,6 +722,7 @@ struct Survival {
     int house = 0, shape = S_FLOOR, i = 0, j = 0, k = 0, side = 0;  // side: which edge; for roofs and stairs how it is turned
     int half = 0;       // half storeys up or down: foundations step along a slope, and what stands on them goes along
     bool open = false;  // a door
+    float integrity = 1.f;  // 1: whole, 0: broken by an earthquake
 
     // where the laser went through it (wreck.inc): the plane n * x = d in its own axes. side 0: a slit, both parts stay as they
     // are; 1: only what lies below the plane (n * x < d) is left; hot: seconds until it has cooled
@@ -770,6 +774,7 @@ struct Survival {
     float t = 0;
     int hold[4] = { -1, -1, -1, -1 };
     float eased = -1;  // how, as it is drawn: it swings there
+    float integrity = 1.f;  // 1: whole, 0: broken by an earthquake
 
     bool marked() const { return how != 0 || a || b || t != 0 || hold[0] >= 0 || hold[1] >= 0 || hold[2] >= 0 || hold[3] >= 0; }
   };
@@ -834,6 +839,18 @@ struct Survival {
     float t = 0;
   };
 
+  struct Generator {
+    float burn = 0;  // seconds left of the charcoal in it
+    bool on = false;
+    float output = 0;  // share of the full load it carries, 0 to 1
+    float wireT = 293.15f;  // copper coil temperature, kelvin
+    float wireHeat = 0;  // heat in the coil, watts
+    // The live grid is not saved: built again from wireT when the game loads
+    bool gridReady = false;
+    uint64_t sourceId = 0, loadId = 0, wireId = 0;
+    sandbox::PowerGrid grid;
+  };
+
   struct Work {  // what lies on the anvil, or waits for its handle
     int shape = -1;  // in FORGE, -1: nothing
     float progress = 0, heat = 0;
@@ -852,6 +869,7 @@ struct Survival {
 
   std::map<uint64_t, Furnace> furnaces;
   std::map<uint64_t, Rack> racks;
+  std::map<uint64_t, Generator> generators;
   std::map<uint64_t, std::array<int, ITEMS>> chests;
   Work work;
   std::vector<Spark> sparks;
@@ -1031,6 +1049,14 @@ struct Survival {
     if (rested > 0) fprintf(h, "rested %g\n", rested);
     for (int i = 0; i < ITEMS; i++)
       if (keen[i] > 0) fprintf(h, "keen %d %d\n", i, keen[i]);
+    for (size_t i = 0; i < pieces.size(); i++)
+      if (pieces[i].integrity < 0.999f) fprintf(h, "pinteg %d %g\n", (int)i, pieces[i].integrity);
+    for (size_t i = 0; i < things.size(); i++)
+      if (things[i].integrity < 0.999f) fprintf(h, "tinteg %d %g\n", (int)i, things[i].integrity);
+    if (breath < 0.999f) fprintf(h, "breath %g\n", breath);
+    if (stamina < 0.999f) fprintf(h, "stamina %g\n", stamina);
+    for (auto& [id, o] : generators)
+      fprintf(h, "generator %llu %g %d %g %g\n", (unsigned long long)id, o.burn, o.on ? 1 : 0, o.wireT, o.wireHeat);
     if (fclose(h) == 0) MoveFileExW(t.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
   }
 
@@ -1129,6 +1155,26 @@ struct Survival {
         good = fscanf(h, "%d %d", &n, &v) == 2;
         if (good && n >= 0 && n < ITEMS) keen[n] = std::clamp(v, 0, KEEN);
       } else if (!strcmp(k, "warm")) good = fscanf(h, "%f", &warmth) == 1;
+      else if (!strcmp(k, "generator")) {
+        Generator o;
+        int on = 0;
+        good = fscanf(h, "%llu %f %d %f %f", &id, &o.burn, &on, &o.wireT, &o.wireHeat) == 5;
+        if (good) {
+          o.on = on != 0;
+          o.burn = std::clamp(o.burn, 0.f, 90.f);
+          o.wireT = std::clamp(o.wireT, 200.f, 1500.f);
+          generators[id] = o;
+        }
+      } else if (!strcmp(k, "pinteg")) {
+        float v = 1;
+        good = fscanf(h, "%d %f", &n, &v) == 2;
+        if (good && n >= 0 && n < (int)pieces.size()) pieces[n].integrity = std::clamp(v, 0.f, 1.f);
+      } else if (!strcmp(k, "tinteg")) {
+        float v = 1;
+        good = fscanf(h, "%d %f", &n, &v) == 2;
+        if (good && n >= 0 && n < (int)things.size()) things[n].integrity = std::clamp(v, 0.f, 1.f);
+      } else if (!strcmp(k, "breath")) good = fscanf(h, "%f", &breath) == 1;
+      else if (!strcmp(k, "stamina")) good = fscanf(h, "%f", &stamina) == 1;
       else break;
     }
     fclose(h);
@@ -1137,6 +1183,8 @@ struct Survival {
     health = std::clamp(health, 0.05f, 1.f);
     food = std::clamp(food, 0.f, 1.f);
     drink = std::clamp(drink, 0.f, 1.f);
+    breath = std::clamp(breath, 0.f, 1.f);
+    stamina = std::clamp(stamina, 0.f, 1.f);
     if (hand < 0 || !held(hand) || !have[hand]) hand = -1;
     return good;
   }

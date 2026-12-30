@@ -2,6 +2,7 @@
 // (change both), the window of simulated ground that follows you, and the ground you changed, which is kept in a file.
 #pragma once
 #include <set>
+#include <string>
 
 #include "shaders/planet_scale.glsl"
 
@@ -42,7 +43,7 @@ inline double RB[BODIES] = { RPLANET, RMOON, 20000, 20000, 4000 };
 constexpr double PULL[BODIES] = { 1, MOONG, 0.55, 0.70, 0 };
 constexpr const char* NAME[BODIES] = { "planet", "moon", "Rime", "Ember", "rock" };
 
-inline bool voxel() { return body == 2 || body == 3; }
+inline bool columnWorld() { return body == 2 || body == 3; }
 
 // A loose rock. of: 0 or 1 a piece of the planet or the moon, -1 an asteroid. Its ground is the moon's formulas with other numbers
 // (moonHeight), so the small ones are lumps and the craters keep their shape
@@ -86,6 +87,7 @@ inline double pullOf(int b);
 // same formulas, so sand, soil, gravel, water and plants are the same, only hills, rivers and climates lie closer together
 constexpr double RWILD = 3000;
 inline bool wild = false;
+inline bool restless = false;  // the survival planet whose plates move (survival_tectonics.inc); the usual one stays as it is
 
 inline double pullOf(int b) {
   return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : b == 0 && !wild ? pull0 : b == 1 ? MOONG * sys.moon : PULL[b];
@@ -96,7 +98,7 @@ inline int partner() { return body == 0 || body == ROCK && rock.of == 0 ? 1 : 0;
 
 // how high you are, for the land that floats over Rime and Ember
 inline double above = 0;
-// the land of the voxel worlds: one file for the shaders and for here
+// the land of the outer worlds: one file for the shaders and for here
 namespace vox {
 using uint = uint32_t;
 using std::abs, std::floor, std::max, std::min, std::pow, std::sqrt, std::tan;
@@ -448,11 +450,148 @@ inline Clime clime(D3 n) {
 // how far the top of the ice stands over the sea. Frozen water is ground to everything: you walk on it (earthAt)
 constexpr double ICE = 0.06;
 
+// Tectonic landforms on the restless survival planet (survival_tectonics.inc fills these from the sandbox plate model). Each
+// arc is a plate boundary on the unit sphere: start and end directions, style 0 convergent / 1 divergent / 2
+// transform, height and width as fractions of R, and the side (+1/-1) of the overriding plate for convergent arcs.
+// scarp, scarpCentre and scarpSpan are the fresh ground offset grown by large earthquakes on this boundary (a
+// thrust/normal scarp or a transform pressure ridge and furrow), localised along the arc. planetground.glsl has the
+// same function (tectonicLift).
+constexpr int ARCS = 16;
+constexpr double TECTONIC_SCARP_WIDTH = 0.005;  // scarp transition half-width / R
+struct TectonicArc {
+  D3 a, b;
+  double style = 0, amp = 0, width = 0, side = 1;
+  double scarp = 0, scarpCentre = 0.5, scarpSpan = 0.15;
+};
+inline int tectonicArcCount = 0;
+inline TectonicArc tectonicArcs[ARCS];
+// Volcanoes of the survival planet (survival_tectonics.inc fills these from the sandbox volcano module): centre
+// direction, kind (0 shield, 1 stratovolcano), cone radius / R, height / R, crater radius / cone radius, summit
+// depression depth / R. planetground.glsl has the same shape function.
+constexpr int VOLCANOES = 12;
+struct Volcano {
+  D3 c;
+  double kind = 0, radius = 0, height = 0, crater = 0.1, depression = 0;
+};
+inline Volcano volcanoes[VOLCANOES];
+inline int volcanoCount = 0;
+inline double tectonicLift(D3 n, D3& og) {
+  if (!wild || (tectonicArcCount <= 0 && volcanoCount <= 0)) return 0.0;
+  double lift = 0.0;
+  D3 grad;
+  auto bell = [](double x, double c, double s, double& d) {
+    const double q = (x - c) / s, e = std::exp(-q * q);
+    d = -2.0 * q / s * e;
+    return e;
+  };
+  for (int k = 0; k < tectonicArcCount && k < ARCS; k++) {
+    const TectonicArc& t = tectonicArcs[k];
+    const D3 cr = cross(t.a, t.b);
+    const double cl = std::sqrt(dot(cr, cr));
+    if (!(cl > 1e-9)) continue;
+    const D3 v = cr * (1.0 / cl), t0 = cross(v, t.a);
+    const double L = std::atan2(dot(t.b, t0), dot(t.b, t.a));
+    if (!(L > 1e-6)) continue;
+    const double al = std::atan2(dot(n, t0), dot(n, t.a));
+    if (!(al > 0.0) || !(al < L)) continue;
+    const double margin = std::min(0.12 * L, 0.45), wa = step(0.0, margin, al), wb = step(0.0, margin, L - al), wIn = wa * wb;
+    if (!(wIn > 0.0)) continue;
+    const double across = std::asin(std::clamp(dot(n, v), -1.0, 1.0));
+    const double cosA = std::max(std::sqrt(std::max(0.0, 1.0 - dot(n, v) * dot(n, v))), 1e-3);
+    const D3 acrossDir = v * (1.0 / cosA);
+    if (t.width > 1e-6) {
+      const double u = across / t.width;
+      double f = 0.0, df = 0.0, d1, d2, d3;
+      if (t.style < 0.5) {
+        const double x = u * t.side;
+        const double ridge = bell(x, 0.55, 0.50, d1), foot = bell(x, 1.45, 0.80, d2), trench = bell(x, -0.40, 0.38, d3);
+        f = ridge + 0.30 * foot - 0.50 * trench;
+        df = (d1 + 0.30 * d2 - 0.50 * d3) * t.side;
+      } else if (t.style < 1.5) {
+        const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+        const double rift = bell(u, 0.0, 0.38, d1), sh = bell(au, 0.95, 0.50, d2);
+        f = -0.55 * rift + 0.35 * sh;
+        df = -0.55 * d1 + 0.35 * d2 * su;
+      } else {
+        const double au = std::fabs(u), su = u < 0.0 ? -1.0 : 1.0;
+        const double tr = bell(u, 0.0, 0.28, d1), sh = bell(au, 0.70, 0.45, d2);
+        f = -0.15 * tr + 0.10 * sh;
+        df = -0.15 * d1 + 0.10 * d2 * su;
+      }
+      const double A = t.amp * R;
+      lift += A * wIn * f;
+      const double tIn = std::clamp(al / margin, 0.0, 1.0), tOut = std::clamp((L - al) / margin, 0.0, 1.0);
+      const double dwIn = (6.0 * tIn * (1.0 - tIn) / margin) * wb - wa * (6.0 * tOut * (1.0 - tOut) / margin);
+      grad = grad + acrossDir * (A * wIn * df / t.width) + t0 * (A * f * dwIn);
+    }
+    // Fresh scarp from large earthquakes: a step across the boundary (thrust/normal) or a pressure ridge and furrow
+    // (transform), localised around scarpCentre along the arc.
+    if (t.scarp > 0.0) {
+      const double spanAng = std::max(t.scarpSpan, 1e-4) * L, off = al - t.scarpCentre * L;
+      const double fade = std::max(0.30 * spanAng, 0.02 * L);
+      const double waS = step(0.0, fade, spanAng + off), wbS = step(0.0, fade, spanAng - off), wS = waS * wbS;
+      if (wS > 0.0) {
+        const double uS = across / TECTONIC_SCARP_WIDTH;
+        double fS = 0.0, dfS = 0.0;
+        if (t.style < 1.5) {
+          const double x = uS * t.side, tt = std::clamp((x + 1.0) * 0.5, 0.0, 1.0);
+          const double st = tt * tt * (3.0 - 2.0 * tt) - 0.5;
+          if (t.style < 0.5) {
+            fS = st;
+            dfS = 3.0 * tt * (1.0 - tt) * t.side;
+          } else {
+            fS = -st;
+            dfS = -3.0 * tt * (1.0 - tt) * t.side;
+          }
+        } else {
+          double d1, d2;
+          const double r1 = bell(uS, 0.9, 0.55, d1), r2 = bell(uS, -0.9, 0.55, d2);
+          fS = 0.6 * (r1 - r2);
+          dfS = 0.6 * (d1 - d2);
+        }
+        const double AS = t.scarp * R;
+        lift += AS * wS * fS;
+        const double tS1 = std::clamp((spanAng + off) / fade, 0.0, 1.0), tS2 = std::clamp((spanAng - off) / fade, 0.0, 1.0);
+        const double dwS = (6.0 * tS1 * (1.0 - tS1) / fade) * wbS - waS * (6.0 * tS2 * (1.0 - tS2) / fade);
+        grad = grad + acrossDir * (AS * wS * dfS / TECTONIC_SCARP_WIDTH) + t0 * (AS * fS * dwS);
+      }
+    }
+  }
+  // Volcano cones: concave flanks from the angle of repose, a bowl crater at the summit and, after a caldera
+  // collapse, a deep circular basin. planetground.glsl volcanoLift sums the same shape.
+  for (int k = 0; k < volcanoCount && k < VOLCANOES; k++) {
+    const Volcano& v = volcanoes[k];
+    if (!(v.radius > 1e-6) || !(v.height > 0.0)) continue;
+    const double ang = std::acos(std::clamp(dot(n, v.c), -1.0, 1.0)), u = ang / v.radius;
+    if (!(u >= 0.0) || u >= 1.0) continue;
+    const double uc = std::clamp(v.crater, 0.02, 0.65);
+    double f = 0.0, df = 0.0;
+    if (u < uc) {
+      const double q = u / uc, drop = std::min(v.depression / std::max(v.height, 1e-6), 2.5);
+      f = 1.0 - drop * (1.0 - q * q);
+      df = 2.0 * drop * q / uc;
+    } else {
+      const double s = (u - uc) / (1.0 - uc), rem = std::max(0.0, 1.0 - s);
+      f = rem * std::sqrt(rem);
+      df = -1.5 * std::sqrt(rem) / (1.0 - uc);
+    }
+    const double A = v.height * R;
+    lift += A * f;
+    D3 toward = v.c - n * dot(n, v.c);
+    const double tl = std::sqrt(dot(toward, toward));
+    if (tl > 1e-9) grad = grad - toward * (A * df / (v.radius * tl));
+  }
+  grad = grad - n * dot(grad, n);
+  og = og + grad;
+  return lift;
+}
+
 // height of the untouched ground over the sea (m). broad: without the small bumps. bare: without waterfalls
 inline double height(D3 n, bool broad = false, bool bare = false) {
-  if (voxel()) {
+  if (columnWorld()) {
     const vox::VoxCol v = Column::of(n).land();
-    return v.hi > 0 && v.over != vox::M_PINE && v.over != vox::M_CHARRED && above > v.hi - 0.6 ? v.hi : v.h;
+    return v.hi > 0 && v.over != vox::M_PINE && v.over != vox::M_CHARRED && v.over != vox::M_GRASS &&
+                   v.over != vox::M_BURNING && above > v.hi - 0.6 ? v.hi : v.h;
   }
   if (body) return moonHeight(n, broad);
   double erg = 0;
@@ -605,6 +744,8 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
       y += w * (3.6 * r * r - 1.1);
     }
   }
+  // plate boundaries: mountains over subduction zones, trenches beside them, rift valleys and transform troughs
+  y += tectonicLift(n, og);
   if (!bare)
     for (const Fall& q : falls) {
       double u, v;
@@ -623,7 +764,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
 }
 
 // chart squares across one face of the cube: 960 on the planet at 600000 m, so a chart stays about 980 m; 51 on the moon;
-// 8 on the 3000 m survival planet; 32 on the voxel worlds
+// 8 on the 3000 m survival planet; 32 on the outer worlds
 constexpr int CHART_M_PLANET = (int)(ATOMICS_CHART_M + 0.5), CHART_M_MOON = 51;
 inline int chartSquares() { return wild && !body ? 8 : body == 0 ? CHART_M_PLANET : body == 1 ? (int)std::lround(CHART_M_MOON * sys.moon) : body == ROCK ? (int)std::clamp(R / 375, 6.0, 24.0) : 32; }
 
@@ -690,15 +831,26 @@ struct Gpu {
   int32_t farmI[4];
   float props[12][4];
   int32_t propN[4];
-  // the voxel worlds (shaders/voxmarch.glsl)
+  // the outer worlds (shaders/voxmarch.glsl)
   float voxN[12][4], voxT[12][4];
   int32_t voxI[6][4], voxNow[24][4], voxOn[4];
   float worlds[2][4];
   float floors[48][4];  // survival: what stands on the ground there, x, -, z, how far nothing grows; propN[2] of them
   int32_t seed[4];  // world seed, 0 for the default land; XORed into the noise seeds on both sides
+  // seasons in 16 to 23: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain (Game::planetFrame).
+  // 0 to 15 are free: another size or seed of the planet is told by F, f and seed
+  float build[24];
+  // tectonic landforms of the survival planet (tectonicArcs): 16 arcs, four vec4 each (start+style, end+side,
+  // height+width, scarp offset+centre+span), and how many are used
+  float arc[64][4];
+  int32_t arcN[4];
+  // volcanoes of the survival planet (volcanoes): 12 vents, two vec4 each (centre+kind, radius+height+crater+depression)
+  float volcano[24][4];
+  int32_t volcN[4];
 };
 
-static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 16);
+static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 16 + 96 +
+                              64 * 16 + 16 + 24 * 16 + 16);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1478,6 +1630,25 @@ struct World {
   bool on = false;
   D3 drift;
   D3 sun0{ 0, 1, 0 };
+  // Calendar clock: one UTC Unix timestamp in double seconds, plus the saved clock behavior.
+  double simUtcSeconds = 0;
+  double timeScale = 1.0;
+  bool syncDateWithSystem = false, syncDateOnly = false;
+  bool clockLoaded = false;
+  double savedUtcSeconds = 0;
+  double savedTimeScale = 1.0;
+  bool savedSyncDate = false, savedSyncOnly = false;
+
+  bool clockDirty() const {
+    return simUtcSeconds != savedUtcSeconds || timeScale != savedTimeScale || syncDateWithSystem != savedSyncDate ||
+           syncDateOnly != savedSyncOnly;
+  }
+  void clockSaved() {
+    savedUtcSeconds = simUtcSeconds;
+    savedTimeScale = timeScale;
+    savedSyncDate = syncDateWithSystem;
+    savedSyncOnly = syncDateOnly;
+  }
   // ground that is not as nature made it. Tiles inside the window have their truth on the GPU
   std::unordered_map<Key, Tile, KeyHash> kept;
   Wood wood;
@@ -1524,7 +1695,7 @@ struct World {
     return true;
   }
 
-  // Where the card keeps columns of the voxel worlds: for each of the three faces turned to you eight levels, each a square of
+  // Where the card keeps columns of the outer worlds: for each of the three faces turned to you eight levels, each a square of
   // 512 x 512 columns round you, the next twice as wide. voxNew: which of them have moved and need columns
   uint32_t voxNew = 0;
   bool voxOld = true;  // nothing on the card is right
@@ -1536,8 +1707,8 @@ struct World {
   void fillVox(Gpu& g, D3 n, D3 cx, D3 cz, double alt) {
     static constexpr double Q = PI / 4;
     voxNew = 0;
-    g.voxOn[0] = voxel();
-    if (!voxel()) return;
+    g.voxOn[0] = columnWorld();
+    if (!columnWorld()) return;
     const D3 p = n * (R + alt), e[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
     const double v[3] = { n.x, n.y, n.z };
     for (int f = 0; f < 6; f++) {
@@ -1617,6 +1788,48 @@ struct World {
     put(g.cd, n - chart.N);
     fillVox(g, n, cx, cz, alt);
     g.R_ = (float)R;
+    const int arcCount = wild && !body ? std::min(tectonicArcCount, ARCS) : 0;
+    g.arcN[0] = arcCount;
+    g.arcN[1] = g.arcN[2] = g.arcN[3] = 0;
+    for (int k = 0; k < ARCS * 4; k++)
+      for (int c = 0; c < 4; c++) g.arc[k][c] = 0.0f;
+    for (int k = 0; k < arcCount; k++) {
+      const TectonicArc& a = tectonicArcs[k];
+      float* base = g.arc[4 * k];
+      base[0] = (float)a.a.x;
+      base[1] = (float)a.a.y;
+      base[2] = (float)a.a.z;
+      base[3] = (float)a.style;
+      base[4] = (float)a.b.x;
+      base[5] = (float)a.b.y;
+      base[6] = (float)a.b.z;
+      base[7] = (float)a.side;
+      base[8] = (float)a.amp;
+      base[9] = (float)a.width;
+      base[10] = 0.0f;
+      base[11] = 0.0f;
+      base[12] = (float)a.scarp;
+      base[13] = (float)a.scarpCentre;
+      base[14] = (float)a.scarpSpan;
+      base[15] = 0.0f;
+    }
+    const int volCount = wild && !body ? std::min(volcanoCount, VOLCANOES) : 0;
+    g.volcN[0] = volCount;
+    g.volcN[1] = g.volcN[2] = g.volcN[3] = 0;
+    for (int k = 0; k < VOLCANOES * 2; k++)
+      for (int c = 0; c < 4; c++) g.volcano[k][c] = 0.0f;
+    for (int k = 0; k < volCount; k++) {
+      const Volcano& v = volcanoes[k];
+      float* base = g.volcano[2 * k];
+      base[0] = (float)v.c.x;
+      base[1] = (float)v.c.y;
+      base[2] = (float)v.c.z;
+      base[3] = (float)v.kind;
+      base[4] = (float)v.radius;
+      base[5] = (float)v.height;
+      base[6] = (float)v.crater;
+      base[7] = (float)v.depression;
+    }
     g.sea = (float)-datum;
     g.alt = (float)alt;
     g.y0 = -(float)std::sqrt(std::max(0.0, 1 - std::pow(R / (R + std::max(alt, 0.0)), 2)));
@@ -1653,7 +1866,7 @@ struct World {
       }
     }
     {
-      const Clime c = voxel() ? Clime{} : clime(n);
+      const Clime c = columnWorld() ? Clime{} : clime(n);
       g.clime[0] = (float)c.desert;
       g.clime[1] = (float)c.jungle;
       g.clime[2] = (float)c.blossom;
@@ -1702,6 +1915,7 @@ struct World {
   // chopped palms, then "BURN", how many, and the burnt trees: an older program does not read on
   void load(const std::wstring& f) {
     file = f;
+    clockLoaded = false;
     FILE* h = _wfopen(f.c_str(), L"rb");
     if (!h) return;
     uint32_t head[3] = {};
@@ -1742,11 +1956,25 @@ struct World {
           wood.burns[{ w[0], w[1], w[2] }] = b;
         }
       }
+    // clock chunk: one UTC timestamp in double seconds, time scale and sync flags
+    if (good && fread(more, 4, 2, h) == 2 && more[0] == 0x4B4C4343 && more[1] == 1) {
+      double utc = 0, ts = 1;
+      uint32_t flags = 0;
+      if (fread(&utc, 8, 1, h) == 1 && fread(&ts, 8, 1, h) == 1 && fread(&flags, 4, 1, h) == 1 && std::isfinite(utc) &&
+          std::isfinite(ts) && ts >= 0.0 && ts <= 100.0) {
+        simUtcSeconds = utc;
+        timeScale = ts;
+        syncDateWithSystem = (flags & 1u) != 0;
+        syncDateOnly = (flags & 2u) != 0;
+        clockLoaded = true;
+        clockSaved();
+      }
+    }
     fclose(h);
   }
 
   bool save() {  // beside the old one first, so a power cut cannot lose both
-    if (!dirty || file.empty()) return true;
+    if ((!dirty && !clockDirty()) || file.empty()) return true;
     const std::wstring t = file + L".new";
     FILE* h = _wfopen(t.c_str(), L"wb");
     if (!h) return false;
@@ -1760,9 +1988,16 @@ struct World {
     const uint32_t burnt[2] = { 0x4E525542, (uint32_t)wood.burns.size() };
     good = good && fwrite(burnt, 4, 2, h) == 2;
     for (auto& [w, b] : wood.burns) good = good && fwrite(w.data(), 4, 3, h) == 3 && fwrite(&b.done, 4, 1, h) == 1;
+    const uint32_t clk[2] = { 0x4B4C4343, 1 };
+    const uint32_t flags = (syncDateWithSystem ? 1u : 0u) | (syncDateOnly ? 2u : 0u);
+    good = good && fwrite(clk, 4, 2, h) == 2 && fwrite(&simUtcSeconds, 8, 1, h) == 1 && fwrite(&timeScale, 8, 1, h) == 1 &&
+           fwrite(&flags, 4, 1, h) == 1;
     good = fclose(h) == 0 && good;
     if (good) good = MoveFileExW(t.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-    if (good) dirty = false;
+    if (good) {
+      dirty = false;
+      clockSaved();
+    }
     return good;
   }
 };

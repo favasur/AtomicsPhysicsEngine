@@ -146,11 +146,7 @@ struct Tour {
     return start;
   }
 
-  D3 sunDir(float a) const {
-    const double k = 0.45;
-    return planet::unit(G.home[0] * (-std::cos(a) * std::cos(k)) + G.home[1] * std::sin(a) +
-                        G.home[2] * (std::cos(a) * std::sin(k)));
-  }
+  D3 sunDir(float a) const { return G.sunVectorFor(a, G.yearAngle()); }
 
   // the time of day at which the sun stands so high over n (degrees), going up or, late, going down
   void sun(D3 n, double degrees, bool late) {

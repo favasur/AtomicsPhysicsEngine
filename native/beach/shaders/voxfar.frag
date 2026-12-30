@@ -1,7 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
-// A voxel world from so high up that no cube can be told from the next.
+// A outer world from so high up that no cube can be told from the next.
 #define LAND(p)
 #include "shade.glsl"
 #include "voxball.glsl"

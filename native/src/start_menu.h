@@ -428,6 +428,10 @@ private:
       set_.v[S::CREATIVE] = set_.on(S::CREATIVE) ? 0 : 1;
       set_.dirty = true;
     }
+    if (plate(ui, row(42), 0x7024u, set_.on(S::RESTLESS) ? "Planet: restless, with earthquakes and volcanoes" : "Planet: quiet", true)) {
+      set_.v[S::RESTLESS] = set_.on(S::RESTLESS) ? 0 : 1;
+      set_.dirty = true;
+    }
     if (plate(ui, row(42), 0x7021u, "All settings", true)) return SETTINGS_PAGE;
     if (plate(ui, row(42), 0x7023u, "Tickets (F1)", true)) return TICKETS_PAGE;
     if (plate(ui, row(42), 0x7022u, "Back (Esc)", true)) screen = HOME;

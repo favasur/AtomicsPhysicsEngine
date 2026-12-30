@@ -23,6 +23,22 @@ Under another sky the clouds are made anew (`cloudNew` in `clouds.inc`): `sky.co
 
 NVIDIA's OpenGL compiler refuses a shader of more than 65536 instructions, and `body.comp` had come to 65582. Each place that calls `earthAt` adds about 16000, so ask for the land in one place. Vulkan and DirectX 12 say nothing: always start the game on OpenGL too.
 
+## What is new in 1.14
+All of it is by favasur, from pull request 6 (its folder `native/engine` is `native/beach` here, `app.cpp` is `beachmap.cpp`).
+
+| What | Where | Test |
+|---|---|---|
+| Swimming, breath, stamina | `sandbox/swimming`, `deepWater` in `moving.inc`, `survive` in `survival_play.inc` | `terrain survival hazards` |
+| Seasons and the calendar | `sandbox/seasons.h`, `updateClock` in `weather.inc`, `PL.build[16..23]`, `seasonAirTemp` in `planetground.glsl` | `terrain survival hazards` |
+| Generator and power | `sandbox/power_grid`, `sandbox/interior`, `survival_power.inc` | `terrain survival hazards` |
+| Lava, crust and steam | `isLavaPaint` in `common.glsl`, `sand.comp`, `fire.comp`, `lavaGlow` in `shade.glsl` | `terrain worlds ember` |
+| Sand and water with real numbers | `Globals::sandA..C`, `waterA..D`, filled in `menu.inc` | `terrain` |
+| The restless planet | `sandbox/tectonics`, `volcanoes`, `vortex_rings`, `landslides`, `liquefaction`, `survival_tectonics.inc`, `tectonicLift` in `planet.h` and `planetground.glsl` | `terrain survival hazards` |
+
+`planet::restless` is only true in Survival with "Planet: restless" chosen; it has saves of its own (`survival_1_restless`). Elsewhere there are no arcs and no volcanoes, and `tectonicLift` gives 0.
+
+Taken otherwise than in the pull request: the planet keeps its 120 km and its own seed and star code; tunnels, eclipses and the cave stream are not in; the sun has one angle for the whole planet, and where you stand turns it once (`planetSun`).
+
 ## What is new in 1.12
 | What | Where | Test |
 |---|---|---|
@@ -44,4 +60,4 @@ Dust is the dearest thing in the picture when much of it is in the air: `part.fr
 - On the beach on High a frame takes 36 to 37 ms on Vulkan (DirectX 12: 41, OpenGL: 43). Before 1.12 it was 35. The passes for land and for the last picture are the ones that grew. Reading the colours of the air without a table, and skipping `bent` when no power is at work, changed nothing that could be measured.
 - Every planet you can jump to is made by the formulas of the large planet, and each has one moon, though `universe.h` gives some of them several.
 - `saves\star.txt` keeps where you stood on the planet of a star. If you were in space, on its moon or on a small world, you come back above the planet.
-- Pull requests 5 and 6 on GitHub are not merged. From 6 only the crystal and the metals were taken.
+- Pull requests 5 and 6 on GitHub are not merged. From 6 the crystal, the metals and what is listed under 1.14 were taken; the 600 km planet, tunnels, eclipses, cave stream, the folder name and the platform layer were not.

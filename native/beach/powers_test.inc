@@ -75,6 +75,32 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
     G.yaw = (float)std::atan2(planet::dot(u, cx), planet::dot(u, cz));
     G.pitch = (float)std::asin(std::clamp(planet::dot(u, G.under()), -1.0, 1.0));
   };
+  if (want(L"lava")) {
+    stand(-6, 0, sea * -1.0, -0.45f);
+    in.hit['6'] = true;
+    run(1);
+    say("6 takes lava", G.stuff == 5);
+    auto molten = [&] {
+      const auto M = ctx.read(G.beach.M[G.beach.s]);
+      int n = 0;
+      for (size_t i = 0; i + 1 < M.size(); i += 4) n += M[i + 1] > 1.5f;
+      return n;
+    };
+    const int m0 = molten();
+    G.brush = 0.6f;
+    in.right = true;
+    run(90);
+    in.right = false;
+    run(60);
+    pic(L"v1_lava");
+    const int m1 = molten();
+    run(240);
+    snprintf(b, sizeof b, "  %d cells of lava before, %d after pouring, %d four seconds later\n", m0, m1, molten());
+    log += b;
+    say("RMB pours lava", m0 == 0 && m1 > 50);
+    G.stuff = 0;
+    G.brush = 0.35f;
+  }
   if (want(L"cut")) {
     stand(-6, 0, sea * -1.0, -0.45f);
     speed("nothing going on");

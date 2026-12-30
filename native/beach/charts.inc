@@ -177,6 +177,20 @@ void Game::planetFrame() {
       }
   }
   W.fill(p, eye.x, eye.z, eye.y + W.datum, 0);
+  // seasonal fields for the shaders: spin axis, lagged seasonal term, declination, hour angle, cloud and rain
+  {
+    const double theta = yearAngle(), dec = sandbox::seasons::solarDeclination(theta), H = double(sunAngle) - planet::PI * 0.5;
+    const auto cal = sandbox::seasons::utcCalendar(simUtcSeconds);
+    const planet::D3 axis = spinAxis();
+    p.build[16] = (float)axis.x;
+    p.build[17] = (float)axis.y;
+    p.build[18] = (float)axis.z;
+    p.build[19] = (float)std::sin(theta - sandbox::seasons::thermalLagRad(cal.daysInYear));
+    p.build[20] = (float)std::sin(dec);
+    p.build[21] = (float)H;
+    p.build[22] = std::clamp(sky.cover, 0.f, 1.f);
+    p.build[23] = std::clamp(sky.rain, 0.f, 1.f);
+  }
 }
 
 void Game::cameraTurned(float turn, float x0, float z0) {

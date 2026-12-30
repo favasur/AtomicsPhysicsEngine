@@ -136,7 +136,7 @@ Packs are not part of this project and keep their authors' terms.
 | Mouse wheel | Size of what you pick up |
 | Mouse wheel (flying) | Flight speed |
 | Alt (while holding) | Free the mouse to stretch what you hold |
-| 1 to 5 (also on the number pad) | Choose what the right mouse button places: sand, dirt, gravel, moss, water |
+| 1 to 6 (also on the number pad) | Choose what the right mouse button places: sand, dirt, gravel, moss, water, lava |
 | Right mouse (empty hands) | Place it |
 | Y or middle mouse | Use the power you have |
 | O / I | Next / last power |
@@ -191,4 +191,5 @@ Free and open source. The code is under the [MIT licence](LICENSE). NVIDIA DLSS 
 
 ## Credits
 
+- [favasur](https://github.com/favasur), contributor: the generator and its power grid, lava, the physics of sand and water, swimming, seasons, and the restless planet with its plates, volcanoes and earthquakes (1.14); quartz as electron clouds and metals with real numbers (1.12).
 - NVIDIA DLSS by NVIDIA. It is a choice on the Picture page of the Esc menu and works on NVIDIA RTX cards; on other cards the engine uses its own upscaler.

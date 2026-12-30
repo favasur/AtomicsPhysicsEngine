@@ -461,6 +461,10 @@ vec4 broadLit() {
       }
       shine = style == 3 ? 0.35 : 0.16;
     }
+    // autumn yellowing and winter dormancy from the local air temperature
+    float dormancy = 1.0 - seasonWarmth(vH.w - PL.sea);
+    if (style == 6) alb *= mix(1.0, 0.78, 0.45 * dormancy);
+    else alb = mix(alb, alb * vec3(1.48, 1.02, 0.36) + vec3(0.018, 0.008, 0.0), 0.58 * dormancy);
     if (style != 6 && snowy > 0.0) {
       float s = smoothstep(0.45, 0.75, n3(vP * 2.3) * 0.5 + 0.5 * abs(N.y) + 0.2 * rnd) * snowy;
       alb = mix(alb, SNOWC, s);

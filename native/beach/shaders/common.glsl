@@ -174,6 +174,23 @@ layout(buffer_reference, scalar) buffer Globals {
   // the survival game: things near you, and the cave you are in
   Gear GEAR;
   U1 CAVE;
+  // sand flow model from sandbox::sandFlowParameters (same order as beach_globals.h):
+  // sandA = dry friction, saturated friction, capillary friction, dry bulk density (kg/m3)
+  // sandB = saturated bulk density (kg/m3), wetting rate, drying rate, soaked drying rate (1/s)
+  // sandC = peak capillary cohesion (Pa), three reserves
+  vec4 sandA, sandB, sandC;
+  // water flow model from sandbox::waterFlowParameters (same order as beach_globals.h):
+  // waterA = viscosity, reference viscosity, density, surface tension
+  // waterB = ice density, ice expansion ratio, melting point, boiling point
+  // waterC = latent heat of fusion, latent heat of vaporization, 4 C density-maximum temperature, maximum density
+  // waterD = density-curve curvature, ambient water temperature, freezing rate, melting rate
+  vec4 waterA, waterB, waterC, waterD;
+  // lava flow model from sandbox::lavaFlowParameters (same order as beach_globals.h):
+  // lavaA = viscosity, reference viscosity, density, surface tension
+  // lavaB = solid density, expansion ratio, melting point, boiling point
+  // lavaC = latent heat of fusion, latent heat of vaporization, reference temperature, temperature
+  // lavaD = heat capacity, thermal conductivity, freezing rate, melting rate
+  vec4 lavaA, lavaB, lavaC, lavaD;
 };
 
 layout(push_constant, scalar) uniform PC {
@@ -183,6 +200,15 @@ layout(push_constant, scalar) uniform PC {
 }
 
 pc;
+
+// Liquid water density from the two-state model near its 4 C maximum; matches the model at 1..20 C.
+float waterDensityAt(float temperatureK) {
+  float d = temperatureK - pc.g.waterC.z;
+  return max(0.0, pc.g.waterC.w * (1.0 - pc.g.waterD.x * d * d));
+}
+
+// Flow damping and water drag scale with dynamic viscosity against the 20 C reference.
+float waterViscosityRatio() { return pc.g.waterA.x / max(pc.g.waterA.y, 1e-12); }
 
 layout(constant_id = 0) const int NZ = 768;  // cells along the shore
 const int NX = NZ, NP = 65536;  // cells from sea to dunes, flying particles
@@ -395,6 +421,8 @@ vec3 ground0(vec2 p, float depth) {
 
 // the ground keeps track of what its top few centimetres are: what lands on it mixes in, what leaves it uncovers what was below
 const float SKIN = 0.04;
+
+bool isLavaPaint(vec3 m) { return m.y > 1.5; }
 
 void gained(inout vec4 m, vec3 what, float d) { m.xyz = mix(m.xyz, what, clamp(d / SKIN, 0.0, 1.0)); }
 

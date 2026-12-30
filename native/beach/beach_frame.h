@@ -346,8 +346,9 @@ inline void Beach::useHands(VkCommandBuffer c, const Now& now) {
 
 // what burns
 inline void Beach::burn(VkCommandBuffer c, const Now& now) {
-  burning = !planet::body && pg.fire[0] > 0.5f;
-  if (planet::body || pg.fire[1] <= 0.5f) return;
+  const bool ember = planet::body == 3;
+  burning = (!planet::body || ember) && pg.fire[0] > 0.5f;
+  if ((planet::body && !ember) || pg.fire[1] <= 0.5f) return;
   const float t = (float)std::min(now.dt, 0.05);
   pass(c, fire, 7, 1, 1);
   grid(c, fire, 0, t);
@@ -465,7 +466,7 @@ inline void Beach::prepareDrawing(VkCommandBuffer c, const Now& now) {
   if (inCave) bringCave(c);
   bakeCrafting(c);
   if (!inside.on && !inCave) {
-    if (planet::voxel()) {
+    if (planet::columnWorld()) {
       // columns that have come near: each level by itself, then the highest of every 8 x 8
       const uint32_t all = world->voxNew;
       for (uint32_t pass_ : { 0u, 32u })
@@ -474,7 +475,7 @@ inline void Beach::prepareDrawing(VkCommandBuffer c, const Now& now) {
       world->voxFilled(pg);
     }
     // the land mesh first: it tells which trees stand behind a hill
-    if (!planet::voxel()) pass(c, rings, 0, (SEG + 1 + 63) / 64, ringCount() + 1);
+    if (!planet::columnWorld()) pass(c, rings, 0, (SEG + 1 + 63) / 64, ringCount() + 1);
     if (treesNear()) {
       if (pg.shNext[3]) pass(c, treeC, 6, 16, pg.shNext[3]);
       pass(c, treeC, 2, 2, 1);
@@ -488,14 +489,14 @@ inline void Beach::prepareDrawing(VkCommandBuffer c, const Now& now) {
       }
     }
     // the land's light on itself (landlight.glsl): new places, then a quarter of the rows
-    if (!planet::voxel()) {
+    if (!planet::columnWorld()) {
       pass(c, lit, 0, 32, 32, 3);
       pass(c, lit, 5, 32, 32, 1, STEP, false);
       pass(c, lit, 1 + (litTurn++ & 3), 32, 8, 3);
     }
   }
-  // the flames to draw
-  if (!planet::body && live() && !inCave && pg.fire[1] > 0.5f) {
+  // the flames to draw (also Ember's runtime lava-contact fire)
+  if ((!planet::body || planet::body == 3) && live() && !inCave && pg.fire[1] > 0.5f) {
     pass(c, fire, 3, 1, 1);
     grid(c, fire, 4);
     pass(c, fire, 5, 64 + (BODIES * 12 + 63) / 64, 1);
@@ -510,7 +511,7 @@ inline void Beach::prepareDrawing(VkCommandBuffer c, const Now& now) {
 // bodies first, then the surface, then the sky behind them, then spray over everything
 inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
   const Globals& g = now.g;
-  const bool under = !planet::voxel() && live() && liveFrames > 4 && g.cam.y < stateAt(1)[1];  // is the eye under water?
+  const bool under = !planet::columnWorld() && live() && liveFrames > 4 && g.cam.y < stateAt(1)[1];  // is the eye under water?
   // the pipeline for this eye; while the driver is still making it, the one for an eye above the water, or the plain one
   auto use = [&](const VkPipeline* p, VkPipeline plain = nullptr) {
     vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p[under] ? p[under] : p[0] ? p[0] : plain);
@@ -547,7 +548,7 @@ inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
   vk->passing(c, "drawing land and water");
   // the far rings with a shader that need not know what the land is made of (surffar.frag)
   const uint32_t rings_ = ringCount(), close = under ? rings_ : surface[0] ? std::min(closeRings(), rings_) : 0;
-  if (planet::voxel()) {
+  if (planet::columnWorld()) {
     if (const VkPipeline p = pg.alt > 5200 ? voxFar : voxDraw) {
       vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
       vkCmdDraw(c, 3, 1, 0, 0);
@@ -556,7 +557,7 @@ inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
     use(surface, surfFar);
     if (close) vkCmdDraw(c, 2 * (SEG + 1), close, 0, 0);
   }
-  if (close < rings_ && !planet::voxel()) {
+  if (close < rings_ && !planet::columnWorld()) {
     vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, surfFar);
     vkCmdDraw(c, 2 * (SEG + 1), rings_ - close, 0, close);
   }
@@ -586,7 +587,7 @@ inline void Beach::drawWorld(VkCommandBuffer c, const Now& now) {
 // sparks, dust, smoke and fire: they end softly where the scene behind them begins
 inline void Beach::drawOver(VkCommandBuffer c, const Now& now) {
   const Globals& g = now.g;
-  const bool under = !planet::voxel() && live() && liveFrames > 4 && g.cam.y < stateAt(1)[1];
+  const bool under = !planet::columnWorld() && live() && liveFrames > 4 && g.cam.y < stateAt(1)[1];
   auto use = [&](const VkPipeline* p) { vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, p[under] ? p[under] : p[0]); };
   vk->passing(c, "drawing gas and sparks");
   if (live()) {
@@ -634,7 +635,7 @@ inline void Beach::drawPacked(VkCommandBuffer c, const Now& now) {
   }
   drawGear(c, packDraw.gear);
   if (profile) vk->stamp(c);
-  if (planet::voxel()) {
+  if (planet::columnWorld()) {
     use(pg.alt > 5200 ? packDraw.voxFar : packDraw.vox);
     vkCmdDraw(c, 3, 1, 0, 0);
   } else {

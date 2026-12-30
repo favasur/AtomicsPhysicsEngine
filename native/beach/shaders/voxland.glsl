@@ -4,15 +4,15 @@
 // of cubes. This file is both GLSL and C++ (planet.h includes it), so what you see and what you stand on come from the same
 // lines. Only what both languages know may be used here. voxSalt(): 0 at home, at another star a number that makes other land.
 //
-// The cubes lie on the faces of a cube round the world, 2^16 to a face side at equal angles: about 48 cm wide, always half a
-// metre high. A column of level k stands for 2^k x 2^k of them and is looked up at its middle.
+// The columns lie on the faces of a cube round the world, 2^16 to a face side at equal angles: about 48 cm wide. A column of
+// level k stands for 2^k x 2^k of them and is looked up at its middle.
 const int VOXN = 65536;
 const float VOXR = 20000.0, VOXH = 0.5;
 // nothing on either world stands higher than this (m over the zero)
 const float VOXTOP = 900.0;
 
 const int M_SNOW = 0, M_ICEBLUE = 1, M_GREYROCK = 2, M_LAKE = 3, M_PINE = 4, M_PINEWOOD = 5, M_BASALT = 6, M_ASH = 7, M_LAVA = 8, M_OBSIDIAN = 9,
-          M_CHARRED = 10, M_CRYSTAL = 11;
+          M_CHARRED = 10, M_CRYSTAL = 11, M_GRASS = 12, M_BURNING = 13;
 
 // ground up to h; over it, from lo to hi, something that hangs in the air: branches, a piece of floating land. hi 0: nothing
 struct VoxCol {
@@ -163,6 +163,7 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
   }
   // volcanoes: one in some squares of 2.7 km
   bool hot = false;
+  float lavaGap = 1.0;  // metres of normal ground between this column and lava; small values catch fire
   {
     int n = 5632, a = voxDiv(ci, n), b = voxDiv(cj, n);
     if (voxRnd(a, b, 70) < 0.55) {
@@ -183,6 +184,8 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
         } else if (abs(g) < 0.045 * (1.0 - d) + 0.012 && d < 0.85) {
           h -= 2.0;
           hot = true;
+        } else {
+          lavaGap = min(lavaGap, max(0.0, (d - 0.13) * 3000.0));
         }
       }
     }
@@ -193,10 +196,18 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
     if (h < 53.0) {
       h = 52.0;
       hot = true;
+      lavaGap = 0.0;
+    } else if (h < 57.0) {
+      lavaGap = min(lavaGap, max(0.0, h - 52.0));
     } else if (g < 0.040) {
       h -= 7.0 * smoothstep(0.040, 0.016, g);
       o.mat = M_BASALT;
-      if (g < 0.018) hot = true;
+      if (g < 0.018) {
+        hot = true;
+        lavaGap = 0.0;
+      } else {
+        lavaGap = min(lavaGap, max(0.0, (g - 0.018) / 0.022 * 4.0));
+      }
     }
   }
   if (!hot && k < 5) {
@@ -214,7 +225,8 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
         o.mat = M_OBSIDIAN;
       }
     } else if (up < 0.4) {
-      // dead trees
+      // dry grass and trees. Contact with lava is handled at runtime by fire.comp (using the lava contact model).
+      int treeMat = M_PINE;
       int a = voxDiv(ci, 12), b = voxDiv(cj, 12);
       if (voxRnd(a, b, 90) < 0.30 * smoothstep(-0.1, 0.2, voxNoise(x, y, z, 420.0, 91))) {
         int dx = ci - a * 12 - 6, dy = cj - b * 12 - 6;
@@ -222,19 +234,22 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
         if (dx == 0 && dy == 0) {
           o.lo = h;
           o.hi = h + high;
-          o.over = M_CHARRED;
+          o.over = treeMat;
         } else if ((dx == 0 || dy == 0) && abs(float(dx + dy)) < 3.5) {
           float r = voxRnd(a * 4 + (dx > 0 ? 1 : dx < 0 ? 2 : dy > 0 ? 3 : 0), b, 93);
           if (r > 0.35) {
             o.lo = h + high * (0.35 + 0.5 * r) + 0.5 * floor(abs(float(dx + dy)) * 0.7);
             o.hi = o.lo + 0.5;
-            o.over = M_CHARRED;
+            o.over = treeMat;
           }
         }
       }
+      // dry tussocks between the trees paint the ground instead of standing as cubes; lava contact ignites them at runtime
+      int ga = voxDiv(ci, 6), gb = voxDiv(cj, 6);
+      if (o.hi == 0.0 && o.mat != M_LAVA && voxNoise(x, y, z, 150.0, 97) > -0.05 && voxRnd(ga, gb, 98) < 0.55) o.mat = M_GRASS;
     }
     // crystals that glow
-    if (o.hi == 0.0) {
+    if (o.hi == 0.0 && o.mat != M_GRASS) {
       float s = voxSpire(ci, cj, 38, 95, 0.10, 1.2, 2.4, 1.0, 5.0, 0.8);
       if (s > 0.3) {
         h += s;
@@ -244,7 +259,7 @@ VOXFN VoxCol voxEmber(float x, float y, float z, int ci, int cj, int k) {
   }
   if (hot) o.mat = M_LAVA;
   // rock that floats
-  if (o.hi == 0.0) {
+  if (o.hi == 0.0 && o.mat != M_GRASS) {
     float n = voxNoise(x, y, z, 540.0, 66) + 0.30 * voxNoise(x, y, z, 120.0, 67) + 0.10 * voxNoise(x, y, z, 26.0, 68);
     if (n > 0.70) {
       float thick = (n - 0.70) * 190.0, mid = 190.0 + 80.0 * voxNoise(x, y, z, 1900.0, 69);
@@ -266,7 +281,7 @@ VOXFN VoxCol voxColumn(int world, int face, int ci, int cj, int k) {
   int ax = face >> 1;
   float x = ax == 0 ? w : ax == 1 ? b : a, y = ax == 1 ? w : ax == 2 ? b : a, z = ax == 2 ? w : ax == 0 ? b : a;
   VoxCol o = world == 2 ? voxRime(x, y, z, ci, cj, k) : voxEmber(x, y, z, ci, cj, k);
-  o.h = clamp(floor(o.h / VOXH + 0.5) * VOXH, 8.0, VOXTOP - 20.0);
+  o.h = clamp(o.h, 8.0, VOXTOP - 20.0);
   if (o.hi > 0.0) {
     o.lo = max(floor(o.lo / VOXH + 0.5) * VOXH, o.h);
     o.hi = clamp(floor(o.hi / VOXH + 0.5) * VOXH, o.lo + VOXH, VOXTOP);
