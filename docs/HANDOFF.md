@@ -27,6 +27,8 @@ The menu and the world seeds that this file used to list as unfinished are done 
 Dust is the dearest thing in the picture when much of it is in the air: `part.frag` draws every puff as gas with a depth. `devoured` in `powers.glsl` lets a black hole swallow it, which took a frame there from 96 to 35 ms. Find such things with `profile` and `only` of `Beach`, as in `terrain powers fields hole`.
 
 ## Known gaps
+
+- On the beach on High a frame takes 36 to 37 ms on Vulkan (DirectX 12: 41, OpenGL: 43). Before 1.12 it was 35. The passes for land and for the last picture are the ones that grew. Reading the colours of the air without a table, and skipping `bent` when no power is at work, changed nothing that could be measured.
 - At another star the moon, Rime, Ember and the belt are the ones of home.
 - Every planet you can jump to is made by the formulas of the large planet. The heat, rain and share of sea that `universe.h` works out are not used yet; they need the same change in `planet.h` and `planetground.glsl`.
 - You always start at home. Which star you were at is not saved, but what you changed there is (`saves\star_*.bin`).
