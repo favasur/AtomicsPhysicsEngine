@@ -2,7 +2,8 @@
 // stars with dark lanes, glowing gas and other galaxies. All of it hangs on the axes of the worlds, so it stays where it is while
 // you turn and travel. Places in the belt come from the program (Game::rockNumbers): PL.floors, two each, the way to a rock's middle
 // and the sine of half its width; then its seed, what it is, the fire left in it. 44: from the planet's middle to you (1000 km). 45:
-// the axis of the belt.
+// the axis of the belt, w: the fire left in the rock you stand on. 46: the seed of the world in two halves, the radius of the planet.
+// 47: the inner and outer edge of the belt, what most of it is made of, how bright it is.
 
 vec4 looseRock(vec3 d, vec4 A, vec4 B, float angle, inout float near_) {
   float mid = dot(d, A.xyz), wide = A.w * (1.0 + ROCKTOP), away = length(cross(d, A.xyz));
@@ -128,13 +129,28 @@ vec3 beltGlow(vec3 w) {
   if (t <= 0.0) return vec3(0.0);
   vec3 x = p + w * t;
   float r = length(x);
-  if (r < 1.05 || r > 1.55) return vec3(0.0);
-  float ring = smoothstep(1.05, 1.20, r) * smoothstep(1.55, 1.38, r), a = bearing(dot(x, cross(axis, vec3(1, 0, 0))), x.x),
-        lanes = 0.45 + 0.55 * vnoise(vec2(r * 60.0, 3.0 * sin(a))), clump = 0.6 + 0.8 * vnoise(vec2(r * 14.0, 9.0 * sin(a + 0.6) + 4.0)),
-        grain = raised(vnoise(vec2(dot(x, vec3(311.0, 97.0, 41.0)), dot(x, vec3(53.0, 201.0, 283.0)))), 6.0);
+  vec4 B = PL.floors[47];
+  float wide = B.y - B.x, u = (r - B.x) / max(wide, 0.01);  // the glow reaches a little beyond the rocks
+  if (u < -0.194 || u > 1.194) return vec3(0.0);
+  float ring = smoothstep(-0.194, 0.222, u) * smoothstep(1.194, 0.722, u), q = 1.12 + 0.36 * u;
+  vec3 e1 = normalize(cross(axis, vec3(1, 0, 0))), e2 = cross(e1, axis);  // two ways in its plane
+  vec2 f = vec2(dot(x, e2), dot(x, e1));
+  // a bright belt is a ring of fine dust, in many narrow lanes
+  float a = bearing(f.y, f.x), fine = clamp(B.w - 1.0, 0.0, 1.0),
+        lanes = (0.45 + 0.55 * vnoise(vec2(q * 60.0, 3.0 * sin(a)))) * mix(1.0, 0.25 + 1.5 * vnoise(vec2(q * 230.0, 5.0)), fine), clump = 0.6 + 0.8 * vnoise(vec2(q * 14.0, 9.0 * sin(a + 0.6) + 4.0)),
+        grain = raised(vnoise(f * 330.0), 6.0);
   // the dust right beside you is too thin to be seen: it would only smear the sky
   ring *= smoothstep(0.03, 0.22, t);
-  return vec3(0.34, 0.29, 0.24) * ring * (0.16 * lanes * clump + 1.3 * grain * ring) * min(1.0, 0.05 / max(abs(k), 0.02)) * 1.6;
+  // in the shadow of the planet
+  vec3 S = toWorld(pc.g.day.xyz);
+  float on = dot(x, S);
+  if (on < 0.0) ring *= smoothstep(0.985, 1.02, length(x - S * on) / max(PL.floors[46].z, 0.001));
+  int kind = int(B.z);
+  vec3 dust = kind == 1   ? vec3(0.25, 0.24, 0.25)
+              : kind == 3 ? vec3(0.46, 0.25, 0.15)
+              : kind == 4 ? vec3(0.34, 0.43, 0.54)
+                          : vec3(0.34, 0.29, 0.24);
+  return sunWhite() * 0.05 * dust * ring * (0.16 * B.w * lanes * mix(clump, 1.0, 0.6 * fine) + 1.3 * grain * ring) * min(1.0, 0.05 / max(abs(k), 0.02)) * 1.6;
 }
 
 // One faraway galaxy: a tilted disc with arms that wind out from a yellow middle. c: which way it lies, up: across its disc

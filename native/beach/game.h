@@ -316,6 +316,10 @@ struct Game {
   bool away() const;
   bool hidden(planet::D3 d) const;
   void starsOn(float dt);
+  // which star you are at, kept in a file, so that the sandbox goes on there
+  std::wstring starFile() const { return docs + L"\\..\\saves\\star.txt"; }
+  void keepStar(const std::wstring& file) const;
+  void backToStar(const std::wstring& file);
   void jumpTo(const universe::Star& s);
   void jumpAnywhere();
   void land(const universe::Star& s);
@@ -522,6 +526,9 @@ struct Game {
 
   std::vector<Moved> moved;
   int cloudHeld = -1, cloudOdd = 0;
+  int cloudNew = 0, cloudBody = -1, cloudChart = -1;  // frames in which the clouds are made anew, and where they belong
+  uint32_t cloudWorld = 0;
+  planet::D3 cloudPlace;
   double cloudWide = 900;
 
   planet::D3 wind() const { return W.drift; }
@@ -640,11 +647,11 @@ struct Game {
 
   // where a body is, from the middle of the planet; the way from you to its middle
   planet::D3 middle(int b) const {
-    if (b == 1) return moonWay() * planet::MOONWAY;
+    if (b == 1) return moonWay() * planet::sys.way;
     if (b == 0) return {};
     if (b == planet::ROCK) return { planet::rock.x, planet::rock.y, planet::rock.z };
-    const planet::D3 d = b == 2 ? planet::D3{ -0.62, 0.40, -0.55 } : planet::D3{ 0.70, 0.34, -0.48 };
-    return planet::unit(home[0] * d.x + home[1] * d.y + home[2] * d.z) * (b == 2 ? 3.0e6 : 3.8e6);
+    const planet::D3 d = planet::sys.at[b - 2];
+    return planet::unit(home[0] * d.x + home[1] * d.y + home[2] * d.z) * planet::sys.far_[b - 2];
   }
 
   planet::D3 wayTo(int b) const { return middle(b) - middle(planet::body) - standAt(); }
@@ -652,6 +659,7 @@ struct Game {
   // to one of the bodies, onto a place worth seeing
   void travel(int b);
   void travelPage();
+  std::string bodyName(int b) const;
 
   struct Frame3 {
     planet::D3 F, U, R, V;

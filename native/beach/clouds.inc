@@ -17,7 +17,18 @@ void Game::cloudNumbers(Globals& g) {
   g.opt[9][0] = show;
   g.opt[9][1] = (float)cloudOdd;
   g.opt[9][2] = (float)moved.size();
-  g.opt[9][3] = cloudHeld >= 0;
+  // sky.comp blends the clouds with the ones that were there before, and makes a sixteenth of them each frame. Under another sky
+  // the old ones have to go at once: for seconds they hung in torn stripes between the new ones
+  const planet::D3 n = under();
+  if (planet::body != cloudBody || planet::worldSeed != cloudWorld || W.chart.id != cloudChart ||
+      planet::dot(n - cloudPlace, n - cloudPlace) * planet::R * planet::R > 4e6)
+    cloudNew = 17;
+  cloudBody = planet::body;
+  cloudWorld = planet::worldSeed;
+  cloudChart = W.chart.id;
+  cloudPlace = n;
+  g.opt[9][3] = cloudHeld >= 0 || cloudNew > 0;
+  if (cloudNew > 0) cloudNew--;
   for (size_t i = 0; i < moved.size(); i++) {
     const planet::D3 o = W.chart.N + wind(), f = moved[i].from - o, t = moved[i].to - o;
     const float A[4] = { (float)f.x, (float)f.y, (float)f.z, (float)moved[i].r },

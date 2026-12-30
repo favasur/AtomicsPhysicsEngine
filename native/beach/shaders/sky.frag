@@ -9,8 +9,8 @@ layout(location = 0) out vec4 o;
 // the other body: a ball in the sky with the same ground as when you stand on it. wide: sine of half its width
 vec3 toWorld(vec3 v) { return PL.cx * v.x + PL.cn * v.y + PL.cz * v.z; }
 
-// the seed of the planet, so that its land looks from far away as it is; at a loose rock the seed is that of the rock
-uint landSeed(int k) { return PL.ices.w == 4 ? OSEED[k] : gseed(k); }
+// the air of the planet in the sky against the one of home
+vec3 farAir() { return AIRS[(PL.seed.z >> 16) & 255] / AIRS[0]; }
 
 // n: the place on it, as a direction from its middle; S: the sun and d: the way you look, t: how far, in widths of the ball, all
 // in its own frame
@@ -26,8 +26,8 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
     return mix(alb / PI * (19.0 * max(dot(N, Sw), 0.0) * smoothstep(-0.05, 0.05, mu) + 1.0 * day) + glow, air * 1.8 * day, 0.08 + 0.72 * haze);
   }
   if (which == 1) {  // the moon
-    Earth e = moonAt(true, w, t * angle * RMOON / facing);
-    vec3 g = e.g / RMOON;
+    Earth e = moonAt(true, w, t * angle * moonBig() / facing);
+    vec3 g = e.g / moonBig();
     g -= w * dot(w, g);
     vec3 N = normalize(w - g), Vw = -toWorld(d);
     float mu0 = dot(N, Sw), home = max(dot(N, Vw), 0.0);
@@ -43,15 +43,17 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
                              24.0 * ATOMICS_MACRO_GROWTH, 118.0 * ATOMICS_DETAIL_GROWTH, 257.0 * ATOMICS_DETAIL_GROWTH,
                              598.0 * ATOMICS_DETAIL_GROWTH),
               A[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
-  float foot = t * angle / facing, y = 0.0, o[7];
+  float foot = t * angle / facing, y = landRaise(), o[7];
   for (int k = 0; k < 7; k++) {
     float s = clamp(1.0 / (F[k] * 3.0 * foot) - 0.6, 0.0, 1.0);
     o[k] = s > 0.0 ? latNoise(ivec3(0), w * F[k], F[k], landSeed(k)).x * s : 0.0;
     y += A[k] * o[k];
   }
   float high = smoothstep(-0.06, 0.50, 0.85 * o[3] + 0.35 * o[2]) * smoothstep(12.0, 60.0, y),
-        cold = smoothstep(0.80, 0.95, abs(w.y) + 0.10 * o[3]);
-  vec3 land = mix(mix(vec3(0.46, 0.38, 0.25), vec3(0.075, 0.125, 0.040), smoothstep(2.0, 14.0, y)), vec3(0.22, 0.20, 0.17), high);
+        cold = smoothstep(0.80, 0.95, abs(w.y) + 0.10 * o[3] - 0.69 * landHeat());
+  int leaf = (PL.seed.z >> 24) & 7;
+  vec3 green = leaf == 0 ? vec3(0.075, 0.125, 0.040) : 0.104 * LEAVES[leaf];
+  vec3 land = mix(mix(vec3(0.46, 0.38, 0.25), green, smoothstep(2.0, 14.0, y) * (1.0 - 0.85 * smoothstep(0.10, 0.40, landRain()))), vec3(0.22, 0.20, 0.17), high);
   land = mix(land, vec3(0.80), smoothstep(0.55, 0.85, high));
   vec3 sea = mix(vec3(0.010, 0.040, 0.085), vec3(0.030, 0.150, 0.170), smoothstep(-18.0, 0.0, y)),
        alb = mix(sea, land, smoothstep(-1.0, 1.0, y));
@@ -69,7 +71,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
   float glint = raised(max(dot(n, H), 0.0), 90.0) * smoothstep(0.0, -2.0, y) * (1.0 - smoothstep(0.55, 0.85, n0));
   vec3 col = alb / PI * (sun + 1.2 * day) + vec3(1.0, 0.85, 0.65) * 2.5 * glint * day;
   float haze = raised(1.0 - facing, 2.5);
-  return mix(col, vec3(0.30, 0.62, 1.35) * 2.2 * day, 0.12 + 0.75 * haze);
+  return mix(col, farAir() * vec3(0.30, 0.62, 1.35) * 2.2 * day, 0.12 + 0.75 * haze);
 }
 
 vec3 ballLook(vec3 n, vec3 S, vec3 d, float t, float angle) { return bodyLook(LUNA && PL.ices.w != 3 ? 0 : 1, n, S, d, t, angle); }
@@ -89,7 +91,7 @@ vec3 blueRim(vec3 d, vec3 M, float wide) {
   float over = length(cross(d, M)) / wide - 1.0;
   if (over < 0.0 || dot(d, M) < 0.0) return vec3(0.0);
   vec3 side = normalize(d - M * dot(d, M));
-  return vec3(0.25, 0.55, 1.30) * 1.6 * exp(-over * 22.0) * smoothstep(-0.5, 0.4, dot(side, pc.g.day.xyz));
+  return farAir() * vec3(0.25, 0.55, 1.30) * 1.6 * exp(-over * 22.0) * smoothstep(-0.5, 0.4, dot(side, pc.g.day.xyz));
 }
 
 // a stroke of lightning: a line from the clouds to the ground that turns at random at every size, with branches, and the light it

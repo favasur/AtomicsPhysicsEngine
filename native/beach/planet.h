@@ -58,6 +58,28 @@ inline Loose rock;
 // how hard a body pulls, against the planet. A rock's own pull falls with its size, as it does for any ball of one density
 inline uint32_t foreign = 0;  // worldSeed while you are at a planet of another star (stars.inc)
 inline double pull0 = 1;  // of the large planet, when it is one of another star (stars.inc)
+
+// What hangs round the planet, and what its land is like. As it stands here: at home. Every other star has its own (systemOf)
+struct System {
+  double moon = 1, way = MOONWAY;           // radius of the moon against the one of home; metres from planet to moon
+  double toSun = -0.26, side = 0.94, up = 0.25;  // where in the sky it stands (Game::moonWay)
+  int32_t look = 0;                         // its colour and great craters, for moonAt in planetground.glsl
+  int small_ = 3;                           // which of the two worlds of cubes are there, a bit each
+  uint32_t cubes = 0;                       // mixed into every number their land is made of
+  D3 at[2] = { { -0.62, 0.40, -0.55 }, { 0.70, 0.34, -0.48 } };  // where they are, on the axes of the place you start at
+  double far_[2] = { 3.0e6, 3.8e6 };
+  D3 belt{ 0.2498, 0.9294, 0.2718 };        // across the plane of the belt
+  double in_ = 1.12e6, out_ = 1.48e6, thick = 60000, share = 0.42, big = 5000;  // its edges, half its height, how full it is
+  int stone = 0;                            // most of its rocks: 1 coal black, 2 stony, 3 iron, 4 dirty ice; 0 any
+  double bright = 1;
+  int raise = 0, heat = 0, rain = 0;        // the land against the sea (m), the climate in hundredths (clime)
+};
+
+inline System sys;
+
+// is this body there at all
+inline bool has(int b) { return b != 2 && b != 3 || (sys.small_ >> (b - 2) & 1); }
+
 inline double pullOf(int b);
 
 // The survival game is played on a planet of its own: body 0 with these numbers instead (survive()). Its ground is made by the
@@ -66,7 +88,7 @@ constexpr double RWILD = 3000;
 inline bool wild = false;
 
 inline double pullOf(int b) {
-  return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : b == 0 && !wild ? pull0 : PULL[b];
+  return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : b == 0 && !wild ? pull0 : b == 1 ? MOONG * sys.moon : PULL[b];
 }
 
 // the body the sky is made for: the moon seen from the planet, the planet from everywhere else
@@ -95,6 +117,8 @@ inline float smoothstep(double a, double b, double x) {
 #pragma warning(push)
 #pragma warning(disable : 4244 4305)
 #define VOXFN inline
+inline uint voxSalt() { return sys.cubes; }
+
 #include "shaders/voxland.glsl"
 #undef VOXFN
 #pragma warning(pop)
@@ -159,6 +183,52 @@ inline uint32_t hash(uint32_t v) {
   v ^= v >> 15;
   v *= 0x846ca68bu;
   return v ^ (v >> 16);
+}
+
+// what is round the planet of another star, out of its number. R0: its radius. Everything keeps clear of everything else: the
+// belt starts beyond where you come out of a jump (2.6 radii), and no moon is so near that you fall under it at once (nextBody)
+inline System systemOf(uint32_t seed, double R0) {
+  auto part = [&](uint32_t k) { return (hash(seed ^ hash(k + 0x510e527fu)) >> 8) / 16777216.0; };
+  System s;
+  s.moon = std::round(400 + 600 * part(0)) / 1000;
+  if (part(1) < 0.5) {  // a ring close to the planet, the moon far outside
+    s.in_ = std::max(2.9 * R0, 330000.0) + 110000 * part(2);
+    s.out_ = s.in_ + 130000 + 190000 * part(3);
+    s.way = s.out_ + 260000 + 500000 * part(4);
+  } else {  // a moon that hangs low and large, the belt beyond it
+    s.moon = std::round(700 + 300 * part(0)) / 1000;
+    s.way = std::max(R0 + 650000, 2.6 * R0 + 480000) + 90000 * part(4);
+    s.in_ = s.way + 160000 + 150000 * part(2);
+    s.out_ = s.in_ + 170000 + 260000 * part(3);
+  }
+  s.toSun = -0.10 - 0.45 * part(5);
+  s.side = part(6) < 0.5 ? -0.94 : 0.94;
+  s.up = 0.20 + 0.45 * part(7);
+  const uint32_t h = hash(seed ^ 0x3c6ef372u);
+  s.look = int32_t(h % 7 | (h >> 8 & 7) << 3 | (h >> 12) % 3 << 6 | uint32_t(std::lround(s.moon * 1000)) << 8 | (5 + (h >> 20) % 10) << 18);
+  s.small_ = int(hash(seed ^ 0xa54ff53au) >> 7 & 3);
+  s.cubes = hash(seed ^ 0x9b05688cu) | 1;
+  const double a = 6.2832 * part(8), b = a + 1.3 + 3.6 * part(9);
+  s.at[0] = { 0.85 * std::cos(a), 0.15 + 0.5 * part(10), 0.85 * std::sin(a) };
+  s.at[1] = { 0.85 * std::cos(b), 0.15 + 0.5 * part(11), 0.85 * std::sin(b) };
+  s.far_[0] = 2.8e6 + 0.4e6 * part(12);
+  s.far_[1] = 3.7e6 + 0.7e6 * part(13);
+  const double y = 0.35 + 0.63 * part(14), q = std::sqrt(1 - y * y), c = 6.2832 * part(15);
+  s.belt = { q * std::cos(c), y, q * std::sin(c) };
+  s.thick = 25000 + 60000 * part(16);
+  s.share = 0.25 + 0.40 * part(17);
+  s.big = 3000 + 5000 * part(18);
+  s.stone = 1 + int(hash(seed ^ 0x1f83d9abu) & 3);
+  s.bright = 1.6 + 5.0 * part(19) * part(19);
+  return s;
+}
+
+// from now on the planet is the one of another star, or home (0) again
+inline void toSystem(uint32_t seed, double R0) {
+  foreign = seed;
+  sys = seed ? systemOf(seed, R0) : System{};
+  RB[1] = RMOON * sys.moon;
+  if (!seed) pull0 = 1;
 }
 
 inline double noise(int k, D3 n, D3* slope = nullptr) {
@@ -287,11 +357,21 @@ constexpr double GREATS[14][4] = {
   { -0.5661709, -0.8124997, -0.1389057, 0.0914826 }, { 0.3675535, -0.9190331, -0.1424172, 0.0315457 }
 };
 
+// another moon has fewer of them, and they lie elsewhere (sys.look)
+inline D3 lookTurned(D3 v) {
+  const int c = sys.look, k = c >> 6 & 3;
+  if (k == 1) v = { v.y, v.z, v.x };
+  else if (k == 2) v = { v.z, v.x, v.y };
+  return { c & 8 ? -v.x : v.x, c & 16 ? -v.y : v.y, c & 32 ? -v.z : v.z };
+}
+
 inline double greatCraters(D3 n) {
   double r = 0;
-  for (const auto& G : GREATS) {
-    const D3 v{ n.x - G[0], n.y - G[1], n.z - G[2] };
-    const double s = dot(v, v) / (G[3] * G[3]), rad = G[3] * RMOON;
+  const int many = sys.look ? sys.look >> 18 & 15 : 14;
+  for (int i = 0; i < many; i++) {
+    const double* G = GREATS[i];
+    const D3 v = n - lookTurned({ G[0], G[1], G[2] });
+    const double s = dot(v, v) / (G[3] * G[3]), rad = G[3] * RB[1];
     if (s >= 2.9) continue;
     if (s < 1) {
       const double q = s * s * s;
@@ -354,7 +434,7 @@ inline Clime clime(D3 n) {
     c.blossom = step(0.34, 0.46, noise(24, n)) * (1 - c.cold);
     return c;
   }
-  const double lat = std::fabs(n.y), heat = 1.10 - 1.45 * lat + 0.95 * noise(24, n), rain = noise(25, n);
+  const double lat = std::fabs(n.y), heat = 1.10 - 1.45 * lat + 0.95 * noise(24, n) + 0.01 * sys.heat, rain = noise(25, n) + 0.01 * sys.rain;
   Clime c;
   c.cold = step(-0.15, -0.45, heat);
   const double hot = step(0.22, 0.46, heat);
@@ -379,7 +459,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
   // g: slope of raw, og: of y, per radius, as o.g in earthAt; only the gullies use them
   constexpr double APLANET[7] = { 170.667, 85.333, 42.667, 21.333, 28, 10, 3 };
   const double* A = wild ? AWILD : APLANET;
-  double raw = wild ? WLAND : 0, o[7];
+  double raw = wild ? WLAND : sys.raise, o[7];
   D3 go[7], g;
   for (int k = 0; k < 7; k++) {
     raw += A[k] * (o[k] = noise(k, n, &go[k]));
@@ -545,7 +625,7 @@ inline double height(D3 n, bool broad = false, bool bare = false) {
 // chart squares across one face of the cube: 960 on the planet at 600000 m, so a chart stays about 980 m; 51 on the moon;
 // 8 on the 3000 m survival planet; 32 on the voxel worlds
 constexpr int CHART_M_PLANET = (int)(ATOMICS_CHART_M + 0.5), CHART_M_MOON = 51;
-inline int chartSquares() { return wild && !body ? 8 : body == 0 ? CHART_M_PLANET : body == 1 ? CHART_M_MOON : body == ROCK ? (int)std::clamp(R / 375, 6.0, 24.0) : 32; }
+inline int chartSquares() { return wild && !body ? 8 : body == 0 ? CHART_M_PLANET : body == 1 ? (int)std::lround(CHART_M_MOON * sys.moon) : body == ROCK ? (int)std::clamp(R / 375, 6.0, 24.0) : 32; }
 
 // how far from the middle of a chart you can go before it turns over (m): about twice its half width, 950 m at the reference planet
 inline double chartSwitch() { return R * 1.935 * std::tan(PI / (4 * chartSquares())); }
@@ -1346,6 +1426,10 @@ inline void toBody(int b) {
     for (int k = 0; k < OCT; k++) f[k] = FMOON[k] * (k >= 7 && k <= 14 ? rock.R / RMOON : 1);
     RB[ROCK] = R = rock.R;
     FREQ = f;
+  } else if (b == 1 && sys.moon != 1) {
+    static double f[OCT];
+    for (int k = 0; k < OCT; k++) f[k] = FMOON[k] * (k >= 7 && k <= 14 ? sys.moon : 1);
+    FREQ = f;
   } else FREQ = b ? FMOON : wild ? FWILD : FPLANET.data();
   falls.clear();
 }
@@ -1586,9 +1670,15 @@ struct World {
       g.f[k] = (float)FREQ[k];
     }
     g.seed[0] = (int32_t)groundSeed();
-    const bool strange = foreign && foreign == worldSeed && body == 0 && !wild;
-    g.seed[1] = strange ? int32_t(hash(foreign ^ 0x6a09e667u) % 6) : 0;  // AIRS and LEAVES in planetground.glsl
-    g.seed[2] = strange ? int32_t(hash(foreign ^ 0xbb67ae85u) % 7) : 0;
+    // shaders/planet.glsl says what is where in them
+    g.seed[1] = g.seed[2] = g.seed[3] = g.voxOn[3] = 0;
+    if (foreign && foreign == worldSeed && !wild) {
+      const int32_t air = int32_t(hash(foreign ^ 0x6a09e667u) % 6), leaves = int32_t(hash(foreign ^ 0xbb67ae85u) % 7);
+      g.seed[1] = (body ? 0 : air) | (sys.raise & 255) << 8 | (sys.heat & 255) << 16;
+      g.seed[2] = (body ? 0 : leaves) | (sys.rain & 255) << 8 | air << 16 | leaves << 24;
+      g.seed[3] = sys.look;
+      g.voxOn[3] = (int32_t)sys.cubes;
+    }
     static const double T[6] = { 7.1, 5.6, 4.4, 3.5, 2.8, 2.2 };
     for (int i = 0; i < 6; i++) {
       const double k = 2 * PI / (T[i] * 8.86) * R;

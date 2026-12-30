@@ -7,6 +7,14 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.13: Moons and rings of other stars", nullptr },
+  { "Every star has its own moon",
+    "Rust, ice, sulphur, coal, copper or rose, small and far away or large and low over the land. Its craters lie elsewhere, and you "
+    "weigh less on a small one. Fly there and land." },
+  { "And its own belt", "Some are thin dust round the planet, others wide fields of rock: coal, stone, iron or dirty ice. Esc, World takes you into it." },
+  { "Small worlds with their own land", "At some stars there are two worlds of cubes, at others one or none. Each has its own name and its own hills." },
+  { "Warm, dry and drowned planets", "How warm a planet is, how much it rains and how high its sea stands now shape the land you walk on." },
+  { "Go on where you were", "Leave the sandbox at another star and it goes on there, where you stood." },
   { "Version 1.12: Other stars", nullptr },
   { "Jump to another star",
     "Fly out into space, look at a star and press T, or pick Another star under Esc, World. Each has a planet of its own: other "

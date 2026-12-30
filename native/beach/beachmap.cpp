@@ -390,6 +390,7 @@ bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool chang
     }
   }
   g->mode(survival, !survival && planet::wild && !g->plays());  // Sandbox goes on in the world where you left it
+  if (!test && !survival && !planet::wild) g->backToStar(g->starFile());
   showGame(g);
   return true;
 }
@@ -419,6 +420,7 @@ void leave() {
   game->beach.flush();
   game->W.save();
   game->saveSurvival();
+  if (!testing && !planet::wild) game->keepStar(game->starFile());
   game->sound.stop();
   vkDeviceWaitIdle(ctx.dev);
   ShowWindow(hwnd, SW_HIDE);

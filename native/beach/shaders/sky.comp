@@ -6,7 +6,7 @@
 #include "cloud.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 const float RE = 6360e3, RA = 6420e3, BM = 6e-6;
-#define BR (0.2 * AIRS[PL.seed.y])  // five times as high as in view.glsl, and as thin
+#define BR (0.2 * AIRS[PL.seed.y & 255])  // five times as high as in view.glsl, and as thin
 
 float exitDist(vec3 o, vec3 d) {
   float b = dot(o, d);

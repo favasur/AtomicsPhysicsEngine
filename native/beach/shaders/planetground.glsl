@@ -30,11 +30,17 @@ const vec3 LEAVES[7] = vec3[](vec3(1.0), vec3(2.10, 0.50, 0.32), vec3(1.25, 0.62
 
 // c: light from a surface under this sun. Only what is green changes: not sea, sand, wood or stone
 vec3 otherLeaves(vec3 c) {
-  if (PL.seed.z <= 0) return c;
+  int k = PL.seed.z & 255;
+  if (k == 0) return c;
   vec3 w = sunWhite() * 0.05, a = c / max(w, vec3(0.05));
   float g = max(a.g, 1e-5), much = smoothstep(0.03, 0.22, (g - max(a.r, a.b)) / g) * smoothstep(0.90, 0.60, a.b / g);
-  return mix(c, dot(a, vec3(0.25, 0.65, 0.10)) * LEAVES[PL.seed.z] * w, much);
+  return mix(c, dot(a, vec3(0.25, 0.65, 0.10)) * LEAVES[k] * w, much);
 }
+
+// the land of another planet: metres it is raised against the sea, and what is added to its heat and rain
+float landRaise() { return float((PL.seed.y << 16) >> 24); }
+float landHeat() { return 0.01 * float((PL.seed.y << 8) >> 24); }
+float landRain() { return 0.01 * float((PL.seed.z << 16) >> 24); }
 
 const float OAMP[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
 // the survival planet (planet.h, AWILD and the others)
@@ -177,9 +183,37 @@ float fallWater(vec2 uv) {
 // a loose rock (planet.h, Loose): 2 an asteroid, 3 a piece of the planet, 4 a piece of the moon
 #define ROCKY (PL.ices.w >= 2)
 #define VOXFN
+uint voxSalt() { return uint(PL.voxOn.w); }
 #include "voxland.glsl"
 // radius, and how far the ground lies above it, so that nothing is ever below the level the sea would have
 const float RMOON = ATOMICS_MOON_RADIUS, MOONUP = ATOMICS_MOON_UP;
+// The moon you see may be the one of another star (System in planet.h): smaller, of another colour, its great craters elsewhere
+float moonBig() { return PL.seed.w == 0 ? RMOON : RMOON * 0.001 * float((PL.seed.w >> 8) & 1023); }
+
+vec3 moonTint() {
+  int k = PL.seed.w & 7;
+  return k == 0   ? vec3(1.0)
+         : k == 1 ? vec3(1.15, 0.60, 0.36)   // rust
+         : k == 2 ? vec3(1.70, 1.95, 2.20)   // ice
+         : k == 3 ? vec3(1.55, 1.22, 0.42)   // sulphur
+         : k == 4 ? vec3(0.42, 0.40, 0.42)   // coal
+         : k == 5 ? vec3(0.52, 0.84, 0.72)   // copper salts
+                  : vec3(0.86, 0.62, 0.66);  // rose
+}
+
+vec3 lookTurned(vec3 v) {
+  int c = PL.seed.w, k = (c >> 6) & 3;
+  if (k == 1) v = v.yzx;
+  else if (k == 2) v = v.zxy;
+  return vec3((c & 8) != 0 ? -v.x : v.x, (c & 16) != 0 ? -v.y : v.y, (c & 32) != 0 ? -v.z : v.z);
+}
+
+// the seed of the world, also while you stand on a loose rock, where PL.seed.x has the rock's mixed in: its two halves come with
+// the numbers of the belt (Game::rockNumbers)
+uint landSeed(int k) {
+  return PL.ices.w >= 2 ? OSEED[k] ^ (uint(PL.floors[46].x) | uint(PL.floors[46].y) << 16) : gseed(k);
+}
+
 const int CRAT[11] = int[](4, 5, 6, 15, 16, 17, 18, 19, 20, 21, 22);
 const float MF[24] = float[](3.52, 9.06, 24.4, 63.4, 1.585, 3.96, 9.9, 792.5, 2641.7, 6604.0, 26417.0, 191.0, 38.0, 11321.0,
                              4403.0, 24.77, 62.2, 154.6, 386.6, 960.6, 2438.0, 6096.0, 15095.0, 13.8);
@@ -261,10 +295,12 @@ vec3 eDlRock = vec3(0.0);  // where rockAt looked last
 vec4 greatCraters(bool ball, vec3 a, float foot) {
   vec4 r = vec4(0.0);
   eRay = 0.0;
-  for (int i = 0; i < GREAT; i++) {
-    vec4 G = GREATS[i];
+  int many = PL.seed.w == 0 ? GREAT : (PL.seed.w >> 18) & 15;
+  float moonR = moonBig();
+  for (int i = 0; i < many; i++) {
+    vec4 G = vec4(lookTurned(GREATS[i].xyz), GREATS[i].w);
     vec3 v = ball ? a - G.xyz : (PL.N - G.xyz) + a;
-    float s = dot(v, v) / (G.w * G.w), rad = G.w * RMOON, p, e;
+    float s = dot(v, v) / (G.w * G.w), rad = G.w * moonR, p, e;
     if (s > 220.0) continue;
     if (s < 2.9) {
       if (s < 1.0) {
@@ -283,7 +319,7 @@ vec4 greatCraters(bool ball, vec3 a, float foot) {
       float q = sqrt(s), x;
       vec3 t1 = normalize(cross(G.xyz, abs(G.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), t2 = cross(G.xyz, t1);
       vec2 d = vec2(dot(v, t1), dot(v, t2)) / G.w;
-      float an = bearing(d.y, d.x) / 6.2831853 + 0.5, some = 0.0, see = clamp(G.w * RMOON * q * 0.12 / foot, 0.0, 1.0);
+      float an = bearing(d.y, d.x) / 6.2831853 + 0.5, some = 0.0, see = clamp(G.w * moonR * q * 0.12 / foot, 0.0, 1.0);
       for (int k = 0; k < 2; k++) {
         float n = k == 0 ? 23.0 : 61.0, u = an * n + 0.25 * (vnoise(d * 1.3 + float(i) * 9.0) - 0.5), c = floor(u),
               f = fract(u) - 0.5;
@@ -299,7 +335,7 @@ vec4 greatCraters(bool ball, vec3 a, float foot) {
   return r;
 }
 
-vec4 moonNoise(bool ball, int k, vec3 a) { return ball ? latNoise(ivec3(0), a * MF[k], MF[k], OSEED[k]) : planetNoise(k, a); }
+vec4 moonNoise(bool ball, int k, vec3 a) { return ball ? latNoise(ivec3(0), a * MF[k], MF[k], landSeed(k)) : planetNoise(k, a); }
 
 // How far a loose rock is from being a ball, in its radii, and its slope (rockShape in planet.h)
 vec4 rockShape(bool ball, vec3 a, uint seed, int n) {
@@ -322,7 +358,7 @@ vec4 rockColour(int kind, uint seed, vec3 n, float tiny, float heat) {
   if (kind >= 3) {
     float side = dot(n, axis) + 0.16 * big + 0.05 * mid, skin = smoothstep(0.10, 0.16, side), lay = side + 0.03 * mid,
           band = 0.5 + 0.5 * sin(lay * 46.0 + 2.0 * big), deep = clamp(0.5 - 0.6 * side, 0.0, 1.0);
-    vec3 crust = kind == 4 ? mix(vec3(0.31, 0.30, 0.28), vec3(0.15, 0.145, 0.14), smoothstep(-0.2, 0.4, big))
+    vec3 crust = kind == 4 ? moonTint() * mix(vec3(0.31, 0.30, 0.28), vec3(0.15, 0.145, 0.14), smoothstep(-0.2, 0.4, big))
                            : mix(vec3(0.155, 0.135, 0.095), vec3(0.075, 0.095, 0.045), smoothstep(-0.1, 0.3, mid)),
          inside = mix(mix(vec3(0.20, 0.115, 0.07), vec3(0.105, 0.085, 0.075), band), vec3(0.16, 0.155, 0.10),
                       0.6 * smoothstep(0.2, 0.6, small_));  // olivine
@@ -383,6 +419,7 @@ Earth moonAt(bool ball, vec3 a, float foot) {
   o.near = o.calm = o.dune = 0.0;
   o.flow = vec2(0.0);
   eFresh = 0.0;
+  eBall = moonBig();
   vec4 n0 = moonNoise(ball, 0, a), n1 = moonNoise(ball, 1, a), n2 = moonNoise(ball, 2, a), n3 = moonNoise(ball, 3, a);
   for (int k = 0; k < 7; k++) eO[k] = 0.0;
   eO[0] = n0.x;
@@ -398,12 +435,12 @@ Earth moonAt(bool ball, vec3 a, float foot) {
   o.mg = y.yzw;
   for (int c = 0; c < 11; c++) {
     int k = CRAT[c];
-    float f = ball ? MF[k] : PL.f[k], s = clamp(RMOON / (f * 9.0 * foot) - 0.6, 0.0, 1.0);
+    float f = ball ? MF[k] : PL.f[k], s = clamp(eBall / (f * 9.0 * foot) - 0.6, 0.0, 1.0);
     if (s <= 0.0) break;
     eSeen = s;
     vec3 q = a * f;
     vec3 b = floor(q);
-    y += (ball ? craters(ivec3(b), q - b, f, OSEED[k]) : craters(PL.I[k], PL.F[k] + q, f, gseed(k))) * s *
+    y += (ball ? craters(ivec3(b), q - b, f, landSeed(k)) : craters(PL.I[k], PL.F[k] + q, f, gseed(k))) * s *
          (c < 3   ? 1.0 - 0.75 * m
           : c < 5 ? 1.0 - 0.4 * m
                   : 1.0);
@@ -432,7 +469,8 @@ Earth moonAt(bool ball, vec3 a, float foot) {
 vec3 moonColour(float tiny) {
   vec3 lava = mix(vec3(0.118, 0.122, 0.134), vec3(0.152, 0.136, 0.118), smoothstep(-0.35, 0.35, eO[0] + 0.5 * eO[6])),
        high = mix(vec3(0.315, 0.302, 0.280), vec3(0.265, 0.250, 0.230), smoothstep(-0.2, 0.5, eO[6]));
-  return mix(mix(high, lava, eMaria) * (1.0 + 0.45 * min(eFresh, 1.0)), vec3(0.46, 0.455, 0.44), 0.80 * min(eRay, 1.0)) *
+  return min(moonTint() * mix(mix(high, lava, eMaria) * (1.0 + 0.45 * min(eFresh, 1.0)), vec3(0.46, 0.455, 0.44), 0.80 * min(eRay, 1.0)),
+             vec3(0.90)) *
          (1.0 + 0.20 * tiny);
 }
 
@@ -469,7 +507,7 @@ void riverAt(int k, vec3 dl, float foot, float deep, float dry, float y0, inout 
 // what grows and lies in a place: desert, jungle, cherry hills, cold land, 0 to 1 each; where all are 0 there are green fields.
 // planet.h clime() has the same sums
 vec4 climeOf(vec3 dl) {
-  float lat = abs(PL.N.y + dl.y), heat = 1.10 - 1.45 * lat + 0.95 * planetNoise(O_WARM, dl).x, rain = planetNoise(O_RAIN, dl).x,
+  float lat = abs(PL.N.y + dl.y), heat = 1.10 - 1.45 * lat + 0.95 * planetNoise(O_WARM, dl).x + landHeat(), rain = planetNoise(O_RAIN, dl).x + landRain(),
         cold = smoothstep(-0.15, -0.45, heat), hot = smoothstep(0.22, 0.46, heat), wet = smoothstep(0.02, -0.14, rain);
   if (WILD) {
     float w = (heat - 1.10 + 1.45 * lat) / 0.95, white = smoothstep(0.80, 0.90, lat + 0.06 * w);
@@ -551,7 +589,7 @@ Earth earthAt(vec3 dl, float foot) {
     return rockAt(dl, foot);
   }
   if (LUNA) return moonAt(false, dl, foot);
-  float raw = WILD ? WLAND : 0.0, crag = 1.0, mtn = 0.0;
+  float raw = WILD ? WLAND : landRaise(), crag = 1.0, mtn = 0.0;
   vec3 g = vec3(0.0);
   vec4 on[7];
   for (int k = 0; k < 7; k++) on[k] = vec4(0.0);

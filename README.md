@@ -74,6 +74,7 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
 - **Old homesteads.** A few furnished houses stand on the large planet. Esc, World takes you to one. Bombs take it apart piece by piece.
 
 - **Two voxel planets.** Rime, a world of ice, and Ember, a hot one. You reach them through space like the moon.
+- **Other stars.** Out in space, look at a star and press T. Each has a planet with its own land, weight and sky, a moon and a belt of rocks of its own, and at some there are voxel planets too. What you build there is saved.
 
 ## Play it
 
@@ -143,6 +144,7 @@ Packs are not part of this project and keep their authors' terms.
 | E | Pick up a thing |
 | L | Laser eyes |
 | J | Blow up the moon, or the planet when you are on the moon |
+| T | In space: jump to the star you look at |
 | H | Blast |
 | Space | Jump. Again in the air: take off |
 | F | Fly or land (Sandbox) |

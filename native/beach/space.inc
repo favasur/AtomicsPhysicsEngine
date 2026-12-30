@@ -21,9 +21,10 @@ bool Game::deep() const {
 // wide crescent
 planet::D3 Game::moonWay() const {
   const double t = 0.45, a = sunAngle;
+  const planet::System& o = planet::sys;
   const planet::D3 s{ -std::cos(a) * std::cos(t), std::sin(a), std::cos(a) * std::sin(t) },
       side = planet::unit({ std::sin(t) + 0.2, 0.12, std::cos(t) }),
-      m = planet::unit(s * -0.26 + side * 0.94 + planet::D3{ 0, 0.25, 0 });
+      m = planet::unit(s * o.toSun + side * o.side + planet::D3{ 0, o.up, 0 });
   return planet::unit(home[0] * m.x + home[1] * m.y + home[2] * m.z);
 }
 
@@ -84,6 +85,7 @@ void Game::spaceMove(float dt, float f, float r) {
   static constexpr double GROUND[planet::BODIES] = { 0, 2500, 900, 900, 0 };  // land may stand as high as this
   double near_ = std::sqrt(planet::dot(p, p)) - planet::R - (planet::body == planet::ROCK ? 0.25 * planet::R : GROUND[planet::body]);
   for (int b = 0; b < planet::ROCK; b++) {
+    if (!planet::has(b)) continue;
     const D3 o = wayTo(b);
     if (b != planet::body) near_ = std::min(near_, std::sqrt(planet::dot(o, o)) - planet::RB[b] - GROUND[b]);
   }
@@ -98,7 +100,11 @@ void Game::spaceMove(float dt, float f, float r) {
 }
 
 // ---- loose rocks: the belt, and what is left of a world that was blown up
-constexpr planet::D3 BELT{ 0.2498, 0.9294, 0.2718 };  // across its plane
+// what a loose stone of the belt is made of, as rockColour in planetground.glsl has it: planet::System::stone
+static int stoneOf(uint32_t seed) {
+  const double w = (planet::hash((seed ^ planet::worldSeed) + 11u) >> 8) / 16777216.0;
+  return w < 0.45 ? 1 : w < 0.75 ? 2 : w < 0.90 ? 3 : 4;
+}
 
 void Game::findRocks() {
   using planet::D3;
@@ -122,18 +128,22 @@ void Game::findRocks() {
     }
   }
   // the belt is a lattice of cells 60 km wide, some with a rock in them
-  const double cell = 60000, B0 = 1.12e6, B1 = 1.48e6, THICK = 60000, up = planet::dot(me, BELT),
+  const planet::System& belt = planet::sys;
+  const double cell = 60000, B0 = belt.in_, B1 = belt.out_, THICK = belt.thick, up = planet::dot(me, belt.belt),
                flat = std::sqrt(std::max(0.0, planet::dot(me, me) - up * up));
   if (std::fabs(up) < THICK + 150000 && flat > B0 - 150000 && flat < B1 + 150000) {
     const int o[3] = { (int)std::floor(me.x / cell), (int)std::floor(me.y / cell), (int)std::floor(me.z / cell) };
     for (int k = 0; k < 125; k++) {
       const int x = o[0] + k % 5 - 2, y = o[1] + k / 5 % 5 - 2, z = o[2] + k / 25 - 2;
       const uint32_t s = planet::hash(uint32_t(x) * 0x9e3779b9u ^ planet::hash(uint32_t(y) * 0x85ebca6bu ^ planet::hash(uint32_t(z) + 7u)));
-      if (part(s) > 0.42) continue;
+      if (part(s) > belt.share) continue;
       const D3 c{ (x + 0.2 + 0.6 * part(rnd(s, 1))) * cell, (y + 0.2 + 0.6 * part(rnd(s, 2))) * cell, (z + 0.2 + 0.6 * part(rnd(s, 3))) * cell };
-      const double u = planet::dot(c, BELT), f = std::sqrt(std::max(0.0, planet::dot(c, c) - u * u)), h = part(rnd(s, 4));
+      const double u = planet::dot(c, belt.belt), f = std::sqrt(std::max(0.0, planet::dot(c, c) - u * u)), h = part(rnd(s, 4));
       if (std::fabs(u) > THICK || f < B0 || f > B1) continue;
-      rocks.push_back({ -1, s & 0xfffff, 1500 + 5000 * h * h * h, c.x, c.y, c.z });
+      uint32_t id = s & 0xfffff;
+      if (belt.stone && part(rnd(s, 50)) < 0.8)  // four out of five are of the kind this belt is made of
+        for (uint32_t i = 0; i < 40 && stoneOf(id) != belt.stone; i++) id = rnd(s, 51 + i) & 0xfffff;
+      rocks.push_back({ -1, id, 1500 + belt.big * h * h * h, c.x, c.y, c.z });
     }
   }
   if (planet::body == planet::ROCK) std::erase_if(rocks, [&](const planet::Loose& l) { return toRock(l) < planet::R * 12; });
@@ -237,8 +247,11 @@ void Game::rockNumbers() {
     memcpy(o[2 * k++], a, sizeof a);
   }
   beach.rockN = k;
-  const float e[8] = { float(me.x / 1e6),  float(me.y / 1e6), float(me.z / 1e6), 0, float(BELT.x), float(BELT.y), float(BELT.z),
-                       planet::body == planet::ROCK ? fire(planet::rock.of) : 0.f };
+  const planet::System& s = planet::sys;
+  const float e[16] = { float(me.x / 1e6), float(me.y / 1e6), float(me.z / 1e6), 0,
+                        float(s.belt.x), float(s.belt.y), float(s.belt.z), planet::body == planet::ROCK ? fire(planet::rock.of) : 0.f,
+                        float(planet::worldSeed & 65535), float(planet::worldSeed >> 16), float(planet::RB[0] / 1e6), 0,
+                        float(s.in_ / 1e6), float(s.out_ / 1e6), float(s.stone), float(s.bright) };
   memcpy(o[44], e, sizeof e);
 }
 
@@ -280,6 +293,7 @@ void Game::nextBody() {
   }
   if (planet::body) to = eye.y + W.datum < 450000 ? -1 : 0;
   for (int b = 1; b < planet::ROCK && !planet::body; b++) {
+    if (!planet::has(b)) continue;
     const planet::D3 o = wayTo(b);
     if (std::sqrt(planet::dot(o, o)) - planet::RB[b] < 400000) to = b;
   }
@@ -327,7 +341,8 @@ void Game::travel(int b) {
     for (int i = 0; i < 60 && some.size() < 6; i++) {
       const planet::Loose was = planet::rock;
       const double a = any(0, 6.283f);
-      const D3 x = planet::unit(planet::cross(BELT, { 1, 0, 0 })), z = planet::cross(x, BELT), c = (x * std::cos(a) + z * std::sin(a)) * 1.3e6;
+      const D3 up = planet::sys.belt, x = planet::unit(planet::cross(up, { 1, 0, 0 })), z = planet::cross(x, up),
+               c = (x * std::cos(a) + z * std::sin(a)) * (0.5 * (planet::sys.in_ + planet::sys.out_));
       if (!lost[0].on && !lost[1].on) settle(c - middle(planet::body), frame3());
       findRocks();
       for (const planet::Loose& l : rocks)
@@ -394,13 +409,27 @@ void Game::travel(int b) {
   pitch = -0.02f;
 }
 
+// Rime and Ember are at home. Such a world at another star has a name of its own
+std::string Game::bodyName(int b) const {
+  char n[40];
+  if (away() && (b == 2 || b == 3)) universe::makeName(universe::mix(planet::sys.cubes, uint32_t(b)), n, sizeof n);
+  else snprintf(n, sizeof n, "%c%s", toupper(planet::NAME[b][0]), planet::NAME[b] + 1);
+  return n;
+}
+
 void Game::travelPage() {
   static constexpr const char* WHAT[planet::BODIES] = { "Sea, forests, deserts, mountains",
                                                         "Dust, craters, a sixth of the weight",
                                                         "A world of cubes: ice and snow, pines, floating land",
                                                         "A world of cubes: lava, ash, volcanoes, basalt",
                                                         "One of the stones of the belt, or a piece of a world you blew up" };
-  ui.words("Four worlds hang in the same sky, with a belt of loose rocks, and there are stars without end. Fly there yourself (F, then up and out), or go at once:");
+  char line[200];
+  if (away()) {
+    const int n = 2 + planet::has(2) + planet::has(3);
+    snprintf(line, sizeof line, "You are at the star %s. %s worlds hang in its sky, with a belt of loose rocks. Fly there yourself (F, then up and out), or go at once:",
+             star_.at.name, n == 2 ? "Two" : n == 3 ? "Three" : "Four");
+  } else snprintf(line, sizeof line, "Four worlds hang in the same sky, with a belt of loose rocks, and there are stars without end. Fly there yourself (F, then up and out), or go at once:");
+  ui.words(line);
   ui.cy += 8;
   // the small planet has a sky of its own; the homestead is somewhere on the large one
   if (ui.placeKey("Zaluskia", "A small wild planet: swamps, woods, animals, ruins and caves", 0, planet::wild) && !planet::wild) {
@@ -423,10 +452,14 @@ void Game::travelPage() {
     return;
   }
   for (int b = 0; b < planet::BODIES; b++) {
-    char n[24];
-    snprintf(n, sizeof n, "%c%s", toupper(planet::NAME[b][0]), planet::NAME[b] + 1);
+    if (!planet::has(b)) continue;
+    char what[80];
+    if (b == 1 && away())
+      snprintf(what, sizeof what, "Dust, craters, %.0f km wide, a %s of the weight at home", planet::RB[1] / 500,
+               planet::pullOf(1) < 0.092 ? "twelfth" : planet::pullOf(1) < 0.115 ? "tenth" : planet::pullOf(1) < 0.142 ? "eighth" : "sixth");
+    else snprintf(what, sizeof what, "%s", WHAT[b]);
     const bool now = b == planet::body && !(planet::wild && !b);
-    if (ui.placeKey(n, WHAT[b], 2 + b, now) && (!now || b == planet::ROCK)) {
+    if (ui.placeKey(bodyName(b).c_str(), what, 2 + b, now) && (!now || b == planet::ROCK)) {
       setMenu(false);
       travel(b);
       return;

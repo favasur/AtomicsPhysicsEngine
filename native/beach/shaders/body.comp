@@ -1015,30 +1015,51 @@ void step_(int self, float h) {
 void main() {
   int i = int(gl_GlobalInvocationID.x);
   V4 B = pc.g.B[pc.b];
-  if (pc.k == 5u) {
-    // whose square came into the window gets its rock, unless the old one has been moved and is still about
-    if (i >= 64) return;
-    Body old = getBody(B, i);
+  // OpenGL's compiler takes 65536 instructions and no more, and this is the longest shader of all. rockAt asks for the land, 16000 of
+  // them each time it is written: so it stands here once, for both that need it
+  if (pc.k == 5u || pc.k == 7u) {
+    if (i >= (pc.k == 5u ? 64 : 1600)) return;
     ivec2 lo = ivec2(floor(winLo() / ROCK_CELL)), c = lo;
     bool found = false;
-    for (int z = 0; z <= 8 && !found; z++)
-      for (int x = 0; x <= 8; x++) {
-        c = lo + ivec2(x, z);
-        if ((c.x & 7) + 8 * (c.y & 7) == i && ownRock(c)) {
-          found = true;
-          break;
-        }
-      }
-    vec4 f0 = pc.g.RK.d[i * 12], f1 = pc.g.RK.d[i * 12 + 1], f2 = pc.g.RK.d[i * 12 + 2], f3 = pc.g.RK.d[i * 12 + 3];
+    Body b, old;
     float here = PL.N.x * 1000.0 + 5000.0;
-    if (found && f0.w == float(c.x) && f1.w == float(c.y) && pc.g.RK.d[i * 12 + 4].w == here) return;
-    bool held = int(pc.g.ST.d[2].x) == i + 1;
-    if (old.type != 0 &&
-        (held || distance(old.p.xz, vec2(f2.w, f3.w)) > 0.4 && insidePatch(old.p.xz, 1.0) && pc.g.RK.d[i * 12 + 4].w == here))
+    if (pc.k == 7u) {  // 40 x 40 squares round you
+      c = ivec2(floor(pc.g.cam.xz / ROCK_CELL)) - 20 + ivec2(i % 40, i / 40);
+      if (ownRock(c)) return;
+      found = true;
+    } else {
+      // whose square came into the window gets its rock, unless the old one has been moved and is still about
+      old = getBody(B, i);
+      for (int z = 0; z <= 8 && !found; z++)
+        for (int x = 0; x <= 8; x++) {
+          c = lo + ivec2(x, z);
+          if ((c.x & 7) + 8 * (c.y & 7) == i && ownRock(c)) {
+            found = true;
+            break;
+          }
+        }
+      vec4 f0 = pc.g.RK.d[i * 12], f1 = pc.g.RK.d[i * 12 + 1], f2 = pc.g.RK.d[i * 12 + 2], f3 = pc.g.RK.d[i * 12 + 3];
+      if (found && f0.w == float(c.x) && f1.w == float(c.y) && pc.g.RK.d[i * 12 + 4].w == here) return;
+      bool held = int(pc.g.ST.d[2].x) == i + 1;
+      if (old.type != 0 &&
+          (held || distance(old.p.xz, vec2(f2.w, f3.w)) > 0.4 && insidePatch(old.p.xz, 1.0) && pc.g.RK.d[i * 12 + 4].w == here))
+        return;
+      me = -1;
+    }
+    bool is = found && rockAt(c, pc.k == 7u ? NB : i, b);
+    if (pc.k == 7u) {
+      if (!is) return;
+      float d = distance(b.p.xz, pc.g.cam.xz);
+      if (b.r.x / d < 0.0035 || d > 95.0) return;
+      uint n = atomicAdd(pc.g.CNT.d[40], 1u);
+      if (n >= uint(ROCKS - NB)) return;
+      b.id = NB + int(n);
+      cutRock(b.id, b.seed);
+      putBody(pc.g.B[0], b.id, b);
+      putBody(pc.g.B[1], b.id, b);
       return;
-    Body b;
-    me = -1;
-    if (!found || !rockAt(c, i, b)) {
+    }
+    if (!is) {
       b = old;
       b.type = 0;
       b.p = vec3(0, -1e4, 0);
@@ -1060,22 +1081,6 @@ void main() {
     if (i == 0) pc.g.CNT.d[40] = 0u;
     if (i < ROCKS - NB)
       for (int k = 0; k < 2; k++) pc.g.B[k].d[(NB + i) * BV].w = 0.0;
-    return;
-  }
-  if (pc.k == 7u) {  // 40 x 40 squares round you
-    if (i >= 1600) return;
-    ivec2 c = ivec2(floor(pc.g.cam.xz / ROCK_CELL)) - 20 + ivec2(i % 40, i / 40);
-    if (ownRock(c)) return;
-    Body b;
-    if (!rockAt(c, NB, b)) return;
-    float d = distance(b.p.xz, pc.g.cam.xz);
-    if (b.r.x / d < 0.0035 || d > 95.0) return;
-    uint n = atomicAdd(pc.g.CNT.d[40], 1u);
-    if (n >= uint(ROCKS - NB)) return;
-    b.id = NB + int(n);
-    cutRock(b.id, b.seed);
-    putBody(pc.g.B[0], b.id, b);
-    putBody(pc.g.B[1], b.id, b);
     return;
   }
   if (pc.k == 3u) {

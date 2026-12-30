@@ -2,7 +2,7 @@
 #define VOXLAND_GLSL
 // The land of the two voxel worlds, Rime (body 2, ice and snow) and Ember (body 3, basalt and lava): what stands in one column
 // of cubes. This file is both GLSL and C++ (planet.h includes it), so what you see and what you stand on come from the same
-// lines. Only what both languages know may be used here.
+// lines. Only what both languages know may be used here. voxSalt(): 0 at home, at another star a number that makes other land.
 //
 // The cubes lie on the faces of a cube round the world, 2^16 to a face side at equal angles: about 48 cm wide, always half a
 // metre high. A column of level k stands for 2^k x 2^k of them and is looked up at its middle.
@@ -30,7 +30,7 @@ VOXFN uint voxHash(uint v) {
 
 // a number from 0 to 1 for a square of the lattice
 VOXFN float voxRnd(int x, int y, int s) {
-  return float(voxHash(uint(x) * 0x9e3779b9u ^ voxHash(uint(y) * 0x85ebca6bu ^ uint(s) * 0xc2b2ae35u)) >> 8) / 16777216.0;
+  return float(voxHash(uint(x) * 0x9e3779b9u ^ voxHash(uint(y) * 0x85ebca6bu ^ uint(s) * 0xc2b2ae35u ^ voxSalt())) >> 8) / 16777216.0;
 }
 
 VOXFN float voxEase(float t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
@@ -44,7 +44,7 @@ VOXFN float voxNoise(float x, float y, float z, float size, int s) {
   int ix = int(fx), iy = int(fy), iz = int(fz);
   float u = voxEase(x - fx), v = voxEase(y - fy), w = voxEase(z - fz);
   for (int c = 0; c < 2; c++) {
-    uint hz = voxHash(uint(iz + c) + uint(s) * 0x9e3779b9u);
+    uint hz = voxHash(uint(iz + c) + uint(s) * 0x9e3779b9u ^ voxSalt());
     for (int b = 0; b < 2; b++) {
       uint hy = voxHash(uint(iy + b) * 0x85ebca6bu ^ hz);
       float m0 = float(voxHash(uint(ix) * 0xc2b2ae35u ^ hy) >> 8), m1 = float(voxHash(uint(ix + 1) * 0xc2b2ae35u ^ hy) >> 8);

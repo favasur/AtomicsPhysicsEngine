@@ -1,6 +1,7 @@
 // Other stars. The universe is one seed (universe.h): out in space you look at a star, T takes you there, and you come out above
-// a planet of its own: other land, another size and weight, and the light of another sun. Its moon and the small worlds keep their
-// places round it. What you change there is saved under the planet's own number. Part of struct Game (game.h).
+// a planet of its own: other land, another size and weight, and the light of another sun. What hangs round it, its moon, a belt and
+// up to two worlds of cubes, comes from its number too (planet::systemOf). What you change there is saved under that number. Part
+// of struct Game (game.h).
 
 // a change of worldSeed from outside (the start menu) ends the visit by itself
 bool Game::away() const { return star_.on && planet::worldSeed == star_.land; }
@@ -10,8 +11,11 @@ bool Game::away() const { return star_.on && planet::worldSeed == star_.land; }
 static universe::Planet worldOf(const universe::Star& s) {
   universe::Planet p[8];
   const int n = universe::planetsOf(s, p);
-  for (int i = 0; i < n; i++)
-    if (p[i].land.form == universe::EARTH) return p[i];
+  int best = -1;
+  float worst = 0;
+  for (int i = 0; i < n; i++)  // of several the one most like home: the first ones from the star are all hot deserts
+    if (const float off = std::fabs(p[i].temp - 288); p[i].land.form == universe::EARTH && (best < 0 || off < worst)) best = i, worst = off;
+  if (best >= 0) return p[best];
   int k = 0;
   for (int i = 0; i < n; i++)
     if (p[i].kind != universe::GAS) k = i;
@@ -30,8 +34,8 @@ void Game::starsOn(float dt) {
   if (star_.on && !away()) {  // another world was chosen in the start menu
     star_.on = false;
     star_.here = {};
-    planet::pull0 = 1;
-    planet::foreign = 0;
+    star_.at = {};
+    planet::toSystem(0, 0);
   }
   if (star_.phase == 1) {
     star_.warp += dt / 1.7f;
@@ -73,7 +77,7 @@ bool Game::hidden(planet::D3 d) const {
   };
   if (by(standAt() * -1.0, planet::R)) return true;
   for (int b = 0; b < planet::ROCK; b++)
-    if (b != planet::body && by(wayTo(b), planet::RB[b])) return true;
+    if (b != planet::body && planet::has(b) && by(wayTo(b), planet::RB[b])) return true;
   return false;
 }
 
@@ -98,21 +102,27 @@ void Game::jumpAnywhere() {
 // you are there
 void Game::land(const universe::Star& s) {
   using planet::D3;
+  if (beach.world && beach.vk && beach.live()) closeWindow();  // while the numbers are still those of the land you leave
   if (!star_.on) star_.homeSeed = planet::worldSeed;
   star_.at = s;
   star_.here = s.pos;
   if (s.id.home()) {
     star_.on = false;
     star_.heat = 0;
-    planet::pull0 = 1;
-    planet::foreign = 0;
+    planet::toSystem(0, 0);
     planet::worldSeed = star_.homeSeed;
   } else {
     star_.world = worldOf(s);
     star_.on = true;
-    star_.land = planet::foreign = planet::worldSeed = star_.world.land.seed;
+    const universe::Planet& p = star_.world;
+    star_.land = planet::worldSeed = p.land.seed;
     star_.heat = s.T;
-    planet::pull0 = std::clamp((double)star_.world.land.pull, 0.25, 2.2);
+    planet::toSystem(p.land.seed, p.land.radius);
+    planet::pull0 = std::clamp((double)p.land.pull, 0.25, 2.2);
+    // its sea, warmth and rain
+    planet::sys.raise = (int)std::lround(std::clamp((0.6f - p.sea) * 160, -60.f, 90.f));
+    planet::sys.heat = (int)std::lround(std::clamp((p.temp - 288) / 40, -0.7f, 0.7f) * 100);
+    planet::sys.rain = (int)std::lround(p.kind == universe::DESERT || p.kind == universe::LAVA ? 45 : p.land.rain * 100);
   }
   mode(false);
   // above its day side, with the edge of the world across the picture
@@ -135,6 +145,38 @@ void Game::land(const universe::Star& s) {
     snprintf(b, sizeof b, "%s   a world %.0f km wide, %.1f times the weight of home   %c star, %.0f K", star_.world.name, planet::R / 500,
              planet::pull0, s.cls, s.T);
   tell(b, 9);
+}
+
+// One line: the star, the number of the home world it was left from, whether you stood on its planet, and where
+void Game::keepStar(const std::wstring& file) const {
+  FILE* f = _wfopen(file.c_str(), L"wb");
+  if (!f) return;
+  const bool on = away();
+  const universe::StarId i = on ? star_.at.id : universe::StarId{};
+  const planet::D3 n = under();
+  fprintf(f, "%d %d %d %d %u %d %.12f %.12f %.12f\r\n", i.x, i.y, i.z, i.i, on ? star_.homeSeed : planet::worldSeed,
+          int(on && planet::body == 0 && !fly), n.x, n.y, n.z);
+  fclose(f);
+}
+
+void Game::backToStar(const std::wstring& file) {
+  FILE* f = _wfopen(file.c_str(), L"rb");
+  if (!f) return;
+  universe::StarId i;
+  uint32_t from = 0;
+  int foot = 0;
+  planet::D3 n;
+  const bool good = fscanf(f, "%d %d %d %d %u %d %lf %lf %lf", &i.x, &i.y, &i.z, &i.i, &from, &foot, &n.x, &n.y, &n.z) == 9;
+  fclose(f);
+  universe::Star s;
+  // another home world was chosen in the start menu, or it is home you were at
+  if (!good || i.home() || from != planet::worldSeed || !universe::starById(UNIVERSE, i, s)) return;
+  star_.on = false;
+  land(s);
+  const double l = planet::dot(n, n);
+  if (!foot || !(std::fabs(l - 1) < 1e-3)) return;
+  startPlanet();
+  placeOn(planet::unit(n), home[0], 1.7);
 }
 
 // where the stars you can go to stand in the picture, and the name of the one you look at

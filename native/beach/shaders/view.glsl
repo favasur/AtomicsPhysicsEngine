@@ -132,7 +132,7 @@ const float AIRTOP = 12000.0;
 #define HM (240.0 * THIN)
 #define MIE (PL.falls.w == 3 ? 9.0e-5 : 3.0e-5)
 // Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light
-#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y])
+#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y & 255])
 #define AIREXT (PL.falls.w == 3 ? vec3(6.0e-5, 8.5e-5, 13.0e-5) : RAY)
 
 // how much longer the way through the air is than straight up

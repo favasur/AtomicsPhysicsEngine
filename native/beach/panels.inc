@@ -84,8 +84,8 @@ void Game::panels() {
     char t[240];
     const double alt = eye.y + this->W.datum - (planet::body ? std::max(0.0, planet::height(under(), true)) : 0),
                  v = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-    static constexpr const char* AT[planet::BODIES] = { "", "Moon   ", "Rime   ", "Ember   ", "" };
-    const char* at = planet::body != planet::ROCK ? AT[planet::body]
+    const std::string there = planet::body ? bodyName(planet::body) + "   " : "";
+    const char* at = planet::body != planet::ROCK ? there.c_str()
                      : planet::rock.of < 0    ? "Asteroid   "
                      : planet::rock.of        ? "Piece of the moon   "
                                               : "Piece of the planet   ";

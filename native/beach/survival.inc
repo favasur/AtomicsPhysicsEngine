@@ -30,13 +30,13 @@ static std::wstring zaluskiaStem();  // homestead.inc
 // from one game to the other. The world you leave is saved
 void Game::mode(bool survival, bool zaluskia) {
   const bool small_ = survival || zaluskia;
-  if (small_ && star_.on) {  // Zaluskia and the survival game belong to home
+  // Zaluskia and the survival game belong to home, and another home world may have been chosen in the start menu
+  if (star_.on && (small_ || !away())) {
     if (away()) planet::worldSeed = star_.homeSeed;
     star_.on = false;
     star_.here = {};
     star_.at = {};
-    planet::pull0 = 1;
-    planet::foreign = 0;
+    planet::toSystem(0, 0);
   }
   static uint32_t seedWas = 0;
   static double radiusWas = planet::RPLANET;

@@ -64,7 +64,7 @@ std::string testSpace(void (*pump)()) {
     G.settle(fromPlanet - G.middle(planet::body), G.frame3());
     G.vel = {};
   };
-  const bool all = !want(L"night") && !want(L"belt") && !want(L"pieces") && !want(L"entry") && !want(L"cut") && !want(L"stars");
+  const bool all = !want(L"night") && !want(L"belt") && !want(L"pieces") && !want(L"entry") && !want(L"cut") && !want(L"stars") && !want(L"around");
   run(20);
   if (all || want(L"night")) {
     const float was = G.sunAngle;
@@ -159,13 +159,13 @@ std::string testSpace(void (*pump)()) {
   };
   if (all || want(L"belt")) {
     note("the belt\n");
-    const D3 x = planet::unit(planet::cross(BELT, D3{ 1, 0, 0 }));
-    outTo(x * 1.30e6 + BELT * 2.0e5);
-    face(planet::cross(BELT, x) - BELT * 0.22);
+    const D3 x = planet::unit(planet::cross(planet::sys.belt, D3{ 1, 0, 0 }));
+    outTo(x * 1.30e6 + planet::sys.belt * 2.0e5);
+    face(planet::cross(planet::sys.belt, x) - planet::sys.belt * 0.22);
     run(20);
     pic(L"belt_over");
     outTo(x * 1.30e6);
-    face(planet::cross(BELT, x));
+    face(planet::cross(planet::sys.belt, x));
     run(20);
     note("  %d rocks near you\n", (int)G.rocks.size());
     pic(L"belt_in");
@@ -174,7 +174,7 @@ std::string testSpace(void (*pump)()) {
   }
   if (all || want(L"cut")) {  // the laser through an asteroid, seen from ten radii
     note("an asteroid is cut\n");
-    const D3 x = planet::unit(planet::cross(BELT, D3{ 1, 0, 0 }));
+    const D3 x = planet::unit(planet::cross(planet::sys.belt, D3{ 1, 0, 0 }));
     outTo(x * 1.30e6);
     run(5);
     G.findRocks();
@@ -316,6 +316,132 @@ std::string testSpace(void (*pump)()) {
     G.star_.phase = 0;
     run(30);
     say("and you come back to the same world", !G.away() && planet::worldSeed == home_ && planet::R == R0 && planet::pullOf(0) == 1);
+  }
+  if (all || want(L"around")) {
+    note("what hangs round other stars\n");
+    G.travel(0);
+    run(20);
+    const uint32_t home_ = planet::worldSeed;
+    const planet::System at_ = planet::sys;
+    auto night = [&](const std::wstring& k) {  // at night, towards the moon
+      const float sun0 = G.sunAngle;
+      G.sunAngle = 4.4f;
+      run(3);
+      D3 cx, cz;
+      G.W.chart.axes(G.under(), cx, cz);
+      const D3 way = planet::unit(G.wayTo(1));
+      G.yaw = (float)std::atan2(planet::dot(way, cx), planet::dot(way, cz));
+      G.pitch = std::clamp((float)std::asin(std::clamp(planet::dot(way, G.under()), -1.0, 1.0)), 0.30f, 1.0f);
+      run(50);
+      pic(L"around_" + k + L"_night");
+      G.sunAngle = sun0;
+    };
+    night(L"home");  // to compare the others with
+    G.sky_.update(UNIVERSE, G.star_.here);
+    std::vector<universe::Star> to;
+    for (int k = 3; k < G.sky_.n && to.size() < 4; k += 9) {
+      universe::Star s;
+      if (universe::starById(UNIVERSE, G.sky_.star[k].id, s) && !s.id.home()) to.push_back(s);
+    }
+    bool moons = true, apart_ = true, worlds = true;
+    std::set<int> looks;
+    double least = 1e9, most = 0;
+    for (uint32_t i = 0; i < 4000; i++) {  // nothing runs into anything, whatever the number
+      const double R0 = 60000 + 180000 * ((i * 37) % 101) / 100.0;
+      const planet::System o = planet::systemOf(planet::hash(i + 1), R0);
+      const double r = planet::RMOON * o.moon, gap = o.way < o.in_ ? o.in_ - o.way - r : o.way - o.out_ - r;
+      least = std::min(least, gap);
+      most = std::max(most, r / o.way);
+      if (gap < 100000 || o.in_ < 2.8 * R0 || o.way - r - 400000 < R0 + 150000 || o.way - r - 400000 < 2.6 * R0 || o.far_[0] - o.way < 550000 ||
+          o.far_[0] - o.out_ < 500000)
+        apart_ = false;
+      looks.insert(o.look & 7);
+    }
+    int warm = 0, dry = 0, wet = 0, seen_ = 0;
+    for (int k = 0; k < G.sky_.n; k++) {
+      universe::Star s;
+      if (!universe::starById(UNIVERSE, G.sky_.star[k].id, s) || s.id.home()) continue;
+      const universe::Planet p = worldOf(s);
+      seen_++;
+      warm += p.temp > 260 && p.temp < 316;
+      dry += p.sea < 0.1f;
+      wet += p.sea > 0.7f;
+    }
+    note("  of %d stars near home %d have a planet as warm as home, %d a dry one, %d one nearly all sea\n", seen_, warm, dry, wet);
+    note("  at least %.0f km between moon and belt, a moon is at most %.1f degrees wide\n", least / 1000, 114.6 * most);
+    say("moon, belt and worlds keep clear of each other everywhere", apart_ && looks.size() == 7);
+    int n = 0;
+    for (const auto& s : to) {
+      G.land(s);
+      G.star_.phase = 0;
+      G.star_.warp = 0;
+      run(20);
+      const planet::System& o = planet::sys;
+      note("  %s: moon %.0f km wide at %.0f km, colour %d, belt %.0f to %.0f km of kind %d, %d worlds of cubes, land %+d m, heat %+d, rain %+d\n",
+           G.star_.world.name, planet::RB[1] / 500, o.way / 1000, o.look & 7, o.in_ / 1000, o.out_ / 1000, o.stone, planet::has(2) + planet::has(3),
+           o.raise, o.heat, o.rain);
+      say("you come out above the planet", planet::body == 0 && G.away());
+      const std::wstring k = std::to_wstring(n++);
+      // over the ring, planet and all
+      const D3 x = planet::unit(planet::cross(o.belt, D3{ 1, 0, 0 }));
+      outTo(planet::unit(x + o.belt * 0.45) * (o.out_ * 1.25));
+      face(planet::unit(x + o.belt * 0.45) * -1.0);
+      run(20);
+      pic(L"around_" + k + L"_ring");
+      const D3 m = G.middle(1), side = planet::unit(planet::cross(m, D3{ 0.3, 0.8, 0.5 }));
+      outTo(m + planet::unit(side + planet::unit(m) * -0.6) * planet::RB[1] * 4.0);
+      face(m - G.middle(planet::body) - G.standAt());
+      run(20);
+      pic(L"around_" + k + L"_moon");
+      G.travel(1);
+      run(60);
+      const float* st = G.beach.stateAt(1);
+      const bool good = G.beach.live() && planet::body == 1 && std::fabs(st[0] + G.W.datum - planet::height(G.under())) < 0.3;
+      note("  its ground %.2f m, formula %.2f m, pull %.2f m/s2\n", st[0] + G.W.datum, planet::height(G.under()), G.grav());
+      moons = moons && good;
+      G.pitch = 0.12f;
+      run(5);
+      pic(L"around_" + k + L"_moon_ground");
+      for (int b = 2; b < 4; b++) {
+        if (!planet::has(b)) continue;
+        G.travel(b);
+        run(60);
+        const bool fits = G.beach.live() && planet::body == b && std::fabs(st[0] + G.W.datum - planet::height(G.under())) < 0.3;
+        note("  %s: ground %.2f m, formula %.2f m\n", G.bodyName(b).c_str(), st[0] + G.W.datum, planet::height(G.under()));
+        worlds = worlds && fits;
+        pic(L"around_" + k + (b == 2 ? L"_ice" : L"_lava"));
+      }
+      G.travel(0);
+      run(60);
+      night(k);
+    }
+    say("you stand on every moon as the formula has it", moons);
+    say("and on the worlds of cubes", worlds);
+    // which star you were at is kept
+    const std::wstring f = docs + L"\\star_test.txt";
+    const std::string name = G.star_.world.name;
+    const D3 stood = G.under();
+    G.keepStar(f);
+    universe::Star h;
+    universe::starById(UNIVERSE, {}, h);
+    G.land(h);
+    G.star_.phase = 0;
+    run(10);
+    say("home has its own moon and belt again", planet::worldSeed == home_ && planet::RB[1] == planet::RMOON && planet::sys.in_ == at_.in_ && planet::sys.look == 0 &&
+                                                   planet::sys.raise == 0 && planet::pullOf(1) == planet::MOONG);
+    G.backToStar(f);
+    G.star_.phase = 0;
+    run(30);
+    say("the sandbox goes on at the star you left, where you stood", G.away() && name == G.star_.world.name && planet::dot(stood, G.under()) > 1 - 1e-9 && !G.fly);
+    planet::worldSeed = 12345;  // another home world, from the start menu
+    G.mode(false);
+    say("another home world ends the visit", !G.away() && planet::sys.look == 0);
+    G.backToStar(f);
+    say("and is not left for a star another world went to", !G.away());
+    planet::worldSeed = home_;
+    G.mode(false);
+    run(10);
+    _wremove(f.c_str());
   }
   set_ = keep;
   G.give();

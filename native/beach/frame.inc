@@ -352,6 +352,10 @@ void Game::frame(double dt) {
       const planet::D3 v = wayTo(beach.pg.voxOn[1 + i]);
       const double l = std::sqrt(planet::dot(v, v));
       float* p = beach.pg.worlds[i];
+      if (!planet::has(beach.pg.voxOn[1 + i])) {
+        std::fill_n(p, 4, 0.f);
+        continue;
+      }
       p[0] = float(planet::dot(v, cx) / l);
       p[1] = float(planet::dot(v, n) / l);
       p[2] = float(planet::dot(v, cz) / l);
