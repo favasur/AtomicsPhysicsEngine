@@ -8,9 +8,10 @@ bool Game::away() const { return star_.on && planet::worldSeed == star_.land; }
 
 // where the moon of another star's planet stands: it keeps its own angle from the sun
 planet::D3 Game::starMoon() const {
-  const double t = 0.45, a = sunAngle;
+  const double t = 0.45;
   const planet::System& o = planet::sys;
-  const planet::D3 s{ -std::cos(a) * std::cos(t), std::sin(a), std::cos(a) * std::sin(t) },
+  const Vec3 sun = sunHomeFor(sunAngle, yearAngle());
+  const planet::D3 s{ sun.x, sun.y, sun.z },
       side = planet::unit({ std::sin(t) + 0.2, 0.12, std::cos(t) }),
       m = planet::unit(s * o.toSun + side * o.side + planet::D3{ 0, o.up, 0 });
   return planet::unit(home[0] * m.x + home[1] * m.y + home[2] * m.z) * o.way;
@@ -109,23 +110,40 @@ void Game::jumpAnywhere() {
   if (!(s.id == star_.at.id)) jumpTo(s);
 }
 
+// the ground of another world, with its own tunnels. What you carry comes along
+void Game::toLand(uint32_t seed) {
+  const bool had = sandboxTunnelLoaded && seed != planet::worldSeed;
+  if (had) sandboxSave();
+  planet::landSeed(seed);
+  if (!had) return;
+  const sandbox::Inventory carried = sandboxInv;
+  sandboxStore = {};
+  sandboxPortals.clear();
+  sandboxPortalNodeIds.clear();
+  sandboxPortalNodeRevs.clear();
+  sandboxTunnelMesh = {};
+  sandboxTunnelLoaded = false;
+  sandboxLoad();
+  sandboxInv = carried;
+}
+
 // you are there
 void Game::land(const universe::Star& s) {
   using planet::D3;
   if (beach.world && beach.vk && beach.live()) closeWindow();  // while the numbers are still those of the land you leave
-  if (!star_.on) star_.homeSeed = planet::worldSeed;
+  if (!star_.on) star_.homeSeed = (uint32_t)planet::worldSeed;
   star_.at = s;
   star_.here = s.pos;
   if (s.id.home()) {
     star_.on = false;
     star_.heat = 0;
     planet::toSystem(0, 0);
-    planet::landSeed(star_.homeSeed);
+    toLand(star_.homeSeed);
   } else {
     star_.world = worldOf(s);
     star_.on = true;
     const universe::Planet& p = star_.world;
-    star_.land = planet::landSeed(p.land.seed);
+    toLand(star_.land = p.land.seed);
     star_.heat = s.T;
     planet::toSystem(p.land.seed, p.land.radius);
     planet::pull0 = std::clamp((double)p.land.pull, 0.25, 2.2);
@@ -138,8 +156,7 @@ void Game::land(const universe::Star& s) {
   // above its day side, with the edge of the world across the picture
   goTo(0);
   roll = 0;
-  const float t = 0.45f, a = sunAngle = 0.9f;
-  const D3 sun = planet::unit(home[0] * (-std::cos(a) * std::cos(t)) + home[1] * std::sin(a) + home[2] * (std::cos(a) * std::sin(t))),
+  const D3 sun = sunVectorFor(sunAngle = 0.9f, yearAngle()),
            side = planet::unit(planet::cross(sun, D3{ 0.3, 0.8, 0.52 })), at = planet::unit(sun * 0.55 + side * 0.84) * (2.6 * planet::R);
   Frame3 q;
   q.F = planet::unit(at * -1.0 + planet::cross(at, side) * 0.12);
@@ -164,7 +181,7 @@ void Game::keepStar(const std::wstring& file) const {
   const bool on = away();
   const universe::StarId i = on ? star_.at.id : universe::StarId{};
   const planet::D3 n = under();
-  fprintf(f, "%d %d %d %d %u %d %.12f %.12f %.12f\r\n", i.x, i.y, i.z, i.i, on ? star_.homeSeed : planet::worldSeed,
+  fprintf(f, "%d %d %d %d %u %d %.12f %.12f %.12f\r\n", i.x, i.y, i.z, i.i, on ? star_.homeSeed : (uint32_t)planet::worldSeed,
           int(on && planet::body == 0 && !fly), n.x, n.y, n.z);
   fclose(f);
 }

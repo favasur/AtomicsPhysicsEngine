@@ -1193,20 +1193,6 @@ std::string testSurvival(void (*pump)()) {
     away();
     pic(L"k0_empty");
     speed("with the screen open");
-    {  // what making the board costs: once a frame here, else only when its size or the station changes
-      double t[2];
-      for (int k = 0; k < 2; k++) {
-        vkDeviceWaitIdle(ctx.dev);
-        const double t1 = now();
-        for (int i = 0; i < 40; i++) {
-          G.beach.crafting.fresh = k == 1;
-          run(1);
-        }
-        vkDeviceWaitIdle(ctx.dev);
-        t[k] = (now() - t1) * 1000 / 40;
-      }
-      note("  making the board: %.1f ms, once (%d x %d dots)\n", t[1] - t[0], G.beach.crafting.wide, G.beach.crafting.high);
-    }
     const int rope = recipe(Sv::ROPE), knife = recipe(Sv::KNIFE);
     {
       click('r', knife);
@@ -4017,6 +4003,82 @@ std::string testSurvival(void (*pump)()) {
       note("  back at %.2f m, breath %.2f\n", upY, breathBack);
       say("Space swims back up to the surface and breath returns", upY > -0.6f && upY < -0.1f && breathBack > 0.4f);
     }
+  }
+  if (wcsstr(platform::commandLineC(), L" restless")) {
+    // ---- the generator, and the planet whose plates move
+    Survival& s = *G.surv;
+    using Sv = Survival;
+    using P = Sv::Piece;
+    run(30);
+    s.hand = -1;
+    s.inCave = s.creative = false;
+    // ---- a generator burns charcoal and heats its wire
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.falls.clear();
+    Sv::Thing gen;
+    gen.shape = Sv::B_GENERATOR;
+    gen.n = G.under();
+    gen.y = G.groundAt(G.eye.x, G.eye.z);
+    s.things.push_back(gen);
+    run(2);
+    if (s.generators.size() == 1) {
+      Sv::Generator& o = s.generators.begin()->second;
+      o.burn = 60;
+      o.on = true;
+      run(120);
+      note("  generator: load %.2f, wire %.0f K, %.1f W, %.0f s of coal left\n", o.output, o.wireT, o.wireHeat, o.burn);
+      say("the generator carries its load and warms its wire", o.output > 0.3f && o.wireHeat > 1 && o.burn < 59);
+    } else say("the generator is there", false);
+
+    // ---- the restless planet: another world with another save, and the usual one stays as it is
+    const D3 stands = G.home[1];
+    double still = 0, moved = 0;
+    for (int k = 0; k < 400; k++) still += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
+    set_.v[Settings::RESTLESS] = 1;
+    G.mode(true);
+    say("the restless planet has plates, volcanoes and its own save",
+        planet::restless && G.tectWorld && planet::tectonicArcCount > 0 && planet::volcanoCount > 0 && survivalStem() != L"survival_1");
+    run(60);
+    {
+      double worst = 0, here0 = planet::height(G.under(), true), drift = 0;
+      const D3 me = G.under();
+      std::vector<double> was;
+      for (int k = 0; k < 400; k++) was.push_back(planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true));
+      const double t1 = now();
+      for (int k = 0; k < 600; k++) {  // ten minutes of play
+        G.tectonicsTick(1.f);
+        drift = std::max(drift, std::fabs(planet::height(me, true) - here0));
+      }
+      const double ms = (now() - t1) * 1000 / 600;
+      for (int k = 0; k < 400; k++) {
+        const double d = std::fabs(planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true) - was[k]);
+        worst = std::max(worst, d);
+        moved += d > 0.02;
+      }
+      note("  ten minutes: %d quakes (%d felt), %d eruptions, %d epochs; the ground under you moved %.2f m, elsewhere up to %.1f m at %.0f of 400 places; %.2f ms a second\n",
+           G.tectEvents, G.tectFelt, G.tectEruptions, G.tectEpochs, drift, worst, moved, ms);
+      say("the planet lives", G.tectEvents > 0 && worst < 400);
+      const double t2 = now();
+      for (int k = 0; k < 300; k++) G.tectonicsTick(1 / 60.f);
+      note("  one frame of it takes %.3f ms\n", (now() - t2) * 1000 / 300);
+      // the ground on the card is the ground here
+      const planet::Volcano& v = planet::volcanoes[0];
+      const D3 side = planet::unit(planet::cross(v.c, D3{ 0.3, 0.8, 0.5 })), at = planet::unit(v.c + side * (v.radius * 1.5));
+      G.placeOn(at, v.c - at, 14);
+      G.fly = true;
+      run(150);
+      pic(L"volcano");
+      const float card = G.beach.stateAt(1)[0], cpu = float(planet::height(G.under(), true) - G.W.datum);
+      note("  beside a volcano: ground %.2f m on the card, %.2f m by the formula\n", card, cpu);
+      say("card and formula agree about the raised ground", !G.beach.live() || std::fabs(card - cpu) < 1.5f);
+      G.fly = false;
+      G.placeOn(me, G.home[0], 1.7);
+      run(30);
+    }
+    set_.v[Settings::RESTLESS] = 0;
+    G.mode(true);
+    double again_ = 0;
+    for (int k = 0; k < 400; k++) again_ += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
+    say("the usual survival planet is unchanged", !planet::restless && !G.tectWorld && planet::tectonicArcCount == 0 && again_ == still);
   }
   return log;
 }

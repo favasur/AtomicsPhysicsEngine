@@ -183,6 +183,8 @@ void Game::startForge(int shape) {
        5);
 }
 
+static std::string celsius(double k) { return std::to_string(int(std::lround(k - 273.15))) + " C"; }
+
 // a blow of the hammer: is it on the hot bar?
 bool Game::forgeBlow() {
   Sv& s = *surv;
@@ -194,7 +196,7 @@ bool Game::forgeBlow() {
   jerk(0.05f);
   if (w.heat < 0.35f) {
     sound.clang = 0.2f * loud();
-    tell(("Too cold to move, " + celsius(w.K) + ". Back into the fire with it: E on a furnace.").c_str(), 2.5f);
+    tell(("Too cold to move, " + celsius(w.tempT) + ". Back into the fire with it: E on a furnace.").c_str(), 2.5f);
     return true;
   }
   w.progress = std::min(1.f, w.progress + 1.001f / Sv::FORGE[w.shape].blows);
@@ -325,10 +327,8 @@ bool Game::forgeReach(bool doIt, std::string& words) {
       f.ores += can;
       sound.rock = 0.2f * loud();
     };
-    const Melting& ofIt = Melting::of(f.ore);
-    const double in = f.done * ofIt.all();
-    const std::string how = celsius(ofIt.kelvin(in)) + (in > ofIt.solid ? ", " + pct(float((in - ofIt.solid) / ofIt.latent)) + " melted" : "");
-    if (w.fire == o.key) words = "The bar is heating, " + celsius(w.K);
+    const std::string how = celsius(f.chargeT < 0 ? forgeAmbientK() : f.chargeT) + (f.melted > 0 ? ", " + pct((float)f.melted) + " melted" : "");
+    if (w.fire == o.key) words = "The bar is heating, " + celsius(w.tempT);
     else if (f.outs) {
       words = "E  take the " + lower(f.out);
       if (doIt) {

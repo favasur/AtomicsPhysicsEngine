@@ -143,13 +143,13 @@ Survival::Thing Game::curioPlaced(int shape, Vec3 to, bool& fits, const char*& w
 
 // the sun as the camera counts when the sky stands at angle a
 static Vec3 sunLocal(const Game& G, float a) {
-  const float tilt = 0.45f;
-  return G.planetSun(Game::unit({ -std::cos(a) * std::cos(tilt), std::sin(a), std::cos(a) * std::sin(tilt) }));
+  return G.planetSun(G.sunHomeFor(a, G.yearAngle()));
 }
 
 // the line the sky turns about, the end that stands above the ground
 Vec3 Game::skyAxis() const {
-  Vec3 p = unit(cross(sunLocal(*this, 0), sunLocal(*this, 1.5707963f)));
+  const planet::D3 s = spinAxis();
+  Vec3 p = planetSun({ (float)planet::dot(s, home[0]), (float)planet::dot(s, home[1]), (float)planet::dot(s, home[2]) });
   if (p.y < 0) p = { -p.x, -p.y, -p.z };
   return p;
 }

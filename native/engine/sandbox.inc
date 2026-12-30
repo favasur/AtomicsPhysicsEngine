@@ -341,7 +341,7 @@ void Game::sandboxBrushDig(float radius, float rate, float step) {
 // metres, the active recipe (first craftable recipe, the one F4 makes), and the latest F5 prospecting result (regional
 // ore probabilities and node readings). Drawn with the existing UI quads; no extra shader or buffer.
 void Game::sandboxHudWords(int W, int H) {
-  if (!sandboxReady || !sandboxOn || surv || editing) return;
+  if (!sandboxReady || !sandboxOn || plays() || editing) return;
   const float margin = 8.0f, gap = 4.0f;
   const float slotW = (W - 2.0f * margin - gap * (float)(sandbox::HotbarSlots - 1)) / (float)sandbox::HotbarSlots;
   if (slotW < 24.0f) return;  // window too narrow for the strip

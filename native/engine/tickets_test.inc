@@ -62,7 +62,7 @@ std::string testTickets() {
     fclose(foreign);
   }
   log += !readPng(text, w, h, rgba) ? "foreign PNG rejected ok\n" : "foreign PNG rejected FAILED\n";
-  _wremove(text.c_str());
-  _wremove(shot.c_str());
+  platform::removeFile(text);
+  platform::removeFile(shot);
   return log;
 }

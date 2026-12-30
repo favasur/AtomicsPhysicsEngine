@@ -143,7 +143,7 @@ Packs are not part of this project and keep their authors' terms.
 | Mouse wheel | Size of what you pick up |
 | Mouse wheel (flying) | Flight speed |
 | Alt (while holding) | Free the mouse to stretch what you hold |
-| 1 to 5 (also on the number pad) | Choose what the right mouse button places: sand, dirt, gravel, moss, water |
+| 1 to 6 (also on the number pad) | Choose what the right mouse button places: sand, dirt, gravel, moss, water, lava |
 | Right mouse (empty hands) | Place it |
 | Y or middle mouse | Use the power you have |
 | O / I | Next / last power |
@@ -217,10 +217,10 @@ Only what has changed is built again, and what can run at the same time does (`t
 
 | Command | What it does |
 | --- | --- |
-| `native\build.bat check` | Looks for mistakes in the shaders and the C++ of the planet, builds nothing |
-| `native\build.bat dev` | Builds `AtomicsDev.exe`, Vulkan only, for a quick look |
+| `native\build_fast.bat check` | Looks for mistakes in the shaders and the C++ of the planet, builds nothing |
+| `native\build_fast.bat dev` | Builds `AtomicsDev.exe`, Vulkan only, for a quick look |
 | `python tools\test.py look 200 terrain survival curios stones` | Runs one test with it and shows its log and pictures |
-| `native\build.bat next` | Builds the full game as `AtomicsNext.exe` |
+| `native\build_fast.bat next` | Builds the full game as `AtomicsNext.exe` |
 | `python tools\test.py menu`, then `speed` | Tests its start menu, then its speed on Vulkan, DirectX 12 and OpenGL |
 | `python tools\test.py switch` | Makes it the game that `Play.bat` starts and keeps the one before |
 
@@ -233,3 +233,4 @@ Free and open source. The code is under the [MIT licence](LICENSE). NVIDIA DLSS 
 ## Credits
 
 - NVIDIA DLSS by NVIDIA. It is a choice on the Picture page of the Esc menu and works on NVIDIA RTX cards; on other cards the engine uses its own upscaler.
+- [favasur](https://github.com/favasur), contributor: the engine this version stands on (26.26) with the generator and its power grid, lava, the physics of sand and water, swimming, seasons, tunnels, the 600 km planet, and the restless planet with its plates, volcanoes and earthquakes; quartz as electron clouds and metals with real numbers; the Linux, macOS and Android builds.

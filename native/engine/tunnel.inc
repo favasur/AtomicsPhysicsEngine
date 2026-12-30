@@ -125,11 +125,11 @@ void Game::sandboxTunnelUploadPortal() {
 
 void Game::sandboxTunnelFrame(Globals& g, float dt) {
   (void)dt;
-  if (!sandboxReady || surv) {
+  if (!sandboxReady || planet::wild) {
     g.tunnelLamp[0] = g.tunnelLamp[1] = g.tunnelLamp[2] = g.tunnelLamp[3] = 0.0f;
     beach.tunnelVerts = 0;
     beach.tunnelDrawCount = 0;
-    if (surv && sandboxPortalWin[0] != ~0ull) {
+    if (planet::wild && sandboxPortalWin[0] != ~0ull) {
       // survival has no sandbox tunnels: clear the portal mask so the heightfield stays whole
       if (beach.PORTALstage.map != nullptr) {
         const uint32_t words = (uint32_t)((((uint64_t)beach.N * (uint64_t)beach.W) + 31) / 32);
@@ -351,7 +351,7 @@ bool Game::sandboxTunnelSupport() {
 }
 
 bool Game::sandboxTunnelMove(float dt, bool low) {
-  if (!sandboxReady || surv) return false;
+  if (!sandboxReady || planet::wild) return false;
   if (!sandboxHasTunnels && !sandboxTunnelOn) return false;
   sandbox::AnalyticAdapter world(planet::body);
   const double capEye = 1.6;                          // capsule height

@@ -122,7 +122,7 @@ void Game::panels() {
     ui.chip(W / 2.f - ui.textW(prompt.c_str()) / 2.f - 10, H / 2.f + 25, ui.textW(prompt.c_str()) + 20.f, ui.lineH + 9.f, 0.7f);
     ui.text(W / 2.f - ui.textW(prompt.c_str()) / 2.f, H / 2.f + 30, prompt.c_str(), 1, 1, 1);
   }
-  if (sandboxOn && sandboxReady && !surv && !editing) sandboxHudWords(W, H);
+  if (sandboxOn && sandboxReady && !plays() && !editing) sandboxHudWords(W, H);
   if (plays() && !editing) {
     survivalWords(W, H);
     if (!in.look && !testing) {
@@ -320,7 +320,7 @@ void Game::ticketOpen() {
 void Game::ticketSave() {
   if (!ticket.open) return;
   char m[400];
-  snprintf(m, sizeof m, "%s seed=%u radius=%.0f km quality=%s fps=%.0f", plays() ? "Survival" : planet::wild ? "Zaluskia" : "Sandbox", planet::worldSeed,
+  snprintf(m, sizeof m, "%s seed=%u radius=%.0f km quality=%s fps=%.0f", plays() ? "Survival" : planet::wild ? "Zaluskia" : "Sandbox", (uint32_t)planet::worldSeed,
            set_[Settings::WORLD_RADIUS], set_.level() >= 0 ? Settings::LEVEL[set_.level()] : "custom", fps);
   tickets::save(ticket, m);
   ticket.open = false;
@@ -331,7 +331,7 @@ void Game::ticketSave() {
 void Game::ticketCancel() {
   if (!ticket.open) return;
   shot.clear();
-  _wremove(ticket.shot.c_str());
+  platform::removeFile(ticket.shot);
   ticket.open = false;
   ticketScroll = 0;
   capture(false);
@@ -354,12 +354,12 @@ void Game::ticketInput(wchar_t ch, bool submit) {
 
 void Game::ticketDialog(UI& ui, int W, int H) {
   ui.wantsMouse = true;
-  const bool ledger = plays();
   const float bw = std::min((float)W - 40.f, 920.f), bh = std::min((float)H - 40.f, 620.f);
   const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
-  const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };
-  ui.glass(bx, by, bw, bh, 0.98f);
-  ui.rect(bx + 1, by + 1, bw - 2, 3, ledger ? paper : UI::ACCENT);
+  const float in_ = ui.enter(0x71c7u);
+  ui.rect(0, 0, (float)W, (float)H, 0.012f, 0.040f, 0.055f, 0.45f * std::min(1.f, in_));
+  const size_t from = ui.verts.size();
+  ui.matter(bx, by, bw, bh, UI::SLAB, 0, 1, 7);
   ui.text(bx + 24, by + 20, "Report an issue (F1)", UI::WHITE, 1, 1.7f);
   const std::wstring wide = ticket.shot;
   const size_t cut = wide.find_last_of(L"\\/");
@@ -373,8 +373,7 @@ void Game::ticketDialog(UI& ui, int W, int H) {
     if (ui.button(c, ticket.category == c, 130, 34)) ticket.category = c;
 
   const float ty = by + 146, th = bh - 240;
-  ui.rect(tx, ty, tw, th, deep, 0.98f);
-  ui.rect(tx, ty, tw, 1, UI::LINE);
+  ui.matter(tx, ty, tw, th, UI::GROOVE, 0.3f, 1, 5);
   ui.text(tx + 12, ty + 10, "Description (Enter for a new line, Ctrl+Enter to save, Esc to cancel)", UI::SOFT, 0.9f);
 
   // wrap the typed body to the tray, and keep the last typed line in view
@@ -413,7 +412,8 @@ void Game::ticketDialog(UI& ui, int W, int H) {
   const bool saved = ui.button("Save ticket", true, 150, 40);
   const bool cancel = ui.button("Cancel", false, 110, 40);
   const bool folder = ui.button("Open folder", false, 150, 40);
-  ui.text(bx + bw - 260, by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+  ui.text(bx + bw - 24 - ui.textW("Ctrl+Enter saves"), by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+  ui.arrive(from, in_);
   if (saved || (testing && in.hit[VK_RETURN] && GetKeyState(VK_CONTROL) < 0)) ticketSave();
   else if (cancel) ticketCancel();
   else if (folder && !testing) ShellExecuteW(hwnd, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);

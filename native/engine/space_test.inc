@@ -109,8 +109,7 @@ std::string testSpace(void (*pump)()) {
     note("  radius %.0f m, pull %.2f m/s2, after %d frames\n", planet::R, G.grav(), n);
     // the sunny side
     G.fly = true;
-    const double a = G.sunAngle, t = 0.45;
-    const D3 sun = planet::unit(G.home[0] * (-std::cos(a) * std::cos(t)) + G.home[1] * std::sin(a) + G.home[2] * (std::cos(a) * std::sin(t))),
+    const D3 sun = G.sunVector(),
              side = planet::unit(planet::cross(sun, D3{ 0.3, 0.8, 0.52 }));
     for (int k = 0; k < 2; k++) {
       G.pitch = -0.35f;
@@ -260,7 +259,7 @@ std::string testSpace(void (*pump)()) {
     note("another star\n");
     G.travel(0);
     run(20);
-    const uint32_t home_ = planet::worldSeed;
+    const uint32_t home_ = (uint32_t)planet::worldSeed;
     const double R0 = planet::R;
     outTo(G.under() * (planet::R + 120000));
     face(planet::cross(G.standAt(), D3{ 0.3, 0.8, 0.52 }));
@@ -321,7 +320,7 @@ std::string testSpace(void (*pump)()) {
     note("what hangs round other stars\n");
     G.travel(0);
     run(20);
-    const uint32_t home_ = planet::worldSeed;
+    const uint32_t home_ = (uint32_t)planet::worldSeed;
     const planet::System at_ = planet::sys;
     auto night = [&](const std::wstring& k) {  // at night, towards the moon
       const float sun0 = G.sunAngle;
@@ -441,7 +440,7 @@ std::string testSpace(void (*pump)()) {
     planet::landSeed(home_);
     G.mode(false);
     run(10);
-    _wremove(f.c_str());
+    platform::removeFile(f);
   }
   set_ = keep;
   G.give();

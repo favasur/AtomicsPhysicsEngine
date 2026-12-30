@@ -4,7 +4,7 @@
 
 // name of the survival world, by its seed. The default world keeps its old file
 static std::wstring survivalStem() {
-  const uint32_t s = planet::worldSeed;
+  const uint32_t s = (uint32_t)planet::worldSeed;
   wchar_t b[32] = L"survival_1";
   if (s) swprintf(b, std::size(b), L"survival_%08x", s);
   return b + std::wstring(planet::restless ? L"_restless" : L"");
@@ -12,7 +12,7 @@ static std::wstring survivalStem() {
 
 // name of the sandbox world, by its seed. The default world keeps its old file
 static std::wstring planetStem() {
-  const uint32_t s = planet::worldSeed;
+  const uint32_t s = (uint32_t)planet::worldSeed;
   if (s && s == planet::foreign) {
     wchar_t b[32];
     swprintf(b, std::size(b), L"star_%08x", s);
@@ -34,7 +34,7 @@ void Game::mode(bool survival, bool zaluskia) {
   const bool small_ = survival || zaluskia;
   // Zaluskia and the survival game belong to home, and another home world may have been chosen in the start menu
   if (star_.on && (small_ || !away())) {
-    if (away()) planet::landSeed(star_.homeSeed);
+    if (away()) toLand(star_.homeSeed);
     star_.on = false;
     star_.here = {};
     star_.at = {};
@@ -42,7 +42,7 @@ void Game::mode(bool survival, bool zaluskia) {
   }
   static uint32_t seedWas = 0;
   static double radiusWas = planet::RPLANET;
-  const uint32_t seed = planet::worldSeed;
+  const uint32_t seed = (uint32_t)planet::worldSeed;
   const bool restless = survival && set_.on(Settings::RESTLESS);
   const double rad = away() ? star_.world.land.radius : set_.v[Settings::WORLD_RADIUS] * 1000;
   if (survival == plays() && restless == planet::restless && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {

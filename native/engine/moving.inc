@@ -114,7 +114,7 @@ void Game::control(float dt) {
     saidSky = 4;
     if (set_[Settings::WEATHER] < 0.5f) skyFor = 60;
   }
-  const bool swimmingNow = surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+  const bool swimmingNow = plays() && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
   if (in.hit[VK_SPACE] && !fly && !editing && !swimmingNow) {
     if (!airborne) {
       airborne = true;
@@ -234,11 +234,11 @@ void Game::control(float dt) {
              (fly ? 2.f : 1.f),
         n = std::hypot(f, r);
   // In deep water a stroke pattern sets the speed: steady swim, sprint with Shift when stamina allows, slower when tired.
-  if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f) {
+  if (plays() && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f) {
     const auto& sw = sandbox::defaultSwimParams();
     const bool sprint = in.key[VK_SHIFT] && surv->stamina > 0.05f;
     sp = float(sprint ? sw.swimSprintSpeedMps : sw.swimForwardSpeedMps) * std::max(0.3f, swimSpeedFactor);
-  } else if (surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.3f) {
+  } else if (plays() && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.3f) {
     sp *= 0.55f;
   }
   Vec3 d = fwd();
@@ -253,7 +253,7 @@ void Game::control(float dt) {
   entry(dt);
   const bool low = crouching();
   // Inside a tunnel or portal cell the surface heightfield must not push the player back up: tunnel collision takes over.
-  const bool inTunnel = !surv && !inSpace && sandboxTunnelMove(dt, low);
+  const bool inTunnel = !plays() && !inSpace && sandboxTunnelMove(dt, low);
   const float* gr = beach.stateAt(1);
   if (inTunnel) {
     airborne = false;
@@ -263,7 +263,7 @@ void Game::control(float dt) {
                 floor_ = std::max(g0, surv ? standing(eye.x, eye.z, eye.y - 1.6f) : -1e9f) + 1.6f;
     jump -= grav() * dt;
     eye.y += jump * dt;
-    const bool intoWater = surv && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+    const bool intoWater = plays() && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
     if (intoWater && eye.y < 0.15f) {
       // a dive into deep water: no fall hurt, you come up floating and swim on
       eye.y = 0.12f;
@@ -362,7 +362,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   const bool ice = !fly && beach.live() && beach.liveFrames > 4 &&
                    std::fabs(beach.stateAt(1)[0] + W.datum - planet::ICE) < 0.004 && planet::clime(under()).cold > 0.5;
   // In water the stroke surge pulses the forward pull and water drag slows every change of velocity.
-  const bool swimDeep = surv && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
+  const bool swimDeep = plays() && !fly && !surv->inCave && groundAt(eye.x, eye.z) < -1.8f;
   if (swimDeep) sp *= std::clamp(swimSurge, 0.2f, 1.3f);
   // a trunk is in the way
   // your weight has to be set going by your feet, and in the air there is nothing to push against
@@ -399,13 +399,13 @@ void Game::planetMove(float dt, float f, float r, float sp) {
 
 // True in deep water when the camera is not flying: floating, swimming or diving.
 bool Game::inDeepWater() const {
-  if (!surv || surv->inCave || fly) return false;
+  if (!plays() || surv->inCave || fly) return false;
   return groundAt(eye.x, eye.z) < -1.8f;
 }
 
 // true while your head is under the water: in a flooded cave, or in deep water when you dive with Ctrl
 bool Game::headUnderWater() const {
-  if (!surv) return false;
+  if (!plays()) return false;
   if (surv->inCave) return surv->cave_.water > -1e8f && surv->caveEye.y < surv->cave_.water - 0.02f;
   if (surv->creative) return false;
   return groundAt(eye.x, eye.z) < -1.8f && eye.y < -0.02f;
@@ -423,7 +423,7 @@ void Game::planetGround(float dt, bool low) {
   }
   // Deep water: the stroke state sets how high you float, bob with each pull and roll the view with the crawl.
   // Space swims up, Ctrl dives; without a key you drift back to the surface height of the current stroke.
-  if (surv && !surv->inCave) {
+  if (plays() && !surv->inCave) {
     const float ground = groundAt(eye.x, eye.z), depth = -ground;
     if (depth > 1.8f) {
       const auto& sw = sandbox::defaultSwimParams();

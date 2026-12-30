@@ -1,4 +1,4 @@
-"""Builds the game. native/build.bat calls this after it has set up Visual Studio.
+"""Builds the game. native/build_fast.bat calls this after it has set up Visual Studio.
 
 Every step remembers what it was made from (the contents of its files and its command line) and is left out when nothing of that
 has changed. The steps that do not wait for each other run at the same time, at low priority, so that the PC stays usable.
@@ -9,6 +9,7 @@ Usage: python build.py [release | next | dev | check]
   check    looks for mistakes in the shaders and the C++ of the planet and builds nothing
 """
 import concurrent.futures as cf, glob, hashlib, json, msvcrt, os, re, shutil, subprocess, sys, threading, time
+import uimatter
 HERE = os.path.dirname(os.path.abspath(__file__))
 NATIVE = os.path.normpath(os.path.join(HERE, '..', 'native'))
 SHADERS = os.path.join('engine', 'shaders')
@@ -124,7 +125,7 @@ def shaders(ex):
             for n, a in list(zip(names, all_))[i::PARTS]) + '}\n}\n')
     write('obj/shader_names.inc', ''.join(f'{{ spv::{f.replace(".", "_")}, "{f}" }},\n' for f in todo))
     # what the menus are made of, as a string for the start menu (src/ui.h)
-    write('obj/uimatter.inc', 'R"GLSL(\n' + read(os.path.join(SHADERS, 'uimatter.glsl')).decode().replace('\r\n', '\n') + ')GLSL"\n')
+    uimatter.write('obj')
     say(f'{len(all_)} Vulkan shaders, {sum(d for d, _ in done)} of them new')
 
 
@@ -143,7 +144,7 @@ def compile_(name, src, flags):
 
 def flags():
     sdk = ['/I', os.path.join(os.environ['VULKAN_SDK'], 'Include')]
-    planet = ['/arch:AVX', '/std:c++20', '/EHsc', '/fp:fast', *WARN, '/I', 'obj', '/I', 'sandbox', '/I', 'dlss', *sdk]
+    planet = ['/arch:AVX', '/std:c++20', '/EHsc', '/fp:fast', *WARN, '/DATOMICS_ENABLE_DLSS', '/I', 'obj', '/I', 'sandbox', '/I', 'dlss', *sdk]
     api = ['/O2', '/std:c++20', '/EHsc', *WARN, '/I', 'obj', *sdk]
     box = ['/O2', '/arch:AVX', '/std:c++20', '/EHsc', '/fp:fast', *WARN, '/I', 'sandbox']
     menu = ['/O2', '/Oi', '/GL', '/arch:AVX', '/fp:fast', '/std:c++17', '/EHsc', '/W3', '/wd4244', '/wd4267', '/wd4305', '/wd4996', '/DNDEBUG']
@@ -218,7 +219,7 @@ if __name__ == '__main__':
     kind = sys.argv[1] if len(sys.argv) > 1 else 'release'
     if kind not in ('release', 'next', 'dev', 'check'): sys.exit(__doc__)
     if not os.environ.get('VULKAN_SDK'): sys.exit('Vulkan SDK not found.')
-    if not shutil.which('cl'): sys.exit('Start native\\build.bat instead: it finds Visual Studio first.')
+    if not shutil.which('cl'): sys.exit('Start native\\build_fast.bat instead: it finds Visual Studio first.')
     os.chdir(NATIVE)
     os.makedirs('obj/made', exist_ok=True)
     os.makedirs('bin', exist_ok=True)

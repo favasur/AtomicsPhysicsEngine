@@ -8,7 +8,7 @@
 
 static std::wstring zaluskiaStem() {
   wchar_t b[32];
-  swprintf(b, std::size(b), L"zaluskia_%08x", planet::worldSeed);
+  swprintf(b, std::size(b), L"zaluskia_%08x", (uint32_t)planet::worldSeed);
   return b;
 }
 

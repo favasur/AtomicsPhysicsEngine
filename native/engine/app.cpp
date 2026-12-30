@@ -428,9 +428,12 @@ static void loading(int done, int all) {
 
 bool wild() { return made && made->plays(); }
 
-void setSeed(uint32_t seed) { planet::landSeed(seed); }
+void setSeed(uint32_t seed) {
+  if (made) made->toLand(seed);
+  else planet::landSeed(seed);
+}
 
-uint32_t seed() { return planet::worldSeed; }
+uint32_t seed() { return (uint32_t)planet::worldSeed; }
 
 int window() { return (int)set_[Settings::WINDOW]; }
 

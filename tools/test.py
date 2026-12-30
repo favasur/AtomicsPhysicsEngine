@@ -6,7 +6,7 @@ Usage: python tools/test.py [--exe NAME] WHAT
   menu                    every control of the start menu
   speed [vulkan dx12 opengl]   frames a second at every quality; without a name all three, one after the other
   switch                  bin/AtomicsNext.exe becomes the game that Play.bat starts. The one before stays as AtomicsEngine.old.exe
-NAME is AtomicsDev for look and AtomicsNext for the others unless you say otherwise (native/build.bat dev, next).
+NAME is AtomicsDev for look and AtomicsNext for the others unless you say otherwise (native/build_fast.bat dev, next).
 """
 import filecmp, glob, msvcrt, os, shutil, subprocess, sys, tempfile, time
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -15,7 +15,8 @@ GAME = 'AtomicsEngine.exe'
 
 
 def playing():
-    return GAME.lower() in subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {GAME}'], capture_output=True, text=True, errors='replace').stdout.lower()
+    now = subprocess.run(['tasklist'], capture_output=True, text=True, errors='replace').stdout.lower()
+    return any(n.lower() in now for n in (GAME, 'AtomicsVoxelEngine.exe'))  # the second is its name up to 1.14
 
 
 def not_beside_the_player():
@@ -42,7 +43,7 @@ def run(exe, seconds, report, *args):
     """whether it came to its end by itself"""
     not_beside_the_player()
     path = os.path.join(BIN, exe + '.exe')
-    if not os.path.exists(path): sys.exit(f'{path} is not there. Build it first: native\\build.bat {"dev" if exe == "AtomicsDev" else "next"}')
+    if not os.path.exists(path): sys.exit(f'{path} is not there. Build it first: native\\build_fast.bat {"dev" if exe == "AtomicsDev" else "next"}')
     os.makedirs(os.path.join(ROOT, 'saves'), exist_ok=True)
     if os.path.exists(os.path.join(DOCS, report)): os.remove(os.path.join(DOCS, report))
     t = time.time()
@@ -54,7 +55,7 @@ def run(exe, seconds, report, *args):
 
 def look(exe, seconds, *words):
     since = time.time()
-    report = 'powers.txt' if 'powers' in words else 'terrain.txt'
+    report = next((w + '.txt' for w in ('powers', 'menu') if w in words), 'terrain.txt')
     good = run(exe, int(seconds), report, '--beach-shot', *words)
     log = text(report)
     print(log)

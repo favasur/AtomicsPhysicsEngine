@@ -2,69 +2,55 @@
 // Header-only so both the OpenGL start menu and the Vulkan game can use it. Included by main.cpp and app.cpp.
 #pragma once
 #include "data_dir.h"
-#include <windows.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <io.h>
 #include <string>
 #include <vector>
 
 namespace tickets {
 
 inline std::wstring dir() {
-  const std::wstring d = DataDir::get().root + L"\\saves\\tickets";
+  const platform::Path d = DataDir::get().root / "saves" / "tickets";
   platform::createDirectory(d);
-  return d;
+  return platform::toWide(d);
 }
 
 inline std::wstring shotPath(int id) {
   wchar_t b[32];
   swprintf(b, 32, L"T-%04d.png", id);
-  return dir() + L"\\" + b;
+  return dir() + L"/" + b;
 }
 
 inline std::wstring textPath(int id) {
   wchar_t b[32];
   swprintf(b, 32, L"T-%04d.txt", id);
-  return dir() + L"\\" + b;
+  return dir() + L"/" + b;
+}
+
+// the numbers of the tickets in the folder, from their files T-0001.txt and T-0001.png, smallest first
+inline std::vector<int> numbers(bool pictures) {
+  std::vector<int> all;
+  std::error_code e;
+  for (std::filesystem::directory_iterator i(platform::pathOf(dir()), e), end; !e && i != end; i.increment(e)) {
+    const std::wstring name = platform::toWide(i->path().filename());
+    if (name.size() != 10 || name.compare(0, 2, L"T-")) continue;
+    const std::wstring kind = name.substr(6);
+    if (kind == L".txt" || pictures && kind == L".png") all.push_back((int)wcstol(name.c_str() + 2, nullptr, 10));
+  }
+  std::sort(all.begin(), all.end());
+  return all;
 }
 
 inline int nextId() {
-  int most = 0;
-  WIN32_FIND_DATAW f{};
-  const HANDLE h = FindFirstFileW((dir() + L"\\T-????.txt").c_str(), &f);
-  if (h != INVALID_HANDLE_VALUE) {
-    do {
-      if (swscanf_s(f.cFileName, L"T-%d", &most) != 1) most = 0;
-    } while (FindNextFileW(h, &f));
-    FindClose(h);
-  }
-  const HANDLE p = FindFirstFileW((dir() + L"\\T-????.png").c_str(), &f);
-  if (p != INVALID_HANDLE_VALUE) {
-    int n = 0;
-    do {
-      if (swscanf_s(f.cFileName, L"T-%d", &n) == 1) most = std::max(most, n);
-    } while (FindNextFileW(p, &f));
-    FindClose(p);
-  }
-  return most + 1;
+  const std::vector<int> all = numbers(true);
+  return all.empty() ? 1 : all.back() + 1;
 }
 
 inline std::string narrow(const std::wstring& s) {
-  const int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
-  std::string r(n, 0);
-  if (n > 0) WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), r.data(), n, nullptr, nullptr);
-  return r;
-}
-
-inline std::wstring widen(const std::string& s) {
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-  std::wstring r(n, 0);
-  if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), r.data(), n);
-  return r;
+  return platform::narrow(s);
 }
 
 // What is being typed into the issue box. Ctrl+Enter (submit = true) files the ticket.
@@ -116,12 +102,11 @@ inline bool save(const Draft& d, const std::string& meta) {
   auto now = std::chrono::system_clock::now();
   const time_t t = std::chrono::system_clock::to_time_t(now);
   char when[64] = "";
-  if (tm local{}; localtime_s(&local, &t)) {}
-  else strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &local);
+  if (const tm* local = std::localtime(&t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", local);
   FILE* f = platform::fopen(textPath(d.id), "wb");
   if (!f) return false;
-  fprintf(f, "id %d\nwhen %s\nmeta %s\ncategory %s\nshot %ls\nbody\n", d.id, when, meta.c_str(), d.category.c_str(),
-          d.shot.c_str());
+  fprintf(f, "id %d\nwhen %s\nmeta %s\ncategory %s\nshot %s\nbody\n", d.id, when, meta.c_str(), d.category.c_str(),
+          narrow(d.shot).c_str());
   fwrite(d.body.data(), 1, d.body.size(), f);
   fputc('\n', f);
   fclose(f);
@@ -130,17 +115,8 @@ inline bool save(const Draft& d, const std::string& meta) {
 
 inline std::vector<Entry> list() {
   std::vector<Entry> all;
-  WIN32_FIND_DATAW f{};
-  const HANDLE h = FindFirstFileW((dir() + L"\\T-????.txt").c_str(), &f);
-  if (h == INVALID_HANDLE_VALUE) return all;
-  std::vector<std::wstring> names;
-  do {
-    names.push_back(f.cFileName);
-  } while (FindNextFileW(h, &f));
-  FindClose(h);
-  std::sort(names.begin(), names.end());
-  for (const std::wstring& name : names) {
-    FILE* fp = platform::fopen((dir() + L"\\" + name), "r");
+  for (const int id : numbers(false)) {
+    FILE* fp = platform::fopen(textPath(id), "r");
     if (!fp) continue;
     Entry e;
     char line[4096];
@@ -158,7 +134,7 @@ inline std::vector<Entry> list() {
         else if (!strncmp(line, "when ", 5)) e.when = line + 5;
         else if (!strncmp(line, "meta ", 5)) e.meta = line + 5;
         else if (!strncmp(line, "category ", 9)) e.category = line + 9;
-        else if (!strncmp(line, "shot ", 5)) e.shot = widen(line + 5);
+        else if (!strncmp(line, "shot ", 5)) e.shot = platform::widen(line + 5);
       } else {
         if (!body.empty()) body += '\n';
         body += line;
@@ -176,7 +152,9 @@ inline std::vector<Entry> list() {
 inline bool readPng(const std::wstring& path, int& w, int& h, std::vector<uint8_t>& rgba) {
   FILE* f = platform::fopen(path, "rb");
   if (!f) return false;
-  std::vector<uint8_t> data((std::vector<uint8_t>::size_type)(_filelengthi64(_fileno(f)) > 0 ? _filelengthi64(_fileno(f)) : 0));
+  fseek(f, 0, SEEK_END);
+  std::vector<uint8_t> data((size_t)std::max(0L, ftell(f)));
+  fseek(f, 0, SEEK_SET);
   if (!data.empty() && fread(data.data(), 1, data.size(), f) != data.size()) {
     fclose(f);
     return false;

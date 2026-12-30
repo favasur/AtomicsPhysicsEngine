@@ -1181,6 +1181,7 @@ struct Game {
 
   // sandbox.inc
   void sandboxInit();
+  void toLand(uint32_t seed);
   void sandboxControl(float dt);
   void sandboxFrame(Globals& g, float dt);
   void sandboxHudWords(int W, int H);

@@ -36,6 +36,8 @@ for %%F in (surface surffar body tree prop gear gear_build gear_metal gear_beast
 if defined BAD ( echo An engine shader has an error. & exit /b 1 )
 rem the same shaders for DirectX 12 (some minutes the first time, later only what has changed)
 where python >nul 2>nul || ( echo Python 3 is needed for the DirectX 12 and OpenGL shaders. & exit /b 1 )
+rem What the menus are made of, as a string for the start menu
+python ..\tools\uimatter.py obj || exit /b 1
 python ..\tools\dx12\translate.py obj || exit /b 1
 python ..\tools\opengl\translate.py obj || exit /b 1
 cl /nologo /c /O2 /std:c++20 /EHsc /W3 /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I "%VULKAN_SDK%\Include" /Foobj\ engine\dx12.cpp engine\gl.cpp || exit /b 1

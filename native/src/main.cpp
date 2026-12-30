@@ -1,4 +1,4 @@
-// Atomics Physics Engine: the window, the start menu and the test runs. The planet itself is engine/app.cpp, which draws with
+// Atomics Physics Engine: the window, the start menu and the test runs. The planet itself is beach/app.cpp, which draws with
 // Vulkan in a window of its own over this one; this one draws the menu with OpenGL.
 #include "glload.h"
 #include <intrin.h>
@@ -463,8 +463,8 @@ static void menuNav() {
   startMenu.ticketInput(13, true);
   frames(1);
   say("Ticket saves with its text", !startMenu.ticket.open && sizeOf(txt) > 20 && sizeOf(shot) > 100);
-  _wremove(txt.c_str());
-  _wremove(shot.c_str());
+  platform::removeFile(txt);
+  platform::removeFile(shot);
   startMenu.reportNow();
   frames(1);
   const std::wstring dropped = startMenu.ticket.shot;

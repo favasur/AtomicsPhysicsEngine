@@ -194,6 +194,10 @@ void Game::menu(int W, int H) {
     lastPage = menuPage;
     menuScroll = 0;
   }
+  // the game steps back, and the page glides in when it is opened
+  const float in_ = ui.enter(0x3e40u);
+  ui.rect(0, 0, (float)W, (float)H, 0.012f, 0.040f, 0.055f, 0.38f * std::min(1.f, in_));
+  const size_t from = ui.verts.size();
   ui.pageBegin(p, name(menuPage), menuScroll);
   char t[300];
   const int l = s.level();
@@ -257,6 +261,7 @@ void Game::menu(int W, int H) {
   ui.cx = p.x + 20;
   ui.cy = foot + 2 * step;
   const bool leave = ui.button("Main menu", false, p.rail - 28, high);
+  ui.arrive(from, in_);
   if (changed) {
     follow(was);
     s.dirty = true;

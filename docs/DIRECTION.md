@@ -95,3 +95,10 @@ One whole planet, drawn and simulated by its own Vulkan engine, near photo reali
 - Keep Windows behavior and `native/build.bat` output unchanged while the shared engine is made portable.
 - The known limits of the simulation remain: what you leave lying more than 19 m away stands still until you come back; loose objects are not saved; far shore foam is a formula and can differ slightly where it meets simulated foam; AMD cards have not been tried with the recent crash fixes; AMF and Quick Sync recording encoders have not been tried on real cards; the automatic quality cost table is calibrated on an RTX 3050 only.
 - Still highest on the engineering list: the land formulas exist twice (C++ and GLSL) and are kept the same by hand; very long source lines make changes risky; shader compilation after a change costs minutes because every shader includes nearly everything.
+
+## The menus of 1.14 (2026-12-30): glass, springs
+
+- **One look.** The start menu, the Esc menu, the crafting book, the chest and what stands on the screen while you play are made of the same few shapes in `shaders/uimatter.glsl`: `SLAB` and `PLATE` stand and throw a soft shadow, `WELL` and `GROOVE` lie deeper, `KEY` is pressed, `SAND` is what is chosen (nothing else is sand), `RING` is light round a shape, `BAR` a filled bar (`UI::meter`). The planks and the canvas of `board.comp` and `menu_art.h` are no longer drawn; the files are still there.
+- **Everything that moves hangs on a spring** (`UI::spring`): `keyFace` grows under the mouse and gives way when pressed, `glide` slides a highlight to its new place, `enter` and `arrive` bring a page in. They take the time from `dt` in steps of 1/240 s, so they look alike at any frame rate, and nothing moves by itself for ever.
+- **Glass** only in the start menu: `frosted()` in `ui.h` looks twelve times into a small copy of the picture behind. In the game the panels are opaque, for they must cost nothing there.
+- `Desk` in `start_menu.h` is the frame of the Survival and the Sandbox screen. The boxes the tests click (`sandboxPresetBox` and others) come from it.

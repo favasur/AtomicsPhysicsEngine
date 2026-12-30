@@ -7,6 +7,11 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.15: On favasur's engine", nullptr },
+  { "Two engines in one",
+    "The planet, its moving plates, seasons, swimming, power and tunnels are now favasur's own 26.26, as he wrote it. The stars, "
+    "space, houses that break, the laser and the menus stand on top of it." },
+  { "A planet of 600 km", "The sandbox is five times as wide as it was. It starts a save of its own; the old one is kept." },
   { "Release 26.26: interior physics, plate tectonics, faults and earthquakes, volcanoes, steam vortex rings, landslides, soil liquefaction, seasons, 600 km planet, Ember polish", nullptr },
   { "Planetary interior physics",
     "A headless interior model builds a radial density, pressure, gravity and temperature profile from the planet radius, with crust, mantle and core layers, mantle plumes, melt and four body presets. An Earth-analogue mode keeps Earth-like surface gravity and pressure on any sized world." },
@@ -32,6 +37,24 @@ static constexpr News NEWS[] = {
     "The home planet scales to a 600 km default radius with runtime radius scaling, and the groundwork for a deterministic procedural planet catalog is in place. Ember grass fire and column surface lighting are refined." },
   { "Engine folder rename",
     "native/beach is now native/engine, and all includes across the engine and sandbox follow the rename." },
+  { "Version 1.14: The living planet, by favasur", nullptr },
+  { "Made by favasur",
+    "Swimming, seasons, lava, the generator, the water of real salt and weight, and the restless planet are the work of favasur, "
+    "contributor to this engine." },
+  { "Swim",
+    "In deep water you float. Space takes you up, Ctrl down, Shift swims a fast crawl. Under water your breath runs out, and hard "
+    "swimming tires you." },
+  { "Seasons",
+    "The sun stands higher in summer and lower in winter. Far north and south it snows and the woods go bare. Pick a season under "
+    "Settings, Weather, or let the game follow the date of your computer." },
+  { "Lava", "Key 6 pours it. It glows, crusts over, burns what it touches and steams in water. Ember has more of it." },
+  { "Generator", "Build one in Survival and feed it charcoal. It heats a copper wire, and its lamps light the house." },
+  { "A new look for every menu",
+    "Smooth dark glass with soft shadows, from the main menu to the crafting book. Keys spring up under the mouse, what you "
+    "choose slides into place, and the land stays in sight behind it all." },
+  { "The restless planet",
+    "Survival, Restless planet. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
+    "slide, and earthquakes that crack your house. It has a save of its own; the quiet planet stays as it was." },
   { "Version 1.13: Moons and rings of other stars", nullptr },
   { "Every star has its own moon",
     "Rust, ice, sulphur, coal, copper or rose, small and far away or large and low over the land. Its craters lie elsewhere, and you "
