@@ -35,7 +35,7 @@ All of it is by favasur, from pull request 6 (its folder `native/engine` is `nat
 | Sand and water with real numbers | `Globals::sandA..C`, `waterA..D`, filled in `menu.inc` | `terrain` |
 | The restless planet | `sandbox/tectonics`, `volcanoes`, `vortex_rings`, `landslides`, `liquefaction`, `survival_tectonics.inc`, `tectonicLift` in `planet.h` and `planetground.glsl` | `terrain survival hazards` |
 
-`planet::restless` is only true in Survival with "Planet: restless" chosen; it has saves of its own (`survival_1_restless`). Elsewhere there are no arcs and no volcanoes, and `tectonicLift` gives 0.
+`planet::restless` is only true in Survival with "Restless planet" switched on; it has saves of its own (`survival_1_restless`). Elsewhere there are no arcs and no volcanoes, and `tectonicLift` gives 0.
 
 Taken otherwise than in the pull request: the planet keeps its 120 km and its own seed and star code; tunnels, eclipses and the cave stream are not in; the sun has one angle for the whole planet, and where you stand turns it once (`planetSun`).
 

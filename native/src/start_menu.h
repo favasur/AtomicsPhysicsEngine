@@ -1,11 +1,10 @@
 // The start menu: over pictures of the world the name of the game, the two games as cards, and a row of buttons. The settings,
-// the shader packs and what is new open as a page in their place. Choosing a game opens its own screen: a surveyor's field desk
-// for Survival, an orbital console for Sandbox. Included by main.cpp.
+// the shader packs and what is new open as a page in their place. Choosing a game opens its own screen, where it is set up and
+// started. Included by main.cpp.
 #pragma once
 #include "graphics_api.h"
 #include "title_sand.h"
 #include "ui.h"
-#include "menu_art.h"
 #include "whats_new.h"
 #include "../beach/settings.h"
 #include "../beach/settings_rows.h"
@@ -34,29 +33,44 @@ struct StartMenu {
   };
 
   Box startBox_{ 0, 0, 0, 0 };  // where the launch button of the current mode screen stands, for tests
-  Box sandboxPresetBox(UI& ui, int k) const {
-    const int W = ui.wide(), H = ui.tall();
-    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
-    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
-    const float pad = 16, rowW = bw * 0.54f - 2 * pad, pw = (rowW - 16) / 3;
-    return { int(lx + pad + k * (pw + 8)), int(ly + 66 + 24 + 46), int(pw), 34 };
-  }
-  Box sandboxTabBox(UI& ui, int k) const {
-    const int W = ui.wide(), H = ui.tall();
-    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
-    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
-    const float pad = 16, rowW = bw * 0.54f - 2 * pad, tw = (rowW - 24) / 4;
-    return { int(lx + pad + k * (tw + 8)), int(ly + 66 + 24 + 46 + 44), int(tw), 34 };
-  }
+
+  // the screen of a game: a page in the middle, on its left what can be set, on its right a picture and words
+  struct Desk {
+    float bx, by, bw, bh, lx, ly, lw, lh, rx, rw, rowW;
+    static constexpr float PAD = 18;
+
+    Desk(int W, int H) {
+      bw = std::min(W - 60.f, 1200.f), bh = std::min(H - 60.f, 780.f), bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2);
+      lx = bx + 28, ly = by + 104, lw = std::floor(bw * 0.54f), lh = bh - 132, rx = lx + lw + 24, rw = bx + bw - 28 - rx, rowW = lw - 2 * PAD;
+    }
+
+    float x() const { return lx + PAD; }
+
+    // one of n side by side in a row at y
+    Box part(int k, int n, float y, float h) const {
+      const float w = (rowW - (n - 1) * 8) / n;
+      return { int(x() + k * (w + 8)), int(y), int(w), int(h) };
+    }
+
+    // where the rows stand: the launch button, the seed, what comes below it, the last row
+    float launch() const { return ly + 16; }
+
+    float seed() const { return ly + 104; }
+
+    float below() const { return ly + 156; }
+
+    float last() const { return ly + lh - 58; }
+  };
+
+  Box sandboxPresetBox(UI& ui, int k) const { return Desk(ui.wide(), ui.tall()).part(k, 3, Desk(ui.wide(), ui.tall()).below(), 36); }
+
+  Box sandboxTabBox(UI& ui, int k) const { return Desk(ui.wide(), ui.tall()).part(k, 4, Desk(ui.wide(), ui.tall()).below() + 48, 32); }
+
   Box seedFieldBox(UI& ui) const {
-    const int W = ui.wide(), H = ui.tall();
-    const bool sandbox = screen == SANDBOX;
-    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
-    const float lx = (W - bw) / 2 + (sandbox ? 30.f : 34.f), ly = (H - bh) / 2 + (sandbox ? 114.f : 124.f);
-    const float pad = 16, rowW = bw * (sandbox ? 0.54f : 0.54f) - 2 * pad;
-    const float y = sandbox ? ly + 66 + 24 : ly + 18 + 48 + 12 + 44 + 12 + 26;
-    return { int(lx + pad), int(y), int(rowW - 144), sandbox ? 36 : 40 };
+    const Desk d(ui.wide(), ui.tall());
+    return { int(d.x()), int(d.seed()), int(d.rowW - 156), 38 };
   }
+
   Box ticketListBox_{ 0, 0, 0, 0 }, ticketReportBox_{ 0, 0, 0, 0 };  // the Tickets page controls, for tests
   tickets::Draft ticket;  // F1 issue report typed on the start menu
   int ticketScroll = 0;
@@ -78,16 +92,11 @@ struct StartMenu {
     ticket.typeChar(ch, false);
   }
 
-  Box sandboxTicketsBox(UI& ui) const {
-    const int W = ui.wide(), H = ui.tall();
-    const float bw = std::min((float)W - 60.f, 1200.f), bh = std::min((float)H - 60.f, 760.f);
-    const float lx = (W - bw) / 2 + 30, ly = (H - bh) / 2 + 114;
-    const float pad = 16, rowW = bw * 0.54f - 2 * pad, b3 = (rowW - 16) / 3;
-    return { int(lx + pad + b3 + 8), int(ly + (bh - 150) - 64), int(b3), 40 };
-  }
+  Box sandboxTicketsBox(UI& ui) const { return Desk(ui.wide(), ui.tall()).part(1, 3, Desk(ui.wide(), ui.tall()).last(), 42); }
+
   Box footerTicketsBox(UI& ui) const {
     const int W = ui.wide(), H = ui.tall();
-    return { (W - 150) / 2, int(float(H) - ui.lineH - 21), 150, ui.lineH + 14 };
+    return { (W - 150) / 2, H - 50, 150, 34 };
   }
 
   void reportNow() {
@@ -104,9 +113,9 @@ struct StartMenu {
 
     Layout(int W, int H) : W(W), H(H) {
       left = std::clamp(W / 15, 28, 120);
-      cardW = std::min(350, (W - 2 * left - GAP) / 2);
-      cardH = std::clamp(H / 4, 100, 224);
-      two = cardW < 280;
+      cardW = std::min(410, (W - 2 * left - GAP) / 2);
+      cardH = std::clamp(int(H * 0.31f), 130, 280);
+      two = cardW < 300;
       const int all = TITLE + cardH + GAP + (two ? 2 : 1) * (TALL + 12) + 50;
       title = std::max(8, (H - all) * 2 / 5);
       cards = title + TITLE;
@@ -122,8 +131,8 @@ struct StartMenu {
     }
 
     UI::Page open() const {
-      const int edge = std::clamp(H / 22, 12, 44), x = std::min(left, 64);
-      return { x, edge, std::min(W - 2 * x, 1060), std::min(H - 2 * edge, 860) };
+      const int edge = std::clamp(H / 22, 12, 44), w = std::min(W - 2 * std::min(left, 64), 1120), h = std::min(H - 2 * edge, 860);
+      return { (W - w) / 2, (H - h) / 2, w, h };
     }
   };
 
@@ -216,6 +225,11 @@ struct StartMenu {
       }
       page = NONE;
     }
+    // the picture steps back while a page lies over it
+    const float away = ui.spring(0xd1a, page != NONE || screen != HOME ? 1.f : 0.f, 120, 1);
+    if (away > 0.004f) ui.rect(0, 0, (float)W, (float)H, 0.012f, 0.040f, 0.055f, 0.42f * std::min(1.f, away));
+    const size_t from = ui.verts.size();
+    const float in = ui.enter(0x3e00u + (page + 1) * 8 + screen);
     if (page == NONE) {
       if (screen == SANDBOX) go = sandboxScreen(ui, now, started);
       else if (screen == SURVIVAL_MODE) go = survivalScreen(ui, now, started);
@@ -223,6 +237,7 @@ struct StartMenu {
     } else if (page == NEWS_PAGE) news(ui, l.open());
     else if (page == TICKETS_PAGE) ticketsPage(ui, l.open());
     else settings(ui, l.open());
+    ui.arrive(from, in);
     if (ticket.open) ticketModal(ui, now);
     if (trouble) {
       const int w = std::min(620, W - 60), h = ui.paragraph(0, 0, w - 74, trouble, UI::WHITE, 1, false);
@@ -244,12 +259,12 @@ struct StartMenu {
 
 private:
   // the height of the name with the line under it, the room between the cards, and the height of a button
-  static constexpr int TITLE = 158, GAP = 18, TALL = 50;
+  static constexpr int TITLE = 172, GAP = 20, TALL = 48;
+  static constexpr float PICTURE = 1.5f;  // the shape of the pictures of the two games
   TitleSand sand;
   int picked = PLAY, mouseX = -1, mouseY = -1, settingsPage = Settings::PICTURE, version = 0;
   bool keys = false;  // the arrows were used last, not the mouse
   int scroll = 0, sandboxTab = Settings::WORLDPAGE;
-  using C = MenuArt::C;
 
   void saveSettings() {
     if (set_.dirty && !uiIdle) {
@@ -260,40 +275,49 @@ private:
   }
   bool uiIdle = false;  // set while a mouse button is held, as in settings()
 
-  // a pressed plate: wood and canvas for Survival, steel for Sandbox
-  bool plate(UI& ui, const Box& b, uintptr_t id, const char* label, bool on, bool steel = false, float big = 1) {
+  // a key with words in its middle; on: the one to press, or the one that is chosen
+  bool plate(UI& ui, const Box& b, uintptr_t id, const char* label, bool on = false, float big = 1) {
     const bool over = ui.over((float)b.x, (float)b.y, (float)b.w, (float)b.h) && !ui.wantsMouse;
     if (over && ui.mPressed) ui.active = id;
-    const bool held = over && ui.mDown && ui.active == id;
-    const bool hit = over && ui.mReleased && ui.active == id;
-    const float y = (float)b.y + (held ? 1.5f : 0.f);
-    if (steel) {  // slate, and sand for the one that is chosen
-      const float g = ui.ease(id, over);
-      ui.matter((float)b.x, y, (float)b.w, (float)b.h, on ? UI::SAND : UI::KEY, held ? 0.f : g, 1, UI::seedOf(id));
-      ui.text((float)b.x + ((float)b.w - ui.textW(label, big)) / 2, y + ((float)b.h - ui.lineH * big + 3) / 2, label,
-              on ? UI::INK : UI::mix(UI::SOFT, UI::WHITE, 0.6f + 0.4f * g), 1, big);
-    } else {
-      MenuArt::scrap(ui, (float)b.x, y, (float)b.w, (float)b.h, (float)(id % 97));
-      if (on) ui.rect((float)b.x + 2, y + 2, (float)b.w - 4, (float)b.h - 4, MenuArt::SAND, 0.22f);
-      ui.round((float)b.x + 6, y + 5, (float)b.w - 12, (float)b.h - 10, MenuArt::CANVAS, on ? 0.95f : 0.82f);
-      if (on) ui.edge((float)b.x + 2, y + 2, (float)b.w - 4, (float)b.h - 4, MenuArt::SAND, 0.9f);
-      ui.text((float)b.x + 18, y + ((float)b.h - ui.lineH * big) / 2, label, MenuArt::INK, 1, big);
-    }
-    return hit;  // on is only how the plate looks; an unselected choice must still be clickable
+    const bool held = over && ui.mDown && ui.active == id, hit = over && ui.mReleased && ui.active == id;
+    const float g = ui.keyFace(id, (float)b.x, (float)b.y, (float)b.w, (float)b.h, on, over, held, UI::seedOf(id));
+    ui.text(b.x + (b.w - ui.textW(label, big)) / 2.f, b.y + (b.h - (big > 1.02f ? ui.high[UI::SUB] : ui.lineH - 3)) / 2.f, label,
+            on ? UI::INK : UI::mix(UI::SOFT, UI::WHITE, 0.7f + 0.3f * g), 1, big);
+    return hit;
   }
 
   int home(UI& ui, double now, bool started, const char* place) {
     const int W = ui.wide(), H = ui.tall();
     const Layout l(W, H);
-    MenuArt::board(ui, l.left - 18, l.title - 26, 2 * l.cardW + GAP + 36, l.cardH + GAP + TALL + 50, 23);
-    // a stitched strip behind the tagline, so the words sit on canvas
-    MenuArt::canvas(ui, l.left - 4, l.title + 94, 2.f * l.cardW + GAP + 20.f, 34, 31);
-    sand.draw(ui, "ATOMICS", l.left - 4.f, l.title - 14.f, now);
-    ui.text((float)l.left + 10, l.title + 101.f, "A whole planet of sand, water and stone. Dig, build, blow it up.", MenuArt::INK, 1, 1.0f);
+    // the land stays in sight: only behind the words it is dark
+    ui.shade(0, 0, std::min((float)W, l.left + 2.f * l.cardW + 420), (float)H, 0.74f, 0);
+    ui.shadeDown(0, H - 130.f, (float)W, 130, 0, 0.62f);
+    sand.draw(ui, "ATOMICS", l.left - 4.f, l.title - 2.f, now);
+    ui.text(l.left + 1.f, l.title + 119.f, "A whole planet of sand, water and stone. Dig, build, blow it up.", UI::INK, 0.55f, 1.1f);
+    ui.text((float)l.left, l.title + 117.f, "A whole planet of sand, water and stone. Dig, build, blow it up.", UI::WHITE, 0.95f, 1.1f);
     const int go = buttons(ui, l, started);
-    MenuArt::canvas(ui, l.left - 10, (float)H - ui.lineH - 26, std::min((float)W - 2 * l.left + 20, 900.f), ui.lineH + 20.f, 47);
     if (const int t = footer(ui, l, place); t != NONE) return t;
     return go;
+  }
+
+  // a game: its picture up to the edges, its name on the darkness below. It comes towards you under the mouse
+  void card(UI& ui, const Box& b, int k, const char* name, const char* about, bool lit, bool held) {
+    const uintptr_t id = 0xca4du + k * 16;
+    const float x = (float)b.x, y = (float)b.y, w = (float)b.w, h = (float)b.h, at = ui.spring(id, lit ? 1.f : 0.f, 300, 0.55f),
+                press = ui.spring(id + 1, held ? 1.f : 0.f, 900, 0.7f), g = std::clamp(at, 0.f, 1.f), grow = 5 * at - 6 * press;
+    ui.matter(x, y, w, h, UI::PLATE, 0, 1, 11 + k, grow);
+    // as much of the picture as has the card's shape, closer when lit
+    const float shape = w / h / PICTURE, zoom = 1.02f + 0.07f * ui.spring(id + 2, lit ? 1.f : 0.f, 60, 1), u = std::min(1.f, shape) / zoom,
+                v = std::min(1.f, 1 / shape) / zoom;
+    ui.roundPicture(x, y, w, h, 2 + k, 0.5f - u / 2, 0.5f - v / 2, 0.5f + u / 2, 0.5f + v / 2, 1, grow);
+    ui.roundPicture(x, y, w, h, -1, 0, 0, 1, 1, 0.97f, grow);
+    ui.edge(x - grow, y - grow, w + 2 * grow, h + 2 * grow, UI::WHITE, 0.14f * (1 - g), UI::LARGE);
+    if (g > 0.01f) ui.matter(x, y, w, h, UI::RING, 0, g, 0, grow);
+    const float up = 3 * at;
+    ui.text(x + 22, y + h - 72 - up, name, UI::WHITE, 1, 1.9f);
+    ui.text(x + 22, y + h - 34 - up, about, UI::mix(UI::SOFT, UI::WHITE, 0.35f + 0.65f * g));
+    ui.matter(x + w - 58, y + h - 58, 38, 38, g > 0.5f ? UI::SAND : UI::KEY, g > 0.5f ? 0 : 2 * g, 1, 5, 1.5f * at);
+    ui.sign(UI::RIGHT, x + w - 51 + 2 * at, y + h - 51, g > 0.5f ? UI::INK : UI::WHITE);
   }
 
   int buttons(UI& ui, const Layout& l, bool started) {
@@ -314,40 +338,20 @@ private:
     if (moved) keys = false;
     for (int i = 0; i < CHOICES; i++) {
       const Box b = l.button(i);
-      const float x = (float)b.x, w = (float)b.w, h = (float)b.h;
-      const bool over = ui.over(x, (float)b.y, w, h);
+      const float x = (float)b.x, y = (float)b.y, w = (float)b.w, h = (float)b.h;
+      const bool over = ui.over(x, y, w, h), byKey = keys && i == picked;
       const uintptr_t id = 0x1530u + i;
       if (over && moved) picked = i;
       if (over && ui.mPressed) ui.active = id;
       const bool held = over && ui.mDown && ui.active == id;
       if (over && ui.mReleased && ui.active == id) go = i;
-      const float g = ui.ease(id, over || keys && i == picked), y = b.y + (held ? 1.f : 0.f);
-      if (i == PLAY) {
-        MenuArt::sandboxCard(ui, x, y, w, h, 7, g);
-        ui.roundPicture(x + 10, y + 10, w - 20, h - 90, 2 + i, 0, 0, 1, 1, 0.55f);
-        MenuArt::canvas(ui, x + 10, y + h - 76, w - 20, 66, 13);
-        ui.text(x + 20, y + h - 68, names[i], MenuArt::INK, 1, 1.9f);
-        ui.text(x + 20, y + h - 34, about[i], MenuArt::INK, 0.95f);
-        ui.ball(x + w - 34, y + h - 48, UI::PILL, MenuArt::STEEL_LIGHT);
-        ui.sign(UI::RIGHT, x + w - 46, y + h - 60, UI::WHITE);
-      } else if (i == SURVIVAL) {
-        // lashed from twigs, scrap and canvas
-        MenuArt::survivalCard(ui, x, y, w, h, 19, g);
-        ui.roundPicture(x + 14, y + 14, w - 28, h - 96, 2 + i, 0, 0, 1, 1, 0.45f);
-        ui.text(x + 20, y + h - 70, names[i], MenuArt::INK, 1, 1.9f);
-        ui.text(x + 20, y + h - 36, about[i], MenuArt::INK, 0.95f);
-        ui.ball(x + w - 34, y + h - 48, UI::PILL, MenuArt::CORD);
-        ui.sign(UI::RIGHT, x + w - 46, y + h - 60, MenuArt::INK);
-      } else {
-        MenuArt::scrap(ui, x, y, w, h, 41 + i);
-        ui.round(x + 4, y + 4, w - 8, h - 8, MenuArt::CANVAS, 0.85f + 0.15f * g);
-        if (g > 0.1f) ui.edge(x + 2, y + 2, w - 4, h - 4, MenuArt::SAND, 0.3f + 0.6f * g);
-        const int tw = ui.textW(names[i]);
-        const float from = x + std::max(12.f, (w - tw - 34) / 2);
-        ui.sign(signs[i], from, y + (h - 24) / 2, MenuArt::INK);
-        ui.text(from + 34, y + (h - ui.lineH + 3) / 2, names[i], MenuArt::INK);
+      if (i <= SURVIVAL) card(ui, b, i, names[i], about[i], over || byKey, held);
+      else {
+        const float g = ui.keyFace(id, x, y, w, h, false, over || byKey, held, 41 + i), from = x + std::max(10.f, (w - ui.textW(names[i]) - 34) / 2);
+        ui.sign(signs[i], from, y + (h - 24) / 2, UI::mix(UI::SOFT, UI::ACCENT, g));
+        ui.text(from + 34, y + (h - ui.lineH + 3) / 2, names[i], UI::WHITE);
       }
-      if (keys && i == picked) ui.edge(x - 4, y - 4, w + 8, h + 8, MenuArt::SAND, 1, UI::LARGE);
+      if (byKey && i > SURVIVAL) ui.matter(x, y, w, h, UI::RING, 0, 1, 0, 2);
     }
     // the two cards open their own screen; their launch buttons return PLAY or SURVIVAL
     if (go == PLAY || go == SURVIVAL) {
@@ -359,99 +363,108 @@ private:
     return go;
   }
 
-  // ---- the Survival field desk
+  // ---- what the two screens share: the page with its name, and the row for the seed of the world
+  void desk(UI& ui, const Desk& d, const char* name, const char* line) {
+    ui.matter(d.bx, d.by, d.bw, d.bh, UI::SLAB, 0, 1, 23);
+    ui.carved(d.bx + 32, d.by + 22, name);
+    ui.text(d.bx + 33, d.by + 62, line, UI::SOFT);
+    ui.matter(d.lx, d.ly, d.lw, d.lh, UI::WELL, 0, 1, 31);
+  }
+
+  void seedRow(UI& ui, const Desk& d, double now) {
+    ui.text(d.x(), d.seed() - 25, "World seed", UI::WHITE);
+    const char* what = "Leave it empty for the original world";
+    ui.text(d.x() + d.rowW - ui.textW(what), d.seed() - 25, what, UI::SOFT, 0.9f);
+    const Box f = seedFieldBox(ui);
+    const bool here = ui.over((float)f.x, (float)f.y, (float)f.w, (float)f.h);
+    const float g = ui.ease(0x5eed1u, seedFocus);
+    ui.matter((float)f.x, (float)f.y, (float)f.w, (float)f.h, UI::GROOVE, std::max(g, 0.6f * ui.ease(0x5eed2u, here)), 1, 7);
+    if (g > 0.01f) ui.matter((float)f.x, (float)f.y, (float)f.w, (float)f.h, UI::RING, 0, 0.85f * g);
+    const std::string shown = seedText.empty() ? seedFocus ? "" : "default world" : seedText;
+    const float ty = f.y + (f.h - ui.lineH + 3) / 2.f;
+    ui.text(f.x + 14.f, ty, shown.c_str(), seedText.empty() ? UI::SOFT : UI::WHITE);
+    if (seedFocus && (int)(now * 2) % 2 == 0) ui.rect(f.x + 15.f + ui.textW(shown.c_str()), ty, 2, ui.lineH - 2.f, UI::ACCENT);
+    if (here && ui.mPressed) {
+      seedFocus = true;
+      ui.active = 0x8003u;
+    }
+    if (plate(ui, { f.x + f.w + 10, f.y, 68, f.h }, 0x8004u, "Roll")) seedText = randomSeed();
+    if (plate(ui, { f.x + f.w + 86, f.y, 70, f.h }, 0x8005u, "Clear")) seedText.clear();
+  }
+
+  // the last row: the way to everything else, and back. NONE, SETTINGS_PAGE or TICKETS_PAGE
+  int lastRow(UI& ui, const Desk& d) {
+    if (plate(ui, d.part(0, 3, d.last(), 42), 0x8020u, "All settings")) return SETTINGS_PAGE;
+    if (plate(ui, d.part(1, 3, d.last(), 42), 0x8022u, "Tickets")) return TICKETS_PAGE;
+    if (plate(ui, d.part(2, 3, d.last(), 42), 0x8021u, "Back (Esc)")) screen = HOME;
+    return NONE;
+  }
+
+  // paragraphs from y down to `to`; what does not fit whole is left out
+  template <size_t N>
+  void notes(UI& ui, const Desk& d, float y, float to, const char* const (&lines)[N]) {
+    for (const char* t : lines) {
+      const int h = ui.paragraph(0, 0, (int)d.rw - 22, t, UI::SOFT, 1, false);
+      if (y + h > to) break;
+      ui.matter(d.rx + 2, y + 5, 7, 7, UI::BAR, 0, 1, UI::GOLD);
+      ui.paragraph((int)d.rx + 22, (int)y, (int)d.rw - 22, t, UI::mix(UI::SOFT, UI::WHITE, 0.6f));
+      y += h + 12;
+    }
+  }
+
+  // ---- Survival: the world, its weather and what can happen to you there
   int survivalScreen(UI& ui, double now, bool started) {
     using S = Settings;
     const int W = ui.wide(), H = ui.tall();
-    const float bw = std::min(W - 60.f, 1200.f), bh = std::min(H - 60.f, 760.f), bx = (W - bw) / 2, by = (H - bh) / 2;
-    const float lx = bx + 34, ly = by + 124, lw = bw * 0.54f, lh = bh - 166;
-    const float rx = lx + lw + 20, rw = bx + bw - 34 - rx;
-    MenuArt::board(ui, bx, by, bw, bh, 61);
-    MenuArt::scrap(ui, bx + 26, by + 26, bw - 52, 76, 67);
-    MenuArt::canvas(ui, bx + 34, by + 32, std::min(bw - 260.f, 560.f), 64, 71);
-    ui.text(bx + 48, by + 38, "SURVIVAL", MenuArt::INK, 1, 1.7f);
-    ui.text(bx + 48, by + 68, "A small wild planet. Gather, craft, build, survive the night.", MenuArt::INK, 0.95f);
-    ui.roundPicture(bx + bw - 126, by + 34, 88, 60, 1, 0, 0, 1, 1, 0.9f);
-
-    MenuArt::canvas(ui, lx, ly, lw, lh, 73);
-    const float pad = 16, rowW = lw - 2 * pad;
-    float y = ly + 18;
-    const auto row = [&](float h) {
-      Box b{ int(lx + pad), int(y), int(rowW), int(h) };
-      y += h + 12;
-      return b;
-    };
-    if (plate(ui, row(48), 0x7001u, started ? "Continue Survival (Enter)" : "Begin Survival (Enter)", true))
-      startNow = true;
-    if (plate(ui, row(44), 0x7002u, "New world with a fresh seed", true)) {
+    const Desk d(W, H);
+    desk(ui, d, "Survival", "A small wild planet. Gather, craft, build, get through the night.");
+    const Box begin = d.part(0, 2, d.launch(), 50), fresh = d.part(1, 2, d.launch(), 50);
+    startBox_ = begin;
+    if (plate(ui, begin, 0x7001u, started ? "Continue (Enter)" : "Begin (Enter)", true, 1.1f)) startNow = true;
+    if (plate(ui, fresh, 0x7002u, "New world, fresh seed", false, 1.1f)) {
       seedText = randomSeed();
       seedFocus = false;
       startNow = true;
     }
+    seedRow(ui, d, now);
 
-    // world seed
-    ui.text(lx + pad, y + 2, "World seed", MenuArt::INK, 1, 1.05f);
-    ui.text(lx + pad + 190, y + 2, "Empty: the original world", MenuArt::INK, 0.9f);
-    y += 26;
-    const Box field{ int(lx + pad), int(y), int(rowW - 144), 40 };
-    ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::DARK, 0.9f);
-    ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
-            seedFocus ? MenuArt::SAND : MenuArt::STITCH, seedFocus ? 1.f : 0.85f);
-    const std::string shown = seedText.empty() ? "default world" : seedText;
-    ui.text((float)field.x + 12, (float)field.y + 10, shown.c_str(), seedText.empty() ? MenuArt::PALE_DIM : MenuArt::PALE, 1, 1.05f);
-    if (seedFocus && (int)(now * 2) % 2 == 0)
-      ui.rect((float)field.x + 14 + ui.textW(shown.c_str(), 1.05f), (float)field.y + 10, 2, ui.lineH, MenuArt::SAND);
-    if (ui.over((float)field.x, (float)field.y, (float)field.w, (float)field.h) && ui.mPressed) {
-      seedFocus = true;
-      ui.active = 0x7003u;
+    ui.cx = (int)d.x();
+    ui.cy = (int)d.below();
+    ui.cw = (int)d.rowW;
+    ui.text(d.x(), (float)ui.cy, "Weather", UI::WHITE);
+    ui.cy += 24;
+    static constexpr const char* SKY[4] = { "Clear", "Cloudy", "Rain", "Storm" };
+    if (const int k = ui.segments(SKY, 4, (int)std::lround(set_.v[S::WEATHER])); k >= 0) {
+      set_.v[S::WEATHER] = (float)k;
+      set_.dirty = true;
     }
-    const Box roll{ field.x + field.w + 10, field.y, 58, 40 }, clear{ roll.x + 64, field.y, 64, 40 };
-    if (plate(ui, roll, 0x7004u, "Roll", true)) seedText = randomSeed();
-    if (plate(ui, clear, 0x7005u, "Clear", true)) seedText.clear();
-    y += 52;
-
-    // weather and creative mode, wired to real settings
-    ui.text(lx + pad, y + 2, "Weather", MenuArt::INK, 1, 1.05f);
-    y += 26;
-    static constexpr const char* WNAME[4] = { "Clear", "Cloudy", "Rain", "Storm" };
-    const int wChoice = std::clamp((int)std::lround(set_.v[S::WEATHER]), 0, 3);
-    const float cw = (rowW - 3 * 8) / 4;
-    for (int k = 0; k < 4; k++) {
-      const Box b{ int(lx + pad + k * (cw + 8)), int(y), int(cw), 36 };
-      if (plate(ui, b, 0x7010u + k, WNAME[k], k == wChoice)) {
-        set_.v[S::WEATHER] = (float)k;
+    ui.cy += 6;
+    const int labels = ui.labelW, rows = ui.rowH;
+    ui.labelW = (int)d.rowW - 100;
+    ui.rowH = 42;
+    const auto flip = [&](const char* name, int which) {
+      bool on = set_.on(which);
+      if (ui.cy + ui.rowH < d.last() - 6 && ui.checkbox(name, on)) {
+        set_.v[which] = on;
         set_.dirty = true;
       }
-    }
-    y += 48;
-    if (plate(ui, row(42), 0x7020u, set_.on(S::CREATIVE) ? "Creative mode: on" : "Creative mode: off", true)) {
-      set_.v[S::CREATIVE] = set_.on(S::CREATIVE) ? 0 : 1;
-      set_.dirty = true;
-    }
-    if (plate(ui, row(42), 0x7024u, set_.on(S::RESTLESS) ? "Planet: restless, with earthquakes and volcanoes" : "Planet: quiet", true)) {
-      set_.v[S::RESTLESS] = set_.on(S::RESTLESS) ? 0 : 1;
-      set_.dirty = true;
-    }
-    if (plate(ui, row(42), 0x7021u, "All settings", true)) return SETTINGS_PAGE;
-    if (plate(ui, row(42), 0x7023u, "Tickets (F1)", true)) return TICKETS_PAGE;
-    if (plate(ui, row(42), 0x7022u, "Back (Esc)", true)) screen = HOME;
-
-    // field notes on stitched canvas
-    MenuArt::canvas(ui, rx, ly, rw, lh, 79);
-    ui.text(rx + 22, ly + 20, "Survey crew notes", MenuArt::INK, 1, 1.35f);
-    ui.rect(rx + 22, ly + 50, rw - 44, 2, MenuArt::STITCH, 0.8f);
-    float ny = ly + 66;
-    const char* notes[] = {
-      "You land with empty hands. Take sticks, stone, flint and fibre from the woods, then carve a knife and a spear or a bow.",
-      "Caves behind the outcrops hold copper, coal and iron. Smelt ore in a furnace, then hammer the bar at an anvil.",
-      "Raise walls, a roof and a hearth before dark. Tab is your book of things, E uses what you look at, B puts up a piece.",
-      "A seed changes the land, the rivers and where you begin. Leave it empty to return to the original world."
     };
-    for (const char* t : notes) ny += ui.paragraph((int)(rx + 22), (int)ny, (int)(rw - 44), t, MenuArt::INK) + 18;
-    char buf[160];
-    snprintf(buf, sizeof buf, "Seed on this desk: %s", seedText.empty() ? "default" : seedText.c_str());
-    ui.text(rx + 22, ly + lh - 44, buf, MenuArt::INK, 0.95f);
-    startBox_ = { int(lx + pad), int(ly + 18), int(rowW), 48 };
+    flip("Creative mode: every tool, nothing hurts", S::CREATIVE);
+    flip("Restless planet: earthquakes and volcanoes, with a save of its own", S::RESTLESS);
+    ui.labelW = labels;
+    ui.rowH = rows;
+    if (const int go = lastRow(ui, d); go != NONE) return go;
+
+    static constexpr const char* FIRST[] = { "You land with empty hands. Sticks, flint and fibre lie in the woods: carve a knife, then a spear or a bow.",
+                                             "Behind the outcrops are caves with copper, coal and iron. Smelt the ore, then hammer the bar at an anvil.",
+                                             "Raise walls, a roof and a hearth before dark. Tab makes things, E uses them, B builds.",
+                                             "Another seed gives another land, with other rivers and another place to begin." };
+    const float high = std::min(d.lh * 0.44f, d.rw / PICTURE), shape = d.rw / high / PICTURE, u = std::min(1.f, shape), v = std::min(1.f, 1 / shape);
+    ui.matter(d.rx, d.ly, d.rw, high, UI::PLATE);
+    ui.roundPicture(d.rx, d.ly, d.rw, high, 3, 0.5f - u / 2, 0.5f - v / 2, 0.5f + u / 2, 0.5f + v / 2);
+    ui.edge(d.rx, d.ly, d.rw, high, UI::WHITE, 0.16f, UI::LARGE);
+    ui.text(d.rx + 2, d.ly + high + 20, "Your first day", UI::ACCENT, 1, 1.1f);
+    notes(ui, d, d.ly + high + 54, d.ly + d.lh, FIRST);
     if (startNow || key == VK_RETURN && !seedFocus) {
       startNow = false;
       return SURVIVAL;
@@ -459,7 +472,7 @@ private:
     return NONE;
   }
 
-  // ---- the Sandbox orbital console
+  // ---- Sandbox
   void sandboxPreset(int k) {
     using S = Settings;
     if (k == 0) {  // Calm beach
@@ -484,8 +497,9 @@ private:
 
   // a window into the night: the planet as large as you set it, and the worlds round it
   void sky_(UI& ui, float x, float y, float w, float h) {
-    ui.matter(x, y, w, h, UI::WELL, 0, 1, 41);
-    ui.rect(x + 6, y + 6, w - 12, h - 12, { 0.004f, 0.007f, 0.016f }, 0.92f);
+    ui.matter(x, y, w, h, UI::PLATE, 0, 1, 41);
+    ui.round(x, y, w, h, { 0.004f, 0.007f, 0.016f }, 0.94f, UI::LARGE);
+    ui.edge(x, y, w, h, UI::WHITE, 0.16f, UI::LARGE);
     uint32_t r = 77;
     const auto any = [&] {
       r = r * 1664525u + 1013904223u;
@@ -509,124 +523,73 @@ private:
   int sandboxScreen(UI& ui, double now, bool started) {
     using S = Settings;
     const int W = ui.wide(), H = ui.tall();
-    const float bw = std::min(W - 60.f, 1200.f), bh = std::min(H - 60.f, 760.f), bx = (W - bw) / 2, by = (H - bh) / 2;
-    const float lx = bx + 30, ly = by + 114, lw = bw * 0.54f, lh = bh - 150;
-    const float rx = lx + lw + 20, rw = bx + bw - 30 - rx;
+    const Desk d(W, H);
     // No ui.wantsMouse here: plate() needs the mouse for every button on this page.
-    ui.matter(bx, by, bw, bh, UI::SLAB, 0, 1, 23);
-    ui.text(bx + 34, by + 26, "Sandbox", UI::WHITE, 1, 1.9f);
-    static constexpr const char* SKIES[4] = { "Clear", "Cloudy", "Rain", "Storm" };
+    static constexpr const char* SKIES[4] = { "clear", "cloudy", "rain", "storm" };
     char head[220];
-    snprintf(head, sizeof head, "Seed: %-10s   Radius: %.0f km   Weather: %s   Gravity: %.2f",
-             seedText.empty() ? "default" : seedText.c_str(), set_.v[S::WORLD_RADIUS],
+    snprintf(head, sizeof head, "A planet of %.0f km, %s sky, gravity %.2f. Every power is yours.", set_.v[S::WORLD_RADIUS],
              SKIES[std::clamp((int)std::lround(set_.v[S::WEATHER]), 0, 3)], set_.v[S::GRAVITY]);
-    ui.text(bx + 34, by + 68, head, UI::SOFT, 1);
-    ui.matter(bx + 26, by + 96, bw - 52, 6, UI::RULE);
-
-    ui.matter(lx, ly, lw, lh, UI::WELL, 0, 1, 31);
-    const float pad = 16, rowW = lw - 2 * pad;
-    if (plate(ui, { int(lx + pad), int(ly + 12), int(rowW), 44 }, 0x8001u,
-              started ? "Continue Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
-      return PLAY;
-
-    // the world seed, shared with Survival
-    float y = ly + 66;
-    ui.text(lx + pad, y, "World seed", UI::WHITE);
-    ui.text(lx + pad + 170, y, "Empty: the original world", UI::SOFT, 0.9f);
-    y += 24;
-    const Box field{ int(lx + pad), int(y), int(rowW - 144), 36 };
-    ui.matter((float)field.x, (float)field.y, (float)field.w, (float)field.h, UI::GROOVE, seedFocus ? 1.f : 0.f, 1, 7);
-    if (seedFocus) ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h, UI::ACCENT);
-    const std::string shown = seedText.empty() ? "default world" : seedText;
-    ui.text((float)field.x + 12, (float)field.y + 9, shown.c_str(), seedText.empty() ? UI::SOFT : UI::WHITE);
-    if (seedFocus && (int)(now * 2) % 2 == 0)
-      ui.rect((float)field.x + 14 + ui.textW(shown.c_str()), (float)field.y + 9, 2, ui.lineH, UI::ACCENT);
-    if (ui.over((float)field.x, (float)field.y, (float)field.w, (float)field.h) && ui.mPressed) {
-      seedFocus = true;
-      ui.active = 0x8003u;
-    }
-    const Box roll{ field.x + field.w + 10, field.y, 58, 36 }, clear{ roll.x + 64, field.y, 64, 36 };
-    if (plate(ui, roll, 0x8004u, "Roll", false, true)) seedText = randomSeed();
-    if (plate(ui, clear, 0x8005u, "Clear", false, true)) seedText.clear();
-    y += 46;
+    desk(ui, d, "Sandbox", head);
+    startBox_ = d.part(0, 1, d.launch(), 50);
+    if (plate(ui, startBox_, 0x8001u, started ? "Continue (Enter)" : "Launch (Enter)", true, 1.1f)) return PLAY;
+    seedRow(ui, d, now);
 
     // quick presets that write real settings
     static constexpr const char* PRESETS[3] = { "Calm beach", "Low gravity", "Storm world" };
-    const float pw = (rowW - 2 * 8) / 3;
-    for (int k = 0; k < 3; k++) {
-      const Box b{ int(lx + pad + k * (pw + 8)), int(y), int(pw), 34 };
-      if (plate(ui, b, 0x8008u + k, PRESETS[k], false, true)) sandboxPreset(k);
-    }
-    y += 44;
+    for (int k = 0; k < 3; k++)
+      if (plate(ui, sandboxPresetBox(ui, k), 0x8008u + k, PRESETS[k])) sandboxPreset(k);
 
     // real settings pages: the world, space, physics and weather
     static constexpr int TABS[4] = { S::WORLDPAGE, S::PHYSICS, S::DISTANCE, S::WEATHERPAGE };
-    const float tw = (rowW - 3 * 8) / 4;
-    for (int k = 0; k < 4; k++) {
-      const Box b{ int(lx + pad + k * (tw + 8)), int(y), int(tw), 34 };
-      if (plate(ui, b, 0x8010u + k, S::PAGE[TABS[k]], sandboxTab == TABS[k], true)) sandboxTab = TABS[k];
-    }
-    y += 44;
-    const float listBottom = ly + lh - 80;
+    static constexpr const char* NAMES[4] = { "World", "Physics", "Distance", "Weather" };
+    ui.cx = (int)d.x();
+    ui.cy = (int)d.below() + 48;
+    ui.cw = (int)d.rowW;
+    int on = 0;
+    for (int k = 0; k < 4; k++)
+      if (TABS[k] == sandboxTab) on = k;
+    if (const int k = ui.segments(NAMES, 4, on); k >= 0) sandboxTab = TABS[k];
+    const float y = ui.cy + 6.f, listBottom = d.last() - 12;
     ui.clipped = true;
-    ui.clipX0 = lx + 6;
+    ui.clipX0 = d.lx + 6;
     ui.clipY0 = y - 4;
-    ui.clipX1 = lx + lw - 6;
+    ui.clipX1 = d.lx + d.lw - 6;
     ui.clipY1 = listBottom;
-    ui.cx = (int)(lx + pad);
+    ui.cx = (int)d.x();
     ui.cy = (int)y;
-    ui.cw = (int)(rowW - 10);
-    if (ui.over(lx, y, lw, listBottom - y)) scroll -= ui.wheel;
-    const float lwKeep = ui.labelW, rhKeep = ui.rowH;
+    ui.cw = (int)d.rowW - 10;
+    if (ui.over(d.lx, y, d.lw, listBottom - y)) scroll -= ui.wheel;
+    const int lwKeep = ui.labelW, rhKeep = ui.rowH;
     const bool now_ = settingsRows(ui, set_, sandboxTab, 0, "DLSS by NVIDIA. It needs an RTX card; on others the first kind is used.");
     ui.labelW = lwKeep;
     ui.rowH = rhKeep;
     ui.clipped = false;
     if (now_) set_.dirty = true;
-    const float b3 = (rowW - 2 * 8) / 3;
-    if (plate(ui, { int(lx + pad), int(ly + lh - 64), int(b3), 40 }, 0x8020u, "All settings", false, true)) {
-      returnScreen = SANDBOX;
-      page = SETTINGS_PAGE;
-      settingsPage = S::PICTURE;
-      scroll = 0;
-      read();
-    }
-    if (plate(ui, { int(lx + pad + b3 + 8), int(ly + lh - 64), int(b3), 40 }, 0x8022u, "Tickets", false, true))
-      return TICKETS_PAGE;
-    if (plate(ui, { int(lx + pad + 2 * (b3 + 8)), int(ly + lh - 64), int(b3), 40 }, 0x8021u, "Back (Esc)", false, true))
-      screen = HOME;
+    if (const int go = lastRow(ui, d); go != NONE) return go;
 
-    // the right panel: the sky you will stand under, two gauges and a short guide to the keys
-    const char* guide[] = {
-      "Space twice: take off. F: land. Tab: powers.",
-      "F2 / F3 / F4: sandbox tools. F1: report an issue.",
-      "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
-      "The moon is 2,100 km up. Rime and Ember wait beyond it."
-    };
+    // on the right: the sky you will stand under, two gauges and a short guide to the keys
+    static constexpr const char* GUIDE[] = { "Space twice: take off. F: land. Tab: powers.",
+                                             "F2, F3 and F4 open the sandbox tools. F1 reports an issue.",
+                                             "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
+                                             "The moon is 2,100 km up. Rime and Ember wait beyond it." };
     // in a low window the sky gives way to the words, and what still does not fit is left out
     float words = 0;
-    for (const char* t : guide) words += ui.paragraph(0, 0, (int)(rw - 4), t, UI::SOFT, 1, false) + 10;
-    const float chartH = std::clamp(lh - 130 - words, std::min(110.f, lh * 0.42f), lh * 0.42f);
-    sky_(ui, rx, ly, rw, chartH);
+    for (const char* t : GUIDE) words += ui.paragraph(0, 0, (int)d.rw - 22, t, UI::SOFT, 1, false) + 12;
+    const float chartH = std::clamp(d.lh - 124 - words, std::min(110.f, d.lh * 0.42f), d.lh * 0.52f), gy = d.ly + chartH + 18;
+    sky_(ui, d.rx, d.ly, d.rw, chartH);
     char rbuf[96], gbuf[64];
     snprintf(rbuf, sizeof rbuf, "%.0f km", set_.v[S::WORLD_RADIUS]);
     snprintf(gbuf, sizeof gbuf, "%.2f m/s2", set_.v[S::GRAVITY]);
-    const float gy = ly + chartH + 14;
-    const auto gauge = [&](float at, const char* label, const char* value, float full) {
-      ui.text(rx + 2, at, label, UI::SOFT);
-      ui.text(rx + rw - ui.textW(value) - 2, at, value, UI::ACCENT);
-      ui.matter(rx, at + 28, rw, 12, UI::GROOVE, 0, 1, 3);
-      ui.matter(rx + 2, at + 30, std::max(8.f, (rw - 4) * std::clamp(full, 0.f, 1.f)), 8, UI::SAND, 0, 1, 9);
+    const auto gauge = [&](float at, uintptr_t id, const char* label, const char* value, float full) {
+      ui.text(d.rx + 2, at, label, UI::SOFT);
+      ui.text(d.rx + d.rw - ui.textW(value) - 2, at, value, UI::ACCENT);
+      ui.matter(d.rx, at + 25, d.rw, 8, UI::GROOVE, 0, 1, 3);
+      ui.matter(d.rx, at + 25, std::max(8.f, d.rw * std::clamp(ui.glide(id, full, 160, 0.8f), 0.f, 1.f)), 8, UI::BAR, 0, 1, UI::GOLD);
     };
-    gauge(gy, "Planet radius", rbuf, (set_.v[S::WORLD_RADIUS] - 60.f) / 180.f);
-    gauge(gy + 52, "Gravity", gbuf, set_.v[S::GRAVITY] / 25.f);
-    float ny = gy + 116;
-    for (const char* t : guide) {
-      if (ny + ui.paragraph(0, 0, (int)(rw - 4), t, UI::SOFT, 1, false) > ly + lh) break;
-      ny += ui.paragraph((int)(rx + 2), (int)ny, (int)(rw - 4), t, UI::mix(UI::SOFT, UI::WHITE, 0.5f)) + 10;
-    }
-    if (ui.over(lx, y, lw, listBottom - y)) ui.wantsMouse = true;  // the wheel belongs to the clipped settings list
-    startBox_ = { int(lx + pad), int(ly + 12), int(rowW), 44 };
+    gauge(gy, 0x9a1u, "Planet radius", rbuf, (set_.v[S::WORLD_RADIUS] - 60.f) / 180.f);
+    gauge(gy + 46, 0x9a2u, "Gravity", gbuf, set_.v[S::GRAVITY] / 25.f);
+    notes(ui, d, gy + 100, d.ly + d.lh, GUIDE);
+    if (ui.over(d.lx, y, d.lw, listBottom - y)) ui.wantsMouse = true;  // the wheel belongs to the clipped settings list
     if (startNow || (key == VK_RETURN && !seedFocus)) {
       startNow = false;
       return PLAY;
@@ -681,8 +644,10 @@ private:
     const int W = ui.wide(), H = ui.tall();
     const float bw = std::min((float)W - 40.f, 880.f), bh = std::min((float)H - 40.f, 560.f);
     const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
-    const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };
-    ui.glass(bx, by, bw, bh, 0.98f);
+        ui.rect(0, 0, (float)W, (float)H, 0.012f, 0.040f, 0.055f, 0.55f);
+    const size_t from = ui.verts.size();
+    const float in = ui.enter(0x71c7u);
+    ui.matter(bx, by, bw, bh, UI::SLAB, 0, 1, 7);
     ui.text(bx + 24, by + 20, "Report an issue (F1)", UI::WHITE, 1, 1.7f);
     ui.text(bx + 24, by + 62, ("Picture saved with this ticket: " + ticketFile(ticket.shot)).c_str(), UI::SOFT);
     static const char* CAT[] = { "Bug", "Visual", "Performance", "Idea" };
@@ -691,8 +656,7 @@ private:
     for (const char* c : CAT)
       if (ui.button(c, ticket.category == c, 130, 34)) ticket.category = c;
     const float ty = by + 146, th = bh - 240;
-    ui.rect(tx, ty, tw, th, deep, 0.98f);
-    ui.rect(tx, ty, tw, 1, MenuArt::CYAN);
+    ui.matter(tx, ty, tw, th, UI::GROOVE, 0.3f, 1, 5);
     ui.text(tx + 12, ty + 10, "Description (Enter for a new line, Ctrl+Enter to save, Esc to cancel)", UI::SOFT, 0.9f);
     std::vector<std::string> lines;
     std::string line;
@@ -728,7 +692,8 @@ private:
     const bool saved = ui.button("Save ticket", true, 150, 40);
     const bool cancel = ui.button("Cancel", false, 110, 40);
     const bool folder = ui.button("Open folder", false, 150, 40);
-    ui.text(bx + bw - 260, by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+    ui.text(bx + bw - 24 - ui.textW("Ctrl+Enter saves"), by + bh - 43, "Ctrl+Enter saves", UI::SOFT);
+    ui.arrive(from, in);
     if (saved) ticketSave();
     else if (cancel) ticketCancel();
     else if (folder) ShellExecuteW(nullptr, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -773,10 +738,10 @@ private:
       snprintf(b, sizeof b, "T-%04d  %s  %s", t.id, t.when.c_str(), t.category.c_str());
       ui.text(rx + 16, dy, b, UI::WHITE, 1, 1.1f);
       dy += ui.lineH + 12;
-      ui.text(rx + 16, dy, t.meta.c_str(), MenuArt::PALE, 0.9f);
+      ui.text(rx + 16, dy, t.meta.c_str(), UI::SOFT, 0.9f);
       dy += ui.lineH + 14;
-      ui.paragraph((int)(rx + 16), (int)dy, (int)(rw - 32), t.body.c_str(), MenuArt::PALE);
-    } else ui.text(rx + 16, y + 16, "Every report keeps the picture you saw and what you wrote.", MenuArt::PALE);
+      ui.paragraph((int)(rx + 16), (int)dy, (int)(rw - 32), t.body.c_str(), UI::SOFT);
+    } else ui.text(rx + 16, y + 16, "Every report keeps the picture you saw and what you wrote.", UI::SOFT);
     ui.pageEnd(p, scroll, "");
     ui.cx = p.left();
     ui.cy = p.y + p.h - 54;
@@ -787,16 +752,16 @@ private:
   }
 
   int footer(UI& ui, const Layout& l, const char* place) {
-    const float y = float(l.H - ui.lineH - 16);
-    // the credit NVIDIA's DLSS licence asks for
-    const std::string credit = std::string(NEWS[0].title) + "     NVIDIA DLSS by NVIDIA";
-    ui.text((float)l.left + 6, y, credit.c_str(), MenuArt::INK, 0.85f);
-    const Box b{ (l.W - 150) / 2, int(y - 5), 150, ui.lineH + 14 };
-    if (plate(ui, b, 0x6001u, "Tickets (F1)", true)) return TICKETS_PAGE;
+    const Box b = footerTicketsBox(ui);
+    const float y = b.y + (b.h - ui.lineH + 3) / 2.f;
+    // the credit NVIDIA's DLSS licence asks for. It stands above the key where the window is too narrow for both
+    const std::string credit = std::string(NEWS[0].title).substr(0, std::string(NEWS[0].title).find(':')) + "     NVIDIA DLSS by NVIDIA";
+    ui.text((float)l.left, l.left + ui.textW(credit.c_str()) + 12 < b.x ? y : y - 34, credit.c_str(), UI::SOFT, 0.95f);
+    if (plate(ui, b, 0x6001u, "Tickets (F1)")) return TICKETS_PAGE;
     if (*place) {
       const float x = (float)l.W - l.left - ui.textW(place);
-      ui.sign(UI::PEAKS, x - 32, y - 3, MenuArt::INK);
-      ui.text(x, y, place, MenuArt::INK, 0.95f);
+      ui.sign(UI::PEAKS, x - 32, y - 4, UI::ACCENT);
+      ui.text(x, y, place, UI::WHITE, 0.95f);
     }
     return NONE;
   }

@@ -165,7 +165,7 @@ struct UI {
   // a quarter of a round corner, filled and as a line: small, large, the knob of a slider, half a switch
   enum Corner { SMALL, LARGE, KNOB, PILL, CORNERS };
 
-  static constexpr int RADIUS[CORNERS] = { 7, 14, 8, 11 };
+  static constexpr int RADIUS[CORNERS] = { 9, 14, 8, 11 };
 
   struct Tile {
     int x, y, n;
@@ -411,6 +411,8 @@ struct UI {
   // the two pictures behind the menu, one fading into the other (menu_shots.h), and those of the two games, and the materials
   // baked from the crafting board (board.comp) that the menu cannot run itself
   GLuint backTex[8] = {};
+  // which part of the first two fills the window, and how far the second has come in: what the glass shows blurred
+  float behind[2][4] = {}, comesIn = 0;
   // the sheet itself, for whoever builds something from the shape of a letter
   std::vector<uint8_t> sheetNow;
 
@@ -424,8 +426,10 @@ struct UI {
   }
 
   // a shape with round corners: a picture (k >= 0), or darkness that gathers towards the bottom, up to a
-  void roundPicture(float x, float y, float w, float h, int k, float u0, float v0, float u1, float v1, float a = 1) {
-    x = std::round(x * scale), y = std::round(y * scale), w = std::round(w * scale), h = std::round(h * scale);
+  void roundPicture(float x, float y, float w, float h, int k, float u0, float v0, float u1, float v1, float a = 1,
+                    float grow = 0) {
+    grow *= scale;
+    x = std::round(x * scale) - grow, y = std::round(y * scale) - grow, w = std::round(w * scale) + 2 * grow, h = std::round(h * scale) + 2 * grow;
     const float r = (float)disc[LARGE].n, t = 0.5f / atlasW;
     const Col c = k < 0 ? GLASS : Col{ 1, 1, 1 };
     auto put = [&](float X, float Y) {
@@ -470,6 +474,13 @@ struct UI {
     for (auto& v : q) corner(v[0], v[1], t, t, { 0.012f, 0.040f, 0.055f }, v[2]);
   }
 
+  // the same from top to bottom
+  void shadeDown(float x, float y, float w, float h, float a, float b) {
+    const float t = 0.5f / atlasW, X0 = x * scale, Y0 = y * scale, X1 = (x + w) * scale, Y1 = (y + h) * scale;
+    const float q[6][3] = { { X0, Y0, a }, { X1, Y0, a }, { X1, Y1, b }, { X0, Y0, a }, { X1, Y1, b }, { X0, Y1, b } };
+    for (auto& v : q) corner(v[0], v[1], t, t, { 0.012f, 0.040f, 0.055f }, v[2]);
+  }
+
   // the letters for the size there is now
   void letters(HDC refDC) {
     sheetNow = raster(refDC);
@@ -487,12 +498,25 @@ struct UI {
 layout(location=0) in vec2 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aC; uniform vec2 uScreen; out vec2 vUV; out vec4 vC;
 void main(){ vUV = aUV; vC = aC; gl_Position = vec4(aP.x/uScreen.x*2.0-1.0, 1.0-aP.y/uScreen.y*2.0, 0.0, 1.0); })";
     const std::string all = std::string("#version 450\n") + UI_MATTER + R"(
-in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[8]; out vec4 o;
+in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[8]; uniform vec4 uBehind[2]; uniform vec2 uScreen; uniform float uIn; out vec4 o;
+// the picture behind the menu as through frosted glass: few looks into a small copy of it
+vec3 frosted() {
+  vec2 s = vec2(gl_FragCoord.x / uScreen.x, 1.0 - gl_FragCoord.y / uScreen.y);
+  vec3 a = vec3(0.0);
+  for (int i = 0; i < 12; i++) {
+    float r = 0.040 * sqrt((float(i) + 0.5) / 12.0), w = 2.399963 * float(i);
+    vec2 t = s + r * vec2(cos(w) * uScreen.y / uScreen.x, sin(w));
+    a += mix(textureLod(uBack[0], mix(uBehind[0].xy, uBehind[0].zw, t), 4.0).rgb,
+             textureLod(uBack[1], mix(uBehind[1].xy, uBehind[1].zw, t), 4.0).rgb, uIn);
+  }
+  return a / 12.0;
+}
 void main(){
   vec2 dx = dFdx(vUV), dy = dFdy(vUV);
   if (vUV.y < -4.0) {
     o = uiMatter(int(vC.r), min(fract(vC.r) * 1.02, 1.0), vec2(vUV.x * 2048.0, vUV.y * 1024.0 + 16384.0), vec2(mod(vC.g, 4096.0), vC.b),
                  floor(vC.g / 4096.0), max(abs(dx.x) * 2048.0, 1e-3));
+    if (mGlass > 0.0) o.rgb = mix(o.rgb, frosted() * vec3(0.46, 0.56, 0.60), 0.36 * mGlass);
     o.a *= vC.a;
     return;
   }
@@ -542,6 +566,7 @@ void main(){
     dt = std::clamp(std::chrono::duration<float>(t - before).count(), 0.f, 0.1f);
     before = t;
     if (warm.size() > 3000) warm.clear();
+    picture_++;
   }
 
   void end() {
@@ -558,6 +583,8 @@ void main(){
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(prog);
     glUniform2f(glGetUniformLocation(prog, "uScreen"), (float)screenW, (float)screenH);
+    glUniform4fv(glGetUniformLocation(prog, "uBehind"), 2, &behind[0][0]);
+    glUniform1f(glGetUniformLocation(prog, "uIn"), comesIn);
     for (int k = 0; k < 8; k++) {
       const char name[] = { 'u', 'B', 'a', 'c', 'k', '[', char('0' + k), ']', 0 };
       glActiveTexture(GL_TEXTURE0 + 1 + k);
@@ -669,20 +696,31 @@ void main(){
     for (int i = 0; i < 4; i++) sheet(disc[k], i & 1 ? X : X - n, i & 2 ? Y : Y - n, i & 1, i & 2, q);
   }
 
-  // SLAB: a page, PLATE: a smaller one with a thin frame, WELL: a part that lies deeper, KEY: to be pressed, SAND: chosen,
-  // GROOVE: what something slides or stands in, RULE: a line, BEAD: the knob of a slider
-  enum Matter { SLAB, PLATE, WELL, KEY, SAND, GROOVE, RULE, BEAD, GLOBE };  // GLOBE and on: the worlds, see uimatter.glsl
+  // SLAB: a page, PLATE: a smaller one, WELL: a part that lies deeper, KEY: to be pressed, SAND: chosen, GROOVE: what something
+  // slides or stands in, RULE: a line, BEAD: the knob of a slider. GLOBE and on: the worlds. RING: light round a shape, BAR: a
+  // filled bar whose seed is one of Fill. See uimatter.glsl
+  enum Matter { SLAB, PLATE, WELL, KEY, SAND, GROOVE, RULE, BEAD, GLOBE, RING = 40, BAR };
+  enum Fill { HEALTH, FOOD, WATER, BREATH, STAMINA, GOLD };
 
-  // one shape of stone, sand or bronze. heat: 0 to 1, lit by the mouse. seed: 0 to 63, so that no two keys look the same
-  void matter(float x, float y, float w, float h, Matter k, float heat = 0, float a = 1, int seed = -1) {
-    if (w <= 0 || h <= 0) return;
-    const float room = k == SLAB ? 26.f : k == PLATE ? 14.f : k == KEY || k == SAND || k == BEAD ? 5.f : 0.f;  // for its shadow
+  // one shape of glass or sand. heat: 0 to 1, lit by the mouse. seed: 0 to 63, so that no two keys look the same. grow: units it
+  // stands out beyond its place on every side, for shapes that move
+  void matter(float x, float y, float w, float h, Matter k, float heat = 0, float a = 1, int seed = -1, float grow = 0) {
+    if (w <= 0 || h <= 0 || a <= 0) return;
+    // for its shadow
+    const float room = k == SLAB ? 60.f : k == PLATE ? 36.f : k == KEY || k == SAND ? 21.f : k == RING ? 16.f : k == BEAD ? 11.f : 0.f;
     if (seed < 0) seed = int(w * 7 + h * 13);
-    // on whole dots, or its edges blur
-    const float X = std::round(x * scale), Y = std::round(y * scale), R = std::ceil(room * scale), q = 1 / scale,
-                W = std::round((x + w) * scale) - X, H = std::round((y + h) * scale) - Y,
-                c[4] = { (float)k + std::clamp(heat, 0.f, 0.98f), W * q + 4096.f * (seed & 63), H * q, a };
+    // on whole dots while it rests, or its edges blur
+    const float g = grow * scale, X = std::round(x * scale) - g, Y = std::round(y * scale) - g, R = std::ceil(room * scale), q = 1 / scale,
+                W = std::max(1.f, std::round((x + w) * scale) + g - X), H = std::max(1.f, std::round((y + h) * scale) + g - Y),
+                c[4] = { (float)k + std::clamp(heat, 0.f, 0.98f), W * q + 4096.f * (seed & 63), H * q, std::min(a, 1.f) };
     quad(X - R, Y - R, X + W + R, Y + H + R, -R * q / 2048, (-R * q - 16384) / 1024, (W + R) * q / 2048, ((H + R) * q - 16384) / 1024, c);
+  }
+
+  // how full something is, v from 0 to 1. The bar follows a change softly
+  void meter(float x, float y, float w, float h, float v, Fill what, float a = 1) {
+    matter(x, y, w, h, GROOVE, 0, a, 3);
+    const float t = glide(0xba40u + what, std::clamp(v, 0.f, 1.f), 90, 1), full = w * std::clamp(t, 0.f, 1.f);
+    if (full > 0.5f) matter(x, y, std::max(full, h), h, BAR, 0, a, what);
   }
 
   static int seedOf(uintptr_t id) { return int((id * 2654435761u >> 7) & 63); }
@@ -691,7 +729,7 @@ void main(){
   void glass(float x, float y, float w, float h, float a = 0.93f) { matter(x, y, w, h, PLATE, 0, std::min(1.f, a + 0.05f), 11); }
 
   // a line of news over the game
-  void chip(float x, float y, float w, float h, float a = 0.6f) { round(x, y, w, h, GLASS, std::min(1.f, a + 0.14f)); }
+  void chip(float x, float y, float w, float h, float a = 0.6f) { matter(x, y, w, h, PLATE, 0, std::min(1.f, a + 0.20f), 11); }
 
   static Font faceFor(float big) { return big > 2.6f ? TITLE : big > 1.5f ? HEAD : big > 1.02f ? SUB : BODY; }
 
@@ -758,11 +796,47 @@ void main(){
            my < y + h;
   }
 
-  // goes to 1 while on is true and back to 0, in about a tenth of a second
-  float ease(uintptr_t id, bool on) {
-    float& v = warm[id];
-    v += ((on ? 1.f : 0.f) - v) * std::min(1.f, dt * 22);
-    return v;
+  // ---- motion. Whatever moves hangs on a spring: it starts at once, runs a little past its place and comes back
+
+  // how far the spring id is on its way to where. stiff: how fast, damp: from 1 on it does not run past
+  float spring(uintptr_t id, float where, float stiff = 420, float damp = 0.60f) {
+    Spring& s = warm[id];
+    pull(s, where, stiff, damp);
+    return s.at;
+  }
+
+  // the same for a place on the screen: the first time it is there already
+  float glide(uintptr_t id, float where, float stiff = 420, float damp = 0.74f) {
+    const auto [it, fresh] = warm.try_emplace(id);
+    if (fresh) it->second.at = where;
+    else pull(it->second, where, stiff, damp);
+    return it->second.at;
+  }
+
+  // goes to 1 while on is true and back to 0, for light and colour
+  float ease(uintptr_t id, bool on) { return std::clamp(spring(id, on ? 1.f : 0.f), 0.f, 1.f); }
+
+  // from 0 to 1 since id was first drawn. What was not there in the last picture comes in anew
+  float enter(uintptr_t id) {
+    Spring& s = warm[id ^ 0xe27e4u];
+    if (s.seen + 1 != picture_) s.at = s.v = 0;
+    s.seen = picture_;
+    pull(s, 1, 210, 0.82f);
+    return s.at;
+  }
+
+  // everything drawn since `from` (verts.size() then) comes in from below as t goes to 1
+  void arrive(size_t from, float t, float way = 26) {
+    if (std::fabs(1 - t) < 0.002f) return;
+    const float down = (1 - t) * way * scale, a = std::clamp(t * 1.25f, 0.f, 1.f);
+    for (size_t i = from; i + 7 < verts.size(); i += 8) verts[i + 1] += down, verts[i + 7] *= a;
+  }
+
+  // a key at rest, under the mouse, or pressed in: grows towards you, and gives way under the finger. How lit it is
+  float keyFace(uintptr_t id, float x, float y, float w, float h, bool chosen, bool here, bool down, int seed, float a = 1) {
+    const float g = spring(id, here ? 1.f : 0.f), press = spring(id ^ 0xd0174u, down ? 1.f : 0.f, 900, 0.7f), lit = std::clamp(g, 0.f, 1.f);
+    matter(x, y, w, h, chosen ? SAND : KEY, lit * (1 - 0.6f * std::clamp(press, 0.f, 1.f)), a, seed, 1.8f * g - 3.4f * press);
+    return lit;
   }
 
   static Col mix(Col a, Col b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
@@ -826,8 +900,8 @@ void main(){
     scroll = std::clamp(scroll, 0, most);
     if (!most) return;
     const float h = float(y1 - y0), bar = std::max(28.f, h * h / (h + most));
-    round((float)x, (float)y0, 4, h, SHELF, 0.6f);
-    round((float)x, y0 + (h - bar) * scroll / most, 4, bar, ACCENT, 0.9f);
+    matter((float)x - 1, (float)y0, 6, h, GROOVE, 0, 0.8f, 3);
+    matter((float)x - 1, glide(0x5c011u, y0 + (h - bar) * scroll / most, 700, 1), 6, bar, BAR, 0, 0.9f, GOLD);
   }
 
   // ---- a page: a rail of tabs on the left, the heading, what is on it, and below it what the thing under the mouse does
@@ -845,8 +919,11 @@ void main(){
   void pageBegin(const Page& p, const char* title, int scroll) {
     matter((float)p.x, (float)p.y, (float)p.w, (float)p.h, SLAB, 0, 1, 5);
     if (over((float)p.x, (float)p.y, (float)p.w, (float)p.h)) wantsMouse = true;
-    // the rail lies deeper in the stone
+    // the rail lies deeper
     matter(p.x + 12.f, p.y + 12.f, p.rail - 10.f, p.h - 24.f, WELL, 0, 1, 23);
+    // the chosen entry's sand slides from one to the next, under all their names. It lies where tab() said in the last picture
+    railOn = railSeen + 1 == picture_;
+    if (railOn) matter(railX, railY = glide(0x7ab1u, railTo, 380), railW, railH, SAND, 0, 1, 23);
     carved((float)p.left(), p.y + 24.f, title);
     matter((float)p.left(), p.y + Page::HEAD - 7.f, (float)p.wide(), 5, RULE);
     clipped = true;
@@ -858,18 +935,21 @@ void main(){
     cx = cx0();
     cw = p.wide();
     cy = p.y + Page::HEAD + 2 - scroll;
+    pageFrom = verts.size();
+    pageId = 5381;
+    for (const char* c = title; *c; c++) pageId = pageId * 33 + (unsigned char)*c;
   }
 
-  // a title cut into the stone: dark above, a lit edge below
+  // a title, with a soft shadow under its letters
   void carved(float x, float y, const char* s, Col c = WHITE, float big = 2) {
-    text(x, y - 1.2f, s, { 0, 0.012f, 0.018f }, 0.9f, big);
-    text(x, y + 1, s, { 0.45f, 0.60f, 0.62f }, 0.25f, big);
+    text(x, y + 2, s, { 0, 0.012f, 0.018f }, 0.45f, big);
     text(x, y, s, c, 1, big);
   }
 
   // else_: what stands below while the mouse is over nothing
   void pageEnd(const Page& p, int& scroll, const char* else_) {
     clipped = false;
+    arrive(pageFrom, enter(pageId), 14);
     scrolled(p.x + p.w - 14, p.y + Page::HEAD, p.y + p.h - Page::FOOT, over((float)p.x, (float)p.y, (float)p.w, (float)p.h),
              scroll);
     const float y = float(p.y + p.h - Page::FOOT);
@@ -882,15 +962,15 @@ void main(){
     const uintptr_t id = (uintptr_t)name ^ 0x7ab0;
     const float x = (float)cx, y = (float)cy;
     const bool here = over(x, y, (float)w, (float)h);
-    const float g = ease(id, here || on);
+    if (on) railX = x, railTo = y, railW = (float)w, railH = (float)h, railSeen = picture_;
+    const float g = ease(id, here || on), lit = railOn ? std::clamp(1 - std::fabs(railY - y) / h, 0.f, 1.f) : 0;  // sand under it
     bool clicked = false;
     if (here && mPressed) active = id;
     if (here && mReleased && active == id) clicked = true;
-    if (on) matter(x, y, (float)w, (float)h, SAND, 0, 1, seedOf(id));
-    else if (g > 0.01f) matter(x, y, (float)w, (float)h, KEY, g, g, seedOf(id));
-    const Col c = on ? INK : mix(SOFT, WHITE, g);
-    sign(pic, x + 10, y + (h - 24) / 2.f, c);
-    text(x + 44, y + (h - lineH + 3) / 2.f, name, c);
+    if (!on && g > 0.01f && lit < 0.5f) round(x, y, (float)w, (float)h, RAISED, 0.55f * g);
+    const Col c = mix(mix(SOFT, WHITE, g), INK, lit);
+    sign(pic, x + 10 + 2 * g * (1 - lit), y + (h - 24) / 2.f, c);
+    text(x + 44 + 2 * g * (1 - lit), y + (h - lineH + 3) / 2.f, name, c);
     cy += h + 2;
     return clicked;
   }
@@ -955,11 +1035,9 @@ void main(){
     bool clicked = false;
     if (h && mPressed) active = id;
     if (h && mReleased && active == id) clicked = true;
-    const bool down = h && mDown && active == id;
-    const float g = ease(id, h), x = (float)cx, y = (float)cy + (down ? 1 : 0), tx = x + std::max(6, (bw - full) / 2);
+    const float x = (float)cx, y = (float)cy, tx = x + std::max(6, (bw - full) / 2);
     const Col ink = primary ? INK : WHITE;
-    matter(x, y, (float)bw, (float)bh, primary ? SAND : KEY, down ? 0 : g, 1, seedOf((uintptr_t)s));
-    if (down) round(x, y, (float)bw, (float)bh, INK, 0.30f);
+    keyFace(id, x, y, (float)bw, (float)bh, primary, h, h && mDown && active == id, seedOf((uintptr_t)s));
     if (pic >= 0) sign((Icon)pic, tx - 4, y + (bh - 24) / 2, ink);
     text(tx + full - tw, y + (bh - (tall > 40 ? high[SUB] : lineH - 3)) / 2, s, ink, 1, size);
     cx += bw + 8;
@@ -967,14 +1045,20 @@ void main(){
   }
 
   // a wide key for a place to go to: its globe, its name, a line about it. True when it was clicked
+  // shortened with two dots when there is no room for it
+  std::string fit(std::string t, float w, float big = 1) const {
+    if (textW(t.c_str(), big) <= w) return t;
+    while (t.size() > 1 && textW((t + "..").c_str(), big) > w) t.pop_back();
+    return t + "..";
+  }
+
   bool placeKey(const char* name, const char* what, int globe, bool now) {
     const float x = (float)cx, y = (float)cy, w = (float)cw, h = 68;
     const bool here = over(x, y, w, h);
-    const float g = ease(0x91a0u + globe, here);
-    matter(x, y, w, h, now ? SAND : KEY, g, 1, 11 + globe * 5);
-    matter(x + 10, y + 4, 60, 60, Matter(GLOBE + globe), g);
+    const float g = keyFace(0x91a0u + globe, x, y, w, h, now, here, here && mDown, 11 + globe * 5);
+    matter(x + 10, y + 4, 60, 60, Matter(GLOBE + globe), g, 1, -1, 3 * spring(0x91c0u + globe, here ? 1.f : 0.f, 260, 0.45f));
     text(x + 86, y + 12, name, now ? INK : WHITE, 1, 1.15f);
-    text(x + 86, y + 38, what, now ? INK : SOFT);
+    text(x + 86, y + 38, fit(what, w - 100).c_str(), now ? INK : SOFT);
     if (now) text(x + w - textW("You are here") - 18, y + 14, "You are here", INK);
     cy += (int)h + 8;
     return here && mPressed;
@@ -985,9 +1069,8 @@ void main(){
     const uintptr_t id = (uintptr_t)s ^ 0x5e1;
     const bool here = over(x, y, w, h);
     if (here && mPressed) active = id;
-    const bool clicked = here && mReleased && active == id, down = here && mDown && active == id;
-    const float g = ease(id, here), Y = y + (down ? 1 : 0);
-    matter(x, Y, w, h, on ? SAND : KEY, down ? 0 : g, 1, seedOf((uintptr_t)which * 977 + 5));
+    const bool clicked = here && mReleased && active == id;
+    const float g = keyFace(id, x, y, w, h, on, here, here && mDown && active == id, seedOf((uintptr_t)which * 977 + 5)), Y = y;
     const Col c = on ? INK : mix({ 0.86f, 0.89f, 0.85f }, WHITE, g);
     powerSign(which, x + 9, Y + (h - 24) / 2, on ? INK : mix(ACCENT, WHITE, 0.35f * g));
     text(x + 40, Y + (h - lineH + 3) / 2, s, c);
@@ -1010,7 +1093,7 @@ void main(){
   bool row(const char* name, float& middle) {
     const bool here = over(cx - 10.f, (float)cy, cw + 20.f, (float)rowH);
     const float g = rowH > 30 ? ease((uintptr_t)name ^ 0x3300, here) : 0;
-    if (g > 0.01f) round(cx - 10.f, (float)cy, cw + 20.f, (float)rowH, SHELF, 0.55f * g);
+    if (g > 0.01f) round(cx - 10.f, cy + 1.f, cw + 20.f, rowH - 2.f, RAISED, 0.34f * g);
     middle = cy + rowH * 0.5f;
     text((float)cx, middle - (lineH - 3) * 0.5f, name, here ? WHITE : rowH > 30 ? mix(SOFT, WHITE, 0.55f) : SOFT);
     return here;
@@ -1031,13 +1114,16 @@ void main(){
         changed = true;
       }
     }
-    const float t = std::clamp(float((v - a) / (b - a)), 0.f, 1.f), kx = x + sw * t, g = ease(id, h || active == id);
-    matter(x - 5.f, m - 6, sw + 10.f, 12, GROOVE, 0.5f * g, 1, 3);
-    if (sw * t > 1) rect((float)x, m - 2, sw * t, 4, mix(ACCENT, WHITE, 0.25f * g));
-    matter(kx - 9, m - 9, 18, 18, BEAD, g, 1, 7);
+    const bool held = active == id && mDown;
+    // under the finger the knob is where the mouse is; set from elsewhere (a level, a reset) it runs there
+    const float to = std::clamp(float((v - a) / (b - a)), 0.f, 1.f), t = glide(id ^ 0x511d, to, held ? 4000.f : 300.f, 1), kx = x + sw * t,
+                g = ease(id, h || active == id), out = spring(id ^ 0x6e0b, held ? 1.6f : h ? 1.f : 0.f);
+    matter((float)x, m - 4, (float)sw, 8, GROOVE, 0.6f * g, 1, 3);
+    if (sw * t > 1) matter((float)x, m - 4, std::max(8.f, sw * t), 8, BAR, 0.5f * g, 1, GOLD);
+    matter(kx - 9, m - 9, 18, 18, BEAD, g, 1, 7, 1.6f * out);
     char buf[64];
     snprintf(buf, sizeof buf, fmt, v);
-    text(float(cx + cw - textW(buf)), m - (lineH - 3) * 0.5f, buf, WHITE);
+    text(float(cx + cw - textW(buf)), m - (lineH - 3) * 0.5f, buf, mix(WHITE, ACCENT, g));
     cy += rowH;
     return changed;
   }
@@ -1054,11 +1140,13 @@ void main(){
     float m;
     const bool h = row(name, m), clicked = h && mPressed;
     if (clicked) v = !v;
-    const float x = float(cx + std::max(labelW, textW(name) + 10)), g = ease((uintptr_t)name ^ 0x5a, v);
-    matter(x, m - 11, 44, 22, GROOVE, 0, 1, 9);
-    if (g > 0.01f) matter(x + 2, m - 9, 40, 18, SAND, 0, g, 9);
-    matter(x + 3 + 20 * g, m - 9, 18, 18, BEAD, 0.3f * g, 1, 2);
-    text(x + 54, m - (lineH - 3) * 0.5f, v ? "On" : "Off", v ? WHITE : SOFT);
+    const uintptr_t id = (uintptr_t)name ^ 0x5a;
+    const float x = float(cx + std::max(labelW, textW(name) + 10)), at = glide(id, v ? 1.f : 0.f, 520, 0.58f), g = std::clamp(at, 0.f, 1.f),
+                here = spring(id ^ 0x77, h ? 1.f : 0.f);
+    matter(x, m - 12, 46, 24, GROOVE, 0.6f * std::clamp(here, 0.f, 1.f), 1, 9);
+    if (g > 0.01f) matter(x + 2, m - 10, 42, 20, SAND, 0, g, 9);
+    matter(x + 3 + 22 * std::clamp(at, -0.05f, 1.05f), m - 9, 18, 18, BEAD, 0, 1, 2, 0.8f * here);
+    text(x + 56, m - (lineH - 3) * 0.5f, v ? "On" : "Off", mix(SOFT, WHITE, g));
     cy += rowH;
     return clicked;
   }
@@ -1067,7 +1155,7 @@ void main(){
   bool box(float x, float m, float w, bool lit) {
     const float h = std::min(32.f, rowH - 4.f);
     const bool here = over(x, m - h / 2, w, h);
-    matter(x, m - h / 2, w, h, GROOVE, here || lit ? 0.9f : 0, 1, 31);
+    matter(x, m - h / 2, w, h, GROOVE, ease((uintptr_t)(m * 8) ^ 0xb0c5, here || lit), 1, 31);
     return here;
   }
 
@@ -1077,8 +1165,9 @@ void main(){
     row(name, m);
     const float x = float(cx + labelW), bw = float(cw - labelW);
     const bool h = box(x, m, bw, false), left = h && mx <= x + bw / 2, right = h && !left;
-    sign(LEFT, x + 4, m - 12, left ? ACCENT : SOFT);
-    sign(RIGHT, x + bw - 28, m - 12, right ? ACCENT : SOFT);
+    const float toLeft = spring((uintptr_t)name ^ 0x1ef7, left ? 1.f : 0.f), toRight = spring((uintptr_t)name ^ 0x219b, right ? 1.f : 0.f);
+    sign(LEFT, x + 4 - 3 * toLeft, m - 12, mix(SOFT, ACCENT, std::clamp(toLeft, 0.f, 1.f)));
+    sign(RIGHT, x + bw - 28 + 3 * toRight, m - 12, mix(SOFT, ACCENT, std::clamp(toRight, 0.f, 1.f)));
     const char* now = opts[std::clamp(v, 0, (int)opts.size() - 1)].c_str();
     text(x + (bw - textW(now)) / 2, m - (lineH - 3) * 0.5f, now, WHITE);
     bool ch = false;
@@ -1095,13 +1184,15 @@ void main(){
     const float w = float(cw) / n, h = lineH + 15.f, x = (float)cx, y = (float)cy;
     int go = -1;
     matter(x, y, (float)cw, h, GROOVE, 0, 1, 13);
+    // the sand slides to the one that is chosen
+    const float at = now >= 0 ? glide((uintptr_t)names ^ 0x5e65, x + w * now, 380) : -9 * w;
+    if (now >= 0) matter(at + 3, y + 3, w - 6, h - 6, SAND, 0, 1, 17);
     for (int k = 0; k < n; k++) {
       const float X = x + w * k;
       const bool here = over(X, y, w, h);
-      const float g = ease((uintptr_t)names[k] ^ 0x991, here);
-      if (k == now) matter(X + 3, y + 3, w - 6, h - 6, SAND, 0, 1, 17 + k);
-      else if (g > 0.01f) matter(X + 3, y + 3, w - 6, h - 6, KEY, g, g, 17 + k);
-      text(X + (w - textW(names[k])) / 2, y + (h - lineH + 3) / 2, names[k], k == now ? INK : mix(SOFT, WHITE, 0.4f + 0.6f * g));
+      const float g = ease((uintptr_t)names[k] ^ 0x991, here), lit = std::clamp(1 - std::fabs(at - X) / w, 0.f, 1.f);
+      if (k != now && g > 0.01f) round(X + 3, y + 3, w - 6, h - 6, RAISED, 0.5f * g);
+      text(X + (w - textW(names[k])) / 2, y + (h - lineH + 3) / 2, names[k], mix(mix(SOFT, WHITE, 0.4f + 0.6f * g), INK, lit));
       if (here && mPressed) go = k;
     }
     cy += (int)h + 10;
@@ -1137,7 +1228,31 @@ void main(){
   }
 
 private:
-  std::unordered_map<uintptr_t, float> warm;
+  struct Spring {
+    float at = 0, v = 0;
+    unsigned seen = 0;
+  };
+
+  // in small steps, so that it stays calm at any frame rate
+  void pull(Spring& s, float where, float stiff, float damp) const {
+    if (s.at == where && s.v == 0) return;
+    const int n = std::max(1, (int)std::ceil(dt * 240));
+    const float t = dt / n, c = 2 * damp * std::sqrt(stiff);
+    for (int i = 0; i < n; i++) {
+      s.v += (stiff * (where - s.at) - c * s.v) * t;
+      s.at += s.v * t;
+    }
+    const float near_ = 0.0005f * std::max(1.f, std::fabs(where));
+    if (std::fabs(where - s.at) < near_ && std::fabs(s.v) < 20 * near_) s.at = where, s.v = 0;
+  }
+
+  std::unordered_map<uintptr_t, Spring> warm;
+  unsigned picture_ = 1;  // counts what was drawn, for enter()
+  size_t pageFrom = 0;    // what stands on the page begins here in verts
+  uintptr_t pageId = 0;
+  float railX = 0, railY = 0, railTo = 0, railW = 0, railH = 0;  // the chosen entry of the rail, and where its sand is now
+  unsigned railSeen = 0;
+  bool railOn = false;
   float dt = 0;
   std::chrono::steady_clock::time_point before{};
 };

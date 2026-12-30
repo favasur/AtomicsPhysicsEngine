@@ -1,8 +1,10 @@
-// What the menus are made of, worked out per pixel: wet slate in a bronze frame, grooves cut into it, keys of slate, and rippled
-// sand for what is chosen. ui.frag includes this file, and the start menu has the same words in its own shader (ui.h):
-// build.bat makes obj\uimatter.inc of it. p: units from the upper left corner of the shape, size: how large it is
+// What the menus are made of, worked out per pixel: smooth dark glass with a soft shadow and a lit edge, troughs let into it, keys
+// that stand on it, and sand in the sun for what is chosen. ui.frag includes this file, and the start menu has the same words in
+// its own shader (ui.h): build.bat makes obj\uimatter.inc of it. p: units from the upper left corner of the shape, size: how
+// large it is
 const int M_SLAB = 0, M_PLATE = 1, M_WELL = 2, M_KEY = 3, M_SAND = 4, M_GROOVE = 5, M_RULE = 6, M_KNOB = 7,
-          M_GLOBE = 8;  // and on: one for each world, see mGlobe
+          M_GLOBE = 8,               // and on: one for each world, see mGlobe
+          M_RING = 40, M_BAR = 41;  // a line of light round a shape; a filled bar, its seed picks the colour
 const vec3 M_LIGHT = vec3(-0.42, -0.62, 0.66);
 
 float mHash(vec2 c) {
@@ -35,42 +37,19 @@ float mIn(vec2 p, vec2 size, float r) {
   return r - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
 }
 
-// slate splits along its beds: broad flat steps with thin broken edges, and a fine grain
-float mSlate(vec2 p) {
-  float k = 6.0 * mCloud(p * vec2(0.0065, 0.017)) + 0.25 * mNoise(p * 0.11), f = fract(k);
-  return 0.85 * (floor(k) + smoothstep(0.0, 0.16, f)) + 0.45 * mNoise(p * vec2(0.22, 0.5)) + 0.22 * mNoise(p * 1.3);
-}
-
 // the wind's ripples, steep on one side
 float mRipple(vec2 p) {
   float k = p.y * 0.105 + 0.030 * p.x + 1.5 * mNoise(p * vec2(0.012, 0.03)) + 0.35 * mNoise(p * 0.07), f = fract(k);
   return f < 0.68 ? smoothstep(0.0, 0.68, f) : smoothstep(1.0, 0.68, f);
 }
 
-float mBronze(vec2 p) { return 0.55 * mNoise(p * 0.45) + 0.18 * mNoise(p * 1.7); }
+// how much of the last pixel is glass that the picture behind may shine through (the start menu blurs it)
+float mGlass = 0.0;
 
-// frame: how wide the bronze round a slab is, corner: how far the plates in its corners reach
-float mHigh(int kind, vec2 p, vec2 size, float frame, float corner, vec2 seed) {
-  float in_ = mIn(p, size, kind == M_SLAB ? 12.0 : 7.0);
-  if (kind <= M_PLATE) {
-    vec2 m = min(p, size - p);
-    float t = clamp(in_ / frame, 0.0, 1.0), h = -3.0, plate = corner - m.x - m.y;
-    if (in_ < frame) h = 0.62 * frame * sqrt(max(0.0, 1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0))) + mBronze(p + seed);
-    else h += mSlate(p + seed);
-    if (corner > 0.0 && plate > -1.5) {
-      h = max(h, 2.6 * smoothstep(-1.5, 1.0, plate) + mBronze(p + seed));
-      float rivet = length(m - vec2(0.36 * corner)) / 4.0;
-      if (rivet < 1.0) h += 3.4 * sqrt(1.0 - rivet * rivet);
-    }
-    return h;
-  }
-  if (kind == M_KEY) return 2.6 * smoothstep(0.0, 3.2, in_) + 0.55 * mSlate(p * 1.25 + seed);
-  if (kind == M_SAND) return 2.8 * smoothstep(0.0, 3.4, in_) + 0.95 * mRipple(p + seed) + 0.5 * mNoise(p * 1.9 + seed);
-  if (kind == M_KNOB) {
-    float d = length(p - 0.5 * size) / (0.5 * size.x);
-    return 0.30 * size.x * sqrt(max(0.0, 1.0 - d * d)) + 0.5 * mBronze(p + seed);
-  }
-  return -2.4 * smoothstep(0.0, 3.0, in_) + 0.35 * mSlate(p + seed);
+// how dark the shadow of a shape is at p, which falls a little downwards. far: how wide it spreads
+float mShade(vec2 p, vec2 size, float r, float far) {
+  float k = clamp(0.5 + 0.5 * mIn(p - vec2(0.0, 0.32 * far), size, r) / far, 0.0, 1.0);
+  return k * k * (3.0 - 2.0 * k);
 }
 
 // the worlds you can go to, as small globes. which: 0 Zaluskia, 1 the homestead, 2 the large planet, 3 the moon, 4 Rime,
@@ -139,62 +118,68 @@ vec4 mGlobe(int which, float heat, vec2 p, vec2 size, float dot_) {
 
 // heat: how much the mouse, or being chosen, lights it up. dot_: units in one dot of the screen
 vec4 uiMatter(int kind, float heat, vec2 p, vec2 size, float seed_, float dot_) {
-  if (kind >= M_GLOBE) return mGlobe(kind - M_GLOBE, heat, p, size, dot_);
-  if (kind == M_RULE) {  // a line engraved across a slab, thinning out at its ends
-    float y = p.y - 0.5 * size.y, ends = smoothstep(0.0, 26.0, min(p.x, size.x - p.x));
-    float dark = smoothstep(1.0 + dot_, 0.4, abs(y + 0.5)), light = smoothstep(0.9 + dot_, 0.3, abs(y - 1.1));
-    return dark >= light ? vec4(0.005, 0.014, 0.018, 0.85 * dark * ends) : vec4(0.45, 0.60, 0.62, 0.26 * light * ends);
+  mGlass = 0.0;
+  float half_ = 0.5 * min(size.x, size.y), v = clamp(p.y / size.y, 0.0, 1.0);
+  if (kind == M_RING) {
+    float in_ = mIn(p, size, min(15.0, half_)), line = clamp((1.0 - abs(in_ - 0.6)) / dot_ + 0.5, 0.0, 1.0),
+          glow = clamp(1.0 + in_ / 15.0, 0.0, 1.0) * step(in_, 0.6);
+    return vec4(mix(vec3(1.0, 0.86, 0.56), vec3(0.96, 0.72, 0.36), v), max(line, 0.34 * glow * glow * glow));
   }
+  if (kind >= M_GLOBE && kind < M_RING) return mGlobe(kind - M_GLOBE, heat, p, size, dot_);
+  if (kind == M_RULE) {  // a thin line that fades out at its ends
+    float y = abs(p.y - 0.5 * size.y), ends = smoothstep(0.0, 60.0, min(p.x, size.x - p.x));
+    return vec4(0.56, 0.70, 0.72, 0.26 * ends * clamp((0.5 - y) / dot_ + 0.5, 0.0, 1.0));
+  }
+  bool round_ = kind == M_KNOB || kind == M_BAR, stands = kind <= M_PLATE || kind == M_KEY || kind == M_SAND || kind == M_KNOB;
+  float r = min(round_ ? half_ : kind == M_SLAB ? 18.0 : kind <= M_WELL ? 14.0 : kind == M_GROOVE ? 12.0 : 10.0, half_), in_ = mIn(p, size, r),
+        cover = clamp(in_ / dot_ + 0.5, 0.0, 1.0), dark = 0.0;
+  if (stands) {
+    float far = kind == M_SLAB ? 44.0 : kind == M_PLATE ? 26.0 : kind == M_KNOB ? 7.0 : 9.0 + 6.0 * heat;
+    dark = (kind == M_SLAB ? 0.72 : kind == M_PLATE ? 0.58 : 0.50) * mShade(p, size, r, min(far, 0.9 * half_ + 4.0));
+  }
+  if (cover <= 0.0) return vec4(0.0, 0.008, 0.012, dark);
   vec2 seed = vec2(seed_ * 137.0, seed_ * 59.0);
-  float r = kind == M_SLAB ? 12.0 : 7.0, frame = kind == M_SLAB ? 8.0 : 3.6, corner = kind == M_SLAB ? 30.0 : 0.0,
-        in_ = kind == M_KNOB ? 0.5 * size.x - length(p - 0.5 * size) : mIn(p, size, r),
-        cover = clamp(in_ / dot_ + 0.5, 0.0, 1.0);
-  bool stands = kind <= M_PLATE || kind == M_KEY || kind == M_SAND || kind == M_KNOB;
-  if (cover <= 0.0) {  // its shadow on what lies below
-    if (!stands) return vec4(0.0);
-    float far = kind == M_SLAB ? 20.0 : kind == M_PLATE ? 10.0 : 3.0;
-    vec2 q = p - vec2(0.12, 0.30) * far;
-    float d = kind == M_KNOB ? 0.5 * size.x - length(q - 0.5 * size) : mIn(q, size, r), k = clamp(1.0 + d / far, 0.0, 1.0);
-    return vec4(0.0, 0.006, 0.010, 0.55 * k * k);
-  }
-  float e = max(0.45, dot_), h = mHigh(kind, p, size, frame, corner, seed);
-  vec3 n = normalize(vec3(h - mHigh(kind, p + vec2(e, 0.0), size, frame, corner, seed),
-                          h - mHigh(kind, p + vec2(0.0, e), size, frame, corner, seed), 1.35 * e)),
-       L = normalize(M_LIGHT), H = normalize(L + vec3(0.0, 0.0, 1.0));
-  float lit = max(dot(n, L), 0.0) / L.z, shine = max(dot(n, H), 0.0);
-  shine *= shine;
-  shine *= shine;
-  shine *= shine;
-  vec2 m = min(p, size - p);
-  bool bronze = kind == M_KNOB || kind <= M_PLATE && (in_ < frame || corner - m.x - m.y > 0.0);
+  float rim = clamp((1.05 - in_) / max(dot_, 0.6) + 0.5, 0.0, 1.0), a = 1.0;  // the outermost unit catches the light
   vec3 c;
-  if (bronze) {
-    float worn = mCloud(p * 0.055 + seed), low = smoothstep(0.50, 0.72, worn) * (kind == M_KNOB ? 0.25 : 0.85);
-    c = mix(vec3(0.405, 0.275, 0.135), vec3(0.560, 0.405, 0.205), mNoise(p * 0.21 + seed));
-    c = mix(c, vec3(0.125, 0.300, 0.270), low);  // green where nobody rubs it
-    c = c * (0.18 + 0.86 * lit) + vec3(1.0, 0.80, 0.50) * shine * shine * (0.55 - 0.40 * low);
-    c = mix(c, vec3(1.0, 0.86, 0.60), 0.35 * heat);
-  } else if (kind == M_SAND) {
-    float grain = mHash(floor(p * 1.6) + seed), wave = mRipple(p + seed);
-    c = mix(vec3(0.800, 0.585, 0.320), vec3(0.985, 0.800, 0.480), 0.52 + 0.48 * wave);
-    c *= 0.93 + 0.11 * grain;
-    c *= 0.48 + 0.54 * lit;
-    if (grain > 0.985) c += 0.16;  // a flake of mica
-    c = mix(c, vec3(1.0, 0.93, 0.74), 0.38 * heat);
+  if (kind == M_SAND) {
+    c = mix(vec3(0.995, 0.835, 0.535), vec3(0.925, 0.690, 0.370), smoothstep(0.0, 1.0, v));
+    c *= 0.955 + 0.060 * mRipple(p + seed);
+    c = mix(c, vec3(1.0, 0.915, 0.700), 0.60 * heat);
+    c = mix(c, mix(vec3(1.0, 0.97, 0.88), vec3(0.70, 0.46, 0.20), v), 0.55 * rim);
+  } else if (kind == M_KNOB) {
+    c = mix(vec3(0.995, 0.985, 0.945), vec3(0.790, 0.800, 0.770), v);
+    float ring = half_ - length(p - 0.5 * size);
+    c = mix(c, vec3(0.957, 0.757, 0.404), heat * clamp((3.2 - ring) / dot_ + 0.5, 0.0, 1.0));
+  } else if (kind == M_BAR) {
+    int w = int(seed_ + 0.5);
+    c = w == 0   ? vec3(0.900, 0.330, 0.290)
+        : w == 1 ? vec3(0.930, 0.690, 0.300)
+        : w == 2 ? vec3(0.330, 0.660, 0.920)
+        : w == 3 ? vec3(0.580, 0.860, 0.960)
+        : w == 4 ? vec3(0.610, 0.800, 0.420)
+                 : vec3(0.957, 0.757, 0.404);
+    c *= 1.12 - 0.30 * v;
+    c = mix(c, vec3(1.0), 0.45 * heat);
+  } else if (kind == M_KEY) {
+    c = mix(vec3(0.135, 0.222, 0.250), vec3(0.092, 0.160, 0.184), smoothstep(0.0, 1.0, v));
+    c = mix(c, mix(vec3(0.250, 0.400, 0.432), vec3(0.165, 0.290, 0.322), v), heat);
+    c = mix(c, vec3(0.62, 0.78, 0.80), rim * mix(0.34 + 0.22 * heat, 0.07 + 0.10 * heat, v));
+  } else if (kind == M_WELL || kind == M_GROOVE) {
+    c = kind == M_WELL ? vec3(0.026, 0.054, 0.068) : mix(vec3(0.014, 0.032, 0.042), vec3(0.060, 0.118, 0.136), 0.55 * heat);
+    c *= mix(0.45, 1.0, smoothstep(-1.0, min(12.0, half_), mIn(p - vec2(0.0, 0.25 * min(12.0, half_)), size, r)));  // its rim's shadow
+    c = mix(c, vec3(0.50, 0.65, 0.68), rim * mix(0.04, 0.22 + 0.20 * heat, v));
+    a = kind == M_WELL ? 0.72 : 0.90;
   } else {
-    float bed = mCloud(p * vec2(0.0065, 0.017) + seed * 0.01), vein = abs(mCloud(p * vec2(0.011, 0.016) + 40.0 + seed) - 0.5);
-    c = mix(vec3(0.036, 0.088, 0.108), vec3(0.070, 0.142, 0.164), bed);
-    c = mix(c, vec3(0.085, 0.120, 0.125), 0.5 * mNoise(p * 0.05 + 9.0 + seed));
-    if (kind <= M_PLATE) c += vec3(0.050, 0.066, 0.064) * smoothstep(0.012, 0.0, vein);  // a thread of quartz
-    if (kind == M_KEY) c = mix(c * 1.75, vec3(0.170, 0.335, 0.375), 0.60 * heat);
-    if (kind == M_WELL) c *= 0.62;
-    if (kind == M_GROOVE) c = mix(c * 0.40, vec3(0.115, 0.235, 0.265), 0.45 * heat);
-    c *= 0.34 + 0.68 * lit;
-    c += vec3(0.30, 0.42, 0.44) * shine * shine * 0.20;
-    if (kind <= M_PLATE) {  // the frame throws its shadow on the stone
-      float over_ = min(mIn(p + 7.0 * L.xy, size, r) - frame, 0.75 * (m.x + m.y + 5.0 * (L.x + L.y) - corner));
-      c *= mix(0.42, 1.0, smoothstep(-2.0, 9.0, over_));
-    } else if (kind != M_KEY) c *= mix(0.45, 1.0, smoothstep(0.0, 7.0, mIn(p + 5.0 * L.xy, size, r)));
+    c = mix(vec3(0.066, 0.122, 0.145), vec3(0.032, 0.066, 0.083), smoothstep(0.0, 1.0, v));
+    // light falls in from the upper left, over faint beds of slate
+    float near_ = clamp(1.0 - length(p / vec2(760.0, 460.0)), 0.0, 1.0);
+    c += vec3(0.036, 0.056, 0.060) * near_ * near_;
+    if (kind == M_SLAB) c *= 0.93 + 0.14 * mCloud(p * vec2(0.0065, 0.017) + seed * 0.01);
+    c += 0.010 * (mHash(floor(p / dot_)) - 0.5);  // or its long gradient shows steps
+    c = mix(c, vec3(0.62, 0.78, 0.80), rim * mix(0.46, 0.08, v));
+    mGlass = cover;
   }
-  return vec4(clamp(c, 0.0, 1.0), cover);
+  // the edge lies over its own shadow
+  float all = cover * a + (1.0 - cover * a) * dark * (1.0 - cover);
+  return vec4(mix(vec3(0.0, 0.008, 0.012), clamp(c, 0.0, 1.0), cover * a / max(all, 1e-4)), all);
 }

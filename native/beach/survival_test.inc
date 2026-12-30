@@ -1195,20 +1195,6 @@ std::string testSurvival(void (*pump)()) {
     away();
     pic(L"k0_empty");
     speed("with the screen open");
-    {  // what making the board costs: once a frame here, else only when its size or the station changes
-      double t[2];
-      for (int k = 0; k < 2; k++) {
-        vkDeviceWaitIdle(ctx.dev);
-        const double t1 = now();
-        for (int i = 0; i < 40; i++) {
-          G.beach.crafting.fresh = k == 1;
-          run(1);
-        }
-        vkDeviceWaitIdle(ctx.dev);
-        t[k] = (now() - t1) * 1000 / 40;
-      }
-      note("  making the board: %.1f ms, once (%d x %d dots)\n", t[1] - t[0], G.beach.crafting.wide, G.beach.crafting.high);
-    }
     const int rope = recipe(Sv::ROPE), knife = recipe(Sv::KNIFE);
     {
       click('r', knife);

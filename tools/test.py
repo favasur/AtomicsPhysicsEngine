@@ -54,7 +54,7 @@ def run(exe, seconds, report, *args):
 
 def look(exe, seconds, *words):
     since = time.time()
-    report = 'powers.txt' if 'powers' in words else 'terrain.txt'
+    report = next((w + '.txt' for w in ('powers', 'menu') if w in words), 'terrain.txt')
     good = run(exe, int(seconds), report, '--beach-shot', *words)
     log = text(report)
     print(log)

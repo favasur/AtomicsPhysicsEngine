@@ -19,8 +19,11 @@ static constexpr News NEWS[] = {
     "Settings, Weather, or let the game follow the date of your computer." },
   { "Lava", "Key 6 pours it. It glows, crusts over, burns what it touches and steams in water. Ember has more of it." },
   { "Generator", "Build one in Survival and feed it charcoal. It heats a copper wire, and its lamps light the house." },
+  { "A new look for every menu",
+    "Smooth dark glass with soft shadows, from the main menu to the crafting book. Keys spring up under the mouse, what you "
+    "choose slides into place, and the land stays in sight behind it all." },
   { "The restless planet",
-    "Survival, Planet: restless. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
+    "Survival, Restless planet. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
     "slide, and earthquakes that crack your house. It has a save of its own; the quiet planet stays as it was." },
   { "Version 1.13: Moons and rings of other stars", nullptr },
   { "Every star has its own moon",

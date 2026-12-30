@@ -31,7 +31,6 @@ struct MenuShots {
     Gdiplus::GdiplusStartup(&token, &in, nullptr);
     next = first % COUNT;
     for (int k = 0; k < 2; k++) cards[k] = std::async(std::launch::async, unpack, 30 + k);
-    for (int k = 0; k < 3; k++) materials[k] = std::async(std::launch::async, unpack, 32 + k);
     ask();
   }
 
@@ -41,9 +40,6 @@ struct MenuShots {
     for (int k = 0; k < 2; k++)
       if (cards[k].valid() && cards[k].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         if (const Dots d = cards[k].get(); !d.bgra.empty()) ui.backTex[2 + k] = texture(d);
-    for (int k = 0; k < 3; k++)
-      if (materials[k].valid() && materials[k].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-        if (const Dots d = materials[k].get(); !d.bgra.empty()) ui.backTex[4 + k] = texture(d);
     if (now - since > STANDS || !shot[1].tex) take(now);
     for (int k = 0; k < 2; k++) {
       const Shot& s = shot[k];
@@ -55,6 +51,9 @@ struct MenuShots {
       const float w = float(std::min(1.0, wide) / zoom), h = float(std::min(1.0, 1 / wide) / zoom),
                   x = 0.5f - w / 2 + float((s.n & 1 ? 1 : -1) * (age - 0.5) * 0.02), y = 0.5f - h / 2;
       ui.backdrop(k, x, y, x + w, y + h, in * in * (3 - 2 * in));
+      const float part[4] = { x, y, x + w, y + h };
+      std::copy(part, part + 4, ui.behind[k]);
+      if (k) ui.comesIn = shot[0].tex ? in * in * (3 - 2 * in) : 1;
     }
   }
 
@@ -90,7 +89,6 @@ private:
   ULONG_PTR token = 0;
   // unpacked beside the menu, so that it does not stop for it
   std::future<Dots> coming, cards[2];  // cards: the pictures of the two games, 31 and 32 in menu.rc
-  std::future<Dots> materials[3];       // 33 to 35: the board, canvas and metal of the crafting screen, baked there
 
   static Dots unpack(int n) {
     Dots d;
@@ -143,7 +141,8 @@ private:
     glBindTexture(GL_TEXTURE_2D, t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, d.w, d.h, 0, GL_BGRA, GL_UNSIGNED_BYTE, d.bgra.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glGenerateMipmap(GL_TEXTURE_2D);  // the frosted glass of the menu looks into the small ones
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);

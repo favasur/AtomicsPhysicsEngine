@@ -272,8 +272,15 @@ What holds the code back, most important first: the land's formulas exist twice,
 ## Status (2026-12-26): roofs over houses, a ledger for making things
 
 - `Gear.cave.z` is how much a house roof covers the sky (`beach.roofed`, eased over half a second). `gearwalk.glsl` dims the sun and sky with it in the `PACK` variants, keeps lamp light on its own scale, and lets glass stay clear; `pack.glsl` carries `packSky` to `packWet.w`. All 69 Vulkan shaders, 12 `PACK` variants, 69 DirectX 12 and 68 OpenGL shaders build clean, and `--beach-shot terrain survival home quick` was run unattended on Vulkan, DirectX 12, OpenGL and with `ATOMICS_PACK=ComplementaryReimagined_r5.10.1.zip`.
-- The crafting screen and the chest (`survival_craft.inc`) are a surveyor's field ledger and work order, not a crafting grid: ruled lines of recipes with their needs and status on stitched canvas, a pale sheet with material lines and the finished drawing, and a strap of what you carry. The board has fewer parts than before, so `board.comp` works less for each size. All the `Hot` codes the test uses are kept; `point()` in `survival_test.inc` scrolls the ledger to reach a recipe or carried item.
+- The crafting screen and the chest (`survival_craft.inc`) are a ledger and a work order, not a crafting grid: lines of recipes with their needs and status, the materials beside the finished thing, and what you carry below. All the `Hot` codes the test uses are kept; `point()` in `survival_test.inc` scrolls the ledger to reach a recipe or carried item.
 - `gear.glsl` uses `bearing()` instead of the two-argument `atan` where a point can lie on the axis, so a card that returns NaN there cannot spoil a pixel. `build.bat` compiles the engine and sandbox with `/arch:AVX`, which the program already requires at startup.
+
+## The menus of 1.14 (2026-12-30): glass, springs
+
+- **One look.** The start menu, the Esc menu, the crafting book, the chest and what stands on the screen while you play are made of the same few shapes in `shaders/uimatter.glsl`: `SLAB` and `PLATE` stand and throw a soft shadow, `WELL` and `GROOVE` lie deeper, `KEY` is pressed, `SAND` is what is chosen (nothing else is sand), `RING` is light round a shape, `BAR` a filled bar (`UI::meter`). The planks and the canvas of `board.comp` and `menu_art.h` are no longer drawn; the files are still there.
+- **Everything that moves hangs on a spring** (`UI::spring`): `keyFace` grows under the mouse and gives way when pressed, `glide` slides a highlight to its new place, `enter` and `arrive` bring a page in. They take the time from `dt` in steps of 1/240 s, so they look alike at any frame rate, and nothing moves by itself for ever.
+- **Glass** only in the start menu: `frosted()` in `ui.h` looks twelve times into a small copy of the picture behind. In the game the panels are opaque, for they must cost nothing there.
+- `Desk` in `start_menu.h` is the frame of the Survival and the Sandbox screen. The boxes the tests click (`sandboxPresetBox` and others) come from it.
 
 ## Status (2026-12-29): Zaluskia, felling, menus of slate
 

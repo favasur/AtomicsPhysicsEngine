@@ -1323,39 +1323,25 @@ void Game::survivalWords(int w, int h) {
   const int extraRows = int(showBreath) + int(showStamina);
   const float bw = 150, x0 = 16, y0 = h - (74.f + 19.f * extraRows);
 
-  struct Bar {
-    const char* name;
-    float v, r, g, b;
-  } const bars[3] = { { "Health", s.health, 0.80f, 0.26f, 0.22f },
-                      { "Food", s.food, 0.82f, 0.60f, 0.24f },
-                      { "Water", s.drink, 0.30f, 0.60f, 0.84f } };
-
-  ui.chip(x0 - 8, y0 - 8, bw + 78.f, 70.f + 19.f * extraRows, 0.5f);
+  ui.chip(x0 - 8, y0 - 9, bw + 82.f, 72.f + 19.f * extraRows, 0.5f);
   if (s.creative) {
     ui.text(x0, y0 - 2, "Creative mode", 1, 0.92f, 0.70f, 0.95f);
     ui.text(x0, y0 + 17, s.inCave ? "Everything is free" : fly ? "F: land" : "Space twice: fly", 0.86f, 0.88f, 0.86f, 0.9f);
   }
-  for (int i = 0; i < 3 && !s.creative; i++) {
-    const float y = y0 + 19 * i;
-    ui.text(x0, y - 2, bars[i].name, 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(bars[i].v, 0.f, 1.f), 6, bars[i].r, bars[i].g, bars[i].b,
-            bars[i].v < 0.2f ? 0.6f + 0.4f * std::sin(6 * (float)s.lived) : 0.95f);
+  // one line: its name and how much there is. It throbs when little is left
+  float at = y0;
+  const auto bar = [&](const char* name, float v, UI::Fill what, float low) {
+    ui.text(x0 + 2, at - 2, name, 0.90f, 0.93f, 0.90f, 0.95f);
+    ui.meter(x0 + 60, at + 3, bw, 8, v, what, v < low ? 0.65f + 0.35f * std::sin(7 * (float)s.lived) : 1);
+    at += 19;
+  };
+  if (!s.creative) {
+    bar("Health", s.health, UI::HEALTH, 0.2f);
+    bar("Food", s.food, UI::FOOD, 0.2f);
+    bar("Water", s.drink, UI::WATER, 0.2f);
   }
-  if (showBreath) {
-    const float y = y0 + 57;
-    ui.text(x0, y - 2, "Breath", 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.breath, 0.f, 1.f), 6, 0.55f, 0.82f, 0.96f,
-            s.breath < 0.25f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
-  }
-  if (showStamina) {
-    const float y = y0 + 57 + (showBreath ? 19.f : 0.f);
-    ui.text(x0, y - 2, "Stamina", 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.stamina, 0.f, 1.f), 6, 0.90f, 0.74f, 0.36f,
-            s.stamina < 0.2f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
-  }
+  if (showBreath) bar("Breath", s.breath, UI::BREATH, 0.25f);
+  if (showStamina) bar("Stamina", s.stamina, UI::STAMINA, 0.2f);
   // what you own, by number
   float x = x0 + bw + 88, up = 0;
   int k = 0;
@@ -1367,8 +1353,11 @@ void Game::survivalWords(int w, int h) {
     const float l = ui.textW(t) + 16.f;
     if (x + l > w - 8) x = x0 + bw + 88, up += ui.lineH + 12;
     const float y = h - ui.lineH - 14.f - up;
-    ui.chip(x, y, l, ui.lineH + 8.f, s.hand == i ? 0.85f : 0.4f);
-    ui.text(x + 8, y + 4, t, 1, s.hand == i ? 0.92f : 0.96f, s.hand == i ? 0.70f : 0.96f, s.hand == i ? 1 : 0.75f);
+    // what you hold stands out in sand
+    const float g = ui.spring(0x4a4du + i * 8, s.hand == i ? 1.f : 0.f), lit = std::clamp(g, 0.f, 1.f);
+    ui.chip(x, y, l, ui.lineH + 8.f, 0.45f);
+    if (lit > 0.01f) ui.matter(x, y, l, ui.lineH + 8.f, UI::SAND, 0, lit, 9, 1.5f * g);
+    ui.text(x + 8, y + 4, t, UI::mix({ 0.92f, 0.95f, 0.93f }, UI::INK, lit));
     x += l + 6;
   }
   if (const char* g = goalWords(); g && s.making < 0 && !s.inCave && !s.creative && !fly) {
@@ -1394,9 +1383,7 @@ void Game::survivalWords(int w, int h) {
     line = std::string(r.carved ? "Carving: " : "Making: ") + Sv::nameOf(r.makes);
     if (r.carved) line = std::string("Hold LMB to carve: ") + Sv::nameOf(r.makes) + "   RMB stop";
     const float l = 220, cx = (w - l) / 2, cy = h * 0.885f;
-    ui.rect(cx, cy, l, 5, 0, 0, 0, 0.5f);
-    ui.rect(cx, cy, l * std::min(1.f, s.makeT / (r.carved ? Sv::STROKES * Sv::STROKE : r.seconds)), 5, 0.92f, 0.80f, 0.52f,
-            0.95f);
+    ui.meter(cx, cy, l, 8, s.makeT / (r.carved ? Sv::STROKES * Sv::STROKE : r.seconds), UI::GOLD);
   }
   if (roastFor > 0) line = "Roasting...";
   curioHud(w, h);
