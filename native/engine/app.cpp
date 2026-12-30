@@ -339,8 +339,8 @@ static bool startContext(platform::NativeWindow engineWindow, const platform::Pa
 static void showGame(Game* g) {
   if (!testing && game != g) g->give();
   game = g;
-  ticketChar = [](WPARAM w) { if (game && game->ticket.open) game->ticketInput((wchar_t)w, false); };
-  ticketKey = [](WPARAM w) {
+  ticketChar = [](unsigned w) { if (game && game->ticket.open) game->ticketInput((wchar_t)w, false); };
+  ticketKey = [](unsigned w) {
     if (!game || !game->ticket.open) return false;
     if (w == VK_ESCAPE) game->ticketInput(27, false);
     else if (w == VK_RETURN && (GetKeyState(VK_CONTROL) < 0)) game->ticketInput(13, true);

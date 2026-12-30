@@ -27,8 +27,8 @@ static UI ui;
 static bool editing = false, menuOpen = false;
 static int menuPage = 0, menuScroll = 0;
 // While an F1 ticket box is open, every key belongs to the box, not to the world
-static void (*ticketChar)(WPARAM) = nullptr;
-static bool (*ticketKey)(WPARAM) = nullptr;  // true when the ticket box took the key
+static void (*ticketChar)(unsigned) = nullptr;
+static bool (*ticketKey)(unsigned) = nullptr;  // true when the ticket box took the key
 
 static void capture(bool on) {
   if (in.look == on) return;
@@ -69,14 +69,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       memset(in.key, 0, sizeof in.key);
       return 0;
     case WM_KEYDOWN:
-      if (ticketKey && ticketKey(w)) return 0;
+      if (ticketKey && ticketKey((unsigned)w)) return 0;
       if (w < 256) {
         if (!in.key[w]) in.hit[w] = true;
         in.key[w] = true;
       }
       return 0;
     case WM_CHAR:
-      if (ticketChar) ticketChar(w);
+      if (ticketChar) ticketChar((unsigned)w);
       return 0;
     case WM_KEYUP:
       if (w < 256) in.key[w] = false;
@@ -173,7 +173,16 @@ static void handleEngineEvent(const SDL_Event& e) {
   }
   if (testing) return;
   switch (e.type) {
+    // what is typed into the ticket box
+    case SDL_TEXTINPUT:
+      if (ticketChar)
+        for (wchar_t c : platform::widen(e.text.text)) ticketChar((unsigned)c);
+      return;
     case SDL_KEYDOWN: {
+      if (const int k = platform::sdl::vkKey(e.key.keysym.sym); ticketKey && ticketKey((unsigned)k)) {
+        if (ticketChar && (k == VK_BACK || k == VK_RETURN)) ticketChar((unsigned)k);  // these two are no text to SDL
+        return;
+      }
       if (e.key.repeat) return;
       const int k = platform::sdl::vkKey(e.key.keysym.sym);
       if (k >= 0 && k < 256) {

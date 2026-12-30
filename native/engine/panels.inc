@@ -416,6 +416,6 @@ void Game::ticketDialog(UI& ui, int W, int H) {
   ui.arrive(from, in_);
   if (saved || (testing && in.hit[VK_RETURN] && GetKeyState(VK_CONTROL) < 0)) ticketSave();
   else if (cancel) ticketCancel();
-  else if (folder && !testing) ShellExecuteW(hwnd, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  else if (folder && !testing) platform::openExternal(tickets::dir());
 }
 

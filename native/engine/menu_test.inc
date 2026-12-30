@@ -229,6 +229,7 @@ std::string testMenu(void (*pump)()) {
       pic(L"page" + std::to_wstring(menuPage));
     }
     if (wcsstr(platform::commandLineC(), L" pages")) {  // these only, and one of the survival game
+#ifdef _WIN32
       // small and narrow windows, and large letters
       HWND parent = GetAncestor(hwnd, GA_ROOT);
       RECT full;
@@ -246,6 +247,7 @@ std::string testMenu(void (*pump)()) {
       set_.v[S::UISIZE] = size0;
       SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top,
                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#endif
       run(20);
       G.setMenu(false);
       G.mode(true);

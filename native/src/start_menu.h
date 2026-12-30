@@ -702,7 +702,7 @@ private:
     ui.arrive(from, in);
     if (saved) ticketSave();
     else if (cancel) ticketCancel();
-    else if (folder) ShellExecuteW(nullptr, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    else if (folder) platform::openExternal(tickets::dir());
   }
 
   void ticketsPage(UI& ui, const UI::Page& p) {
@@ -753,7 +753,7 @@ private:
     ui.cy = p.y + p.h - 54;
     ticketReportBox_ = { p.left(), p.y + p.h - 54, 230, 40 };
     if (ui.button("Report an issue (F1)", true, 230, 40)) reportNow();
-    if (ui.button("Open folder", false, 150, 40)) ShellExecuteW(nullptr, L"open", tickets::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (ui.button("Open folder", false, 150, 40)) platform::openExternal(tickets::dir());
     back(ui, p);
   }
 
