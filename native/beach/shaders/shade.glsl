@@ -1462,6 +1462,7 @@ vec3 finish(vec3 col, vec3 P) {
   packWet = vec4(packDeep, packKind, packFire, packSky);
   return raised(clamp(col, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
 #endif
+  col = otherLeaves(col);
   vec3 D = P - pc.g.cam;
   float dist = length(D);
   D /= max(dist, 1e-4);

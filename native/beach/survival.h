@@ -839,6 +839,7 @@ struct Survival {
     float progress = 0, heat = 0;
     uint64_t anvil = 0, fire = 0;  // fire: the furnace it is heating in
     float fireT = 0, quench = 0;
+    float K = 293;  // how hot the bar is. heat is how much of that is to be seen (glowOf in survival_forge.inc)
   };
 
   struct Spark {

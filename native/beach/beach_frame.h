@@ -592,7 +592,7 @@ inline void Beach::drawOver(VkCommandBuffer c, const Now& now) {
   if (live()) {
     use(partDraw);
     constants(c, push(0));
-    vkCmdDraw(c, 6, PARTICLES, 0, 0);
+    if (only & 4) vkCmdDraw(c, 6, PARTICLES, 0, 0);
   }
   if (burning && live()) {
     use(flameDraw);

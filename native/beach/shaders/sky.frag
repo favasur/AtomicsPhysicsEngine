@@ -9,6 +9,9 @@ layout(location = 0) out vec4 o;
 // the other body: a ball in the sky with the same ground as when you stand on it. wide: sine of half its width
 vec3 toWorld(vec3 v) { return PL.cx * v.x + PL.cn * v.y + PL.cz * v.z; }
 
+// the seed of the planet, so that its land looks from far away as it is; at a loose rock the seed is that of the rock
+uint landSeed(int k) { return PL.ices.w == 4 ? OSEED[k] : gseed(k); }
+
 // n: the place on it, as a direction from its middle; S: the sun and d: the way you look, t: how far, in widths of the ball, all
 // in its own frame
 // which: the body it is
@@ -30,7 +33,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
     float mu0 = dot(N, Sw), home = max(dot(N, Vw), 0.0);
     // on its night side the light the planet throws back, strongest at new moon
     return moonColour(0.0) / PI *
-           (vec3(20.0, 19.4, 18.4) * max(mu0, 0.0) * dustShine(mu0, dot(N, Vw), dot(Sw, Vw)) * smoothstep(-0.03, 0.02, mu) +
+           (sunWhite() * max(mu0, 0.0) * dustShine(mu0, dot(N, Vw), dot(Sw, Vw)) * smoothstep(-0.03, 0.02, mu) +
             vec3(0.16, 0.24, 0.36) * (0.25 + 0.75 * home) * smoothstep(-0.2, 0.9, dot(Sw, -Vw)) + 0.02) *
            mix(0.45, 1.0, PL.dark);
   }
@@ -43,7 +46,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
   float foot = t * angle / facing, y = 0.0, o[7];
   for (int k = 0; k < 7; k++) {
     float s = clamp(1.0 / (F[k] * 3.0 * foot) - 0.6, 0.0, 1.0);
-    o[k] = s > 0.0 ? latNoise(ivec3(0), w * F[k], F[k], OSEED[k]).x * s : 0.0;
+    o[k] = s > 0.0 ? latNoise(ivec3(0), w * F[k], F[k], landSeed(k)).x * s : 0.0;
     y += A[k] * o[k];
   }
   float high = smoothstep(-0.06, 0.50, 0.85 * o[3] + 0.35 * o[2]) * smoothstep(12.0, 60.0, y),
@@ -60,7 +63,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
              0.187 * latNoise(ivec3(0), c * CF[2], CF[2], OSEED[17]).x * clamp(1.0 / (3.0 * CF[2] * foot) - 0.6, 0.0, 1.0);
   alb = mix(alb, vec3(0.78), 0.9 * smoothstep(0.55, 0.85, n0 + 0.35 * pc.g.opt[3].y));
   float day = smoothstep(-0.12, 0.15, mu);
-  vec3 sun = 19.0 * vec3(1.0, 0.93 - 0.35 * (1.0 - smoothstep(0.0, 0.35, mu)), 0.85 - 0.6 * (1.0 - smoothstep(0.0, 0.35, mu))) *
+  vec3 sun = 0.95 * sunWhite() * vec3(1.0, 0.93 - 0.35 * (1.0 - smoothstep(0.0, 0.35, mu)), 0.85 - 0.6 * (1.0 - smoothstep(0.0, 0.35, mu))) *
              max(mu, 0.0),
        H = normalize(S - d);
   float glint = raised(max(dot(n, H), 0.0), 90.0) * smoothstep(0.0, -2.0, y) * (1.0 - smoothstep(0.55, 0.85, n0));
@@ -150,7 +153,7 @@ void main() {
       float see = smoothstep(0.30, 0.02, dot(c, vec3(0.4))) * open * dot(T, vec3(0.3333));
       if (see > 0.01) c += T * (deepSky(w, see) * (0.55 + 0.75 * space) + beltGlow(w) * see * mix(0.22, 1.0, space));
     }
-    c += 20.0 * T * (smoothstep(0.99996, 0.99999, m) * 40.0 + 0.02 * raised(max(m, 0.0), 900.0)) * open;
+    c += sunWhite() * T * (smoothstep(0.99996, 0.99999, m) * 40.0 + 0.02 * raised(max(m, 0.0), 900.0)) * open;
     vec3 M = pc.g.moon.xyz;
     float mm = dot(d, M), wide = pc.g.moon.w;
     {

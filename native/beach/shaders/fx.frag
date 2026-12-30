@@ -196,9 +196,33 @@ void effect() {
   if (kind == 22) {
     float x = abs(vQ.x);
     bool red = B.y < 0.5;
-    float core = smoothstep(0.30, 0.12, x), halo = raised(max(0.0, 1.0 - x), 2.5) * (0.85 + 0.15 * sin(pc.g.time * 90.0));
-    show(red ? vec3(9.0, 0.25, 0.10) * halo + vec3(9.0, 1.9, 1.2) * core : vec3(2.5, 4.5, 9.0) * halo + vec3(12.0) * core,
-         (core + 0.75 * halo) * (red ? 1.0 : fade), vP);
+    float core = red ? smoothstep(0.24, 0.08, x) : smoothstep(0.30, 0.12, x), halo = raised(max(0.0, 1.0 - x), 2.5) * (0.85 + 0.15 * sin(pc.g.time * 90.0));
+    show(red ? vec3(3.4, 0.03, 0.015) * halo + vec3(5.0, 0.70, 0.40) * core : vec3(2.5, 4.5, 9.0) * halo + vec3(12.0) * core,
+         red ? min(1.0, core + 1.3 * halo) : (core + 0.75 * halo) * fade, vP);
+    return;
+  }
+  if (kind == 29) {
+    // a ring where a ball round the marked place cuts what is seen there: round on level ground, bent over steps, whole on a wall.
+    // Pale on dark, with a dark line on both sides for bright sand
+    vec3 at = C.w > 0.5 ? pc.g.ST.d[0].xyz : A.xyz, P = pc.g.cam + d * room;
+    // as wide in the picture everywhere: far ground is seen so flat that a line as wide on the ground would fall between the pixels
+    float l = distance(P, at), least = max(1.3 * room / (pc.g.fy * pc.g.res.y), 0.0015), line = clamp(0.8 * fwidth(l), least, 14.0 * least),
+          off = abs(l - R) / line;
+    vec2 q = P.xz - at.xz;
+    float cross_ = 0.7071 * min(abs(q.x - q.y), abs(q.x + q.y)), tick = smoothstep(2.0, 1.0, cross_ / line) * step(l, R) * step(0.88 * R, l),
+          a = max(smoothstep(2.0, 1.0, off), tick), shade = smoothstep(4.5, 1.5, off) * 0.50, fill = 0.05 * step(l, R);
+    if (B.y > 0.0) {  // the second ring closes on the first: then it is there
+      float in_ = abs(l - R * (1.0 - B.y)) / line;
+      a = max(a, smoothstep(3.0, 1.5, in_));
+      fill = 0.05 + 0.12 * B.y;
+    }
+    float all = max(max(a * 0.85, shade), step(l, R) * fill);
+    if (all < 0.004) {
+      discard;
+      return;
+    }
+    vec3 bright = C.xyz * (0.75 * dot(lit, vec3(0.3333)) + 0.15);  // no more than sunlit paper, else its colour is lost
+    show(bright * max(a, 0.6 * step(l, R) * step(shade, fill)), all, P - d * 0.1);
     return;
   }
   if (kind == 23) {  // a stroke of lightning with two weaker branches
@@ -274,18 +298,25 @@ void effect() {
   }
   if (kind == 1) {
     // light bends round it: the ray is followed in steps through the disc of glowing matter
-    float H = 0.42 * R * max(fade, 0.02), a = 0.0;
+    float H = 0.42 * R * max(fade, 0.02), a = 0.0, c = length(cross(pc.g.cam - A.xyz, d));
+    if (c > 5.0 * R || room < distance(pc.g.cam, A.xyz) - 3.6 * R) {
+      discard;
+      return;
+    }
     vec3 p = pc.g.cam - A.xyz, v = d, sum = vec3(0.0), N = normalize(vec3(0.42, 1.0, 0.30));
-    p += v * max(0.0, length(p) - 5.0 * R);
     bool fell = false;
-    for (int i = 0; i < 64; i++) {
+    // The disc ends at 3.4 R. A ray that stays outside of it is not followed, any other one from where it comes near. The steps
+    // are long where light hardly bends: this can fill the whole picture
+    float m = dot(p, v), in_ = m * m - dot(p, p) + 14.4 * R * R;
+    if (in_ > 0.0) p += v * max(0.0, -m - sqrt(in_));
+    for (int i = 0; i < 48 && in_ > 0.0 && a < 0.985; i++) {
       float r = length(p);
       if (r < H) {
         fell = true;
         break;
       }
-      if (r > 5.2 * R && dot(p, v) > 0.0) break;
-      float st = clamp(0.16 * r, 0.03 * R, 0.5 * R);
+      if (r > 3.7 * R && dot(p, v) > 0.0) break;
+      float st = r * mix(0.17, 0.42, smoothstep(1.2 * R, 2.6 * R, r));
       vec3 q = p + v * st;
       v = normalize(v - p / r * st * 1.72 * H / (r * r));
       float s0 = dot(p, N), s1 = dot(q, N);
@@ -305,7 +336,7 @@ void effect() {
       }
       p = q;
     }
-    float c = length(cross(pc.g.cam - A.xyz, d)), ring = fell ? 0.0 : exp(-9.0 * max(0.0, c - 2.55 * H) / R) * fade * 0.35;
+    float ring = fell ? 0.0 : exp(-9.0 * max(0.0, c - 2.55 * H) / R) * fade * 0.35;
     sum += vec3(2.6, 1.7, 0.8) * ring;
     float cover = fell ? 1.0 : clamp(max(a, 0.9 * ring) + 0.55 * exp(-3.0 * max(0.0, c / H - 1.5)) * (1.0 - a), 0.0, 1.0);
     show(fell ? sum : sum / max(cover, 0.05), cover * smoothstep(5.0, 3.6, c / R), A.xyz);

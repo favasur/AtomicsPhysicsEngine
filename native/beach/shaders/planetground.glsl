@@ -7,6 +7,35 @@ const uint OSEED[28] = uint[](0x5f3759dfu, 0xfd6ed398u, 0x9ba64d51u, 0x39ddc70au
                               0x741c15a2u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x2f1b3c77u, 0x66d1a9e3u, 0x39c5e1b7u,
                               0x1e3779b1u, 0x5bd1e995u, 0x0c2f3a71u, 0x7a41d20fu);
 uint gseed(int k) { return OSEED[k] ^ uint(PL.seed.x); }  // the world's seed, 0 for the default land
+
+// The light of the sun outside the air. gone.w: whole part, how hot it is in K when it is not the one of home; the rest is the
+// jump between two stars. Planck's law at red, green and blue, against the home sun of 5772 K, the strongest of the three 1
+vec3 sunWhite() {
+  float T = floor(pc.g.gone.w);
+  vec3 c = vec3(1.0, 0.97, 0.92);
+  if (T > 500.0) {
+    vec3 x = exp(vec3(-23587.0, -26160.0, -30942.0) * (1.0 / T - 1.0 / 5772.0));
+    c *= x / max(x.r, max(x.g, x.b));
+  }
+  return 20.0 * c;
+}
+
+// How much the air scatters red, green and blue light, in a metre. The first is the air of home; at other stars it is another gas or
+// dust: teal, violet, rose, amber, or thin and dark
+const vec3 AIRS[6] = vec3[](vec3(2.9e-5, 6.75e-5, 16.55e-5), vec3(2.6e-5, 11.0e-5, 10.0e-5), vec3(8.0e-5, 4.6e-5, 16.0e-5),
+                            vec3(12.0e-5, 6.6e-5, 8.0e-5), vec3(12.0e-5, 8.2e-5, 3.6e-5), vec3(1.4e-5, 3.0e-5, 8.5e-5));
+// what stands in for green in the leaves there
+const vec3 LEAVES[7] = vec3[](vec3(1.0), vec3(2.10, 0.50, 0.32), vec3(1.25, 0.62, 2.00), vec3(1.80, 1.02, 0.16), vec3(0.28, 1.10, 1.35),
+                              vec3(1.85, 0.74, 1.15), vec3(0.75, 0.95, 1.05));
+
+// c: light from a surface under this sun. Only what is green changes: not sea, sand, wood or stone
+vec3 otherLeaves(vec3 c) {
+  if (PL.seed.z <= 0) return c;
+  vec3 w = sunWhite() * 0.05, a = c / max(w, vec3(0.05));
+  float g = max(a.g, 1e-5), much = smoothstep(0.03, 0.22, (g - max(a.r, a.b)) / g) * smoothstep(0.90, 0.60, a.b / g);
+  return mix(c, dot(a, vec3(0.25, 0.65, 0.10)) * LEAVES[PL.seed.z] * w, much);
+}
+
 const float OAMP[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
 // the survival planet (planet.h, AWILD and the others)
 #define WILD (PL.ices.w == 1)

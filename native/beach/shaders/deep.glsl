@@ -60,8 +60,8 @@ vec4 looseRock(vec3 d, vec4 A, vec4 B, float angle, inout float near_) {
           // a dark skin forms on the melt, and it glows on in the cracks
           hot = B.z * (0.45 + 0.55 * smoothstep(1.0, 0.2, r)) * mix(1.15, 0.30 + 0.35 * crust, smoothstep(0.03, 0.20, crack) * smoothstep(1.0, 0.75, B.z));
     vec3 alb = mix(vec3(0.075, 0.068, 0.062), vec3(0.19, 0.17, 0.145), beds) * (0.8 + 0.5 * grain) + 0.16 * vein,
-         shine = vec3(20.0, 19.4, 18.4) * 0.05 * raised(max(dot(-across, normalize(Sw + Vw)), 0.0), 40.0);
-    return vec4(alb / PI * (vec3(20.0, 19.4, 18.4) * mu + 0.10) + shine + vec3(6.5, 1.55, 0.22) * hot * hot, 1.0);
+         shine = sunWhite() * 0.05 * raised(max(dot(-across, normalize(Sw + Vw)), 0.0), 40.0);
+    return vec4(alb / PI * (sunWhite() * mu + 0.10) + shine + vec3(6.5, 1.55, 0.22) * hot * hot, 1.0);
   }
   vec4 y = rockShape(true, w, seed, 3);
   eBall = 1.0;
@@ -102,7 +102,7 @@ vec4 looseRock(vec3 d, vec4 A, vec4 B, float angle, inout float near_) {
   N = normalize(N + 0.25 * n0 * (V - N));
   vec4 c = rockColour(kind, seed, w, n0, side != 0.0 ? 0.0 : B.z);
   c.rgb *= 1.0 + rough;
-  vec3 col = c.rgb / PI * (vec3(20.0, 19.4, 18.4) * max(mu, 0.0) * over * dustShine(mu, max(dot(N, V), 0.0), dot(Sw, V)) + 0.10) +
+  vec3 col = c.rgb / PI * (sunWhite() * max(mu, 0.0) * over * dustShine(mu, max(dot(N, V), 0.0), dot(Sw, V)) + 0.10) +
              vec3(6.5, 1.55, 0.22) * c.a * c.a;
   return vec4(col, 1.0);
 }

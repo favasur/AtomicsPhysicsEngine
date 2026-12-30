@@ -14,6 +14,11 @@ static std::wstring survivalStem() {
 // name of the sandbox world, by its seed. The default world keeps its old file
 static std::wstring planetStem() {
   const uint32_t s = planet::worldSeed;
+  if (s && s == planet::foreign) {
+    wchar_t b[32];
+    swprintf(b, std::size(b), L"star_%08x", s);
+    return b;
+  }
   if (!s) return L"planet_5_5f3759df";
   wchar_t b[32];
   swprintf(b, std::size(b), L"planet_%08x", s);
@@ -25,10 +30,18 @@ static std::wstring zaluskiaStem();  // homestead.inc
 // from one game to the other. The world you leave is saved
 void Game::mode(bool survival, bool zaluskia) {
   const bool small_ = survival || zaluskia;
+  if (small_ && star_.on) {  // Zaluskia and the survival game belong to home
+    if (away()) planet::worldSeed = star_.homeSeed;
+    star_.on = false;
+    star_.here = {};
+    star_.at = {};
+    planet::pull0 = 1;
+    planet::foreign = 0;
+  }
   static uint32_t seedWas = 0;
   static double radiusWas = planet::RPLANET;
   const uint32_t seed = planet::worldSeed;
-  const double rad = set_.v[Settings::WORLD_RADIUS] * 1000;
+  const double rad = away() ? star_.world.land.radius : set_.v[Settings::WORLD_RADIUS] * 1000;
   if (survival == plays() && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {
     if (!surv) makeGuest();
     return;
@@ -57,7 +70,8 @@ void Game::mode(bool survival, bool zaluskia) {
   if (survival) {
     surv = new Survival;
     playing_ = true;
-    if (!testing) surv->load(survivalFile());
+    survIn = survivalFile();
+    if (!testing) surv->load(survIn);
   } else makeGuest();
   if (small_) {
     planet::cleared = [](planet::D3 n) { return clearedBy && clearedBy->cleared(n); };
@@ -120,7 +134,7 @@ void Game::saveSurvival() {
   surv->at = under();
   surv->atYaw = yaw;
   if (surv->inCave) surv->digs[surv->caveIs] = surv->cave_.edits();
-  surv->save(plays() ? survivalFile() : guestFile());
+  if (!testing) surv->save(survIn);
 }
 
 // ---- where things are

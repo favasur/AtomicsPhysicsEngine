@@ -20,7 +20,8 @@ std::wstring Game::guestFile() const {
 void Game::makeGuest() {
   using S = Survival;
   surv = new S;
-  surv->load(guestFile());
+  survIn = guestFile();
+  surv->load(survIn);
   std::copy(surv->have, surv->have + S::ITEMS, surv->bag);
   surv->creative = true;  // nothing hurts, nothing is used up
   std::fill(surv->have, surv->have + S::ITEMS, 0);

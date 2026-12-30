@@ -7,10 +7,27 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.12: Other stars", nullptr },
+  { "Jump to another star",
+    "Fly out into space, look at a star and press T, or pick Another star under Esc, World. Each has a planet of its own: other "
+    "land, another weight, a green, violet or rose sky, woods of gold or red. What you build there is saved." },
+  { "Tornadoes, black holes and earthquakes break houses",
+    "They pull walls, roofs and trees apart, and the planks fly in the wind. In a zero gravity bubble the ruins float. A black hole "
+    "also runs more than twice as fast." },
+  { "Chain reactions", "One blast sets off the cans round it. Bombs tick before they go off, and a nuke takes its time to fall." },
+  { "See where you dig",
+    "A ring on the ground shows where you dig and how wide you pour, how far a power reaches and where a meteor comes down. "
+    "You can turn it off under Settings, Sound and mouse." },
+  { "Air that bends", "The front of a blast ripples the view, and a black hole bends the land behind it." },
+  { "Into the crystal", "Dive into stone or sand down to its atoms: quartz as clouds of electrons. Made by favasur." },
+  { "Metals that behave like metals",
+    "Copper melts at 1085 degrees and iron at 1538. The furnace shows how hot it is, and a bar cools as real iron does. The numbers "
+    "are by favasur." },
+  { "Thinner laser eyes", "The beams no longer fill the screen. The flames when you fly back into the air are gone." },
   { "Version 1.11: Zaluskia", nullptr },
   { "The Survival planet in Sandbox",
-    "Zaluskia, a small wild world with all your powers: Esc, World. Its air is thin, so you see the curve of the land and glow "
-    "when you fall back into it." },
+    "Zaluskia, a small wild world with all your powers: Esc, World. Its air is thin, so you see the curve of the "
+    "land from not very high up." },
   { "Trees come down",
     "Every tree can be felled. Cut a notch and it creaks, tips to that side and falls by its own weight. Trim the crown, then chop "
     "the trunk into logs. Better axes cut deeper." },

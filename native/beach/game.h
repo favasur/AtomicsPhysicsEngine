@@ -33,7 +33,7 @@ struct Game {
   // ---- the editor: the Delete key frees the mouse and opens the panels
   int place = 0, editorPage = 0, editorOffsets[4] = {};
   float tip = 0, sizes[11] = { 0, 0.16f, 0.19f, 0.24f, 0.0785f, 0.30f, 0.135f, 0, 0.15f, 0.048f, 0.36f }, aim[3] = {},
-        speedOfTime = 1, hint = 15;
+        speedOfTime = 1, hint = 25;
   bool wasFly = false, painting = false, dragging = false, reset = false, openAdd = true, openSea = true, openLook = true,
        openPicture = true, openInsp = true, openScene = true;
   bool morphPickup = false, editorBlob = false, blobDrag = false, blobRotate = false;
@@ -173,6 +173,7 @@ struct Game {
     SPARK,
     DUST,   // over the ground, away from a blast
     PLUME,  // the smoke that stays
+    MARK,   // a ring on what you point at: S 0 to 1 how near it is to going off, blow 1: right where you look
   };
 
   enum Power {
@@ -227,7 +228,7 @@ struct Game {
   };
 
   static constexpr PowerName POWER[POWERS] = {
-    { "Bombs", "Can bomb", "Throw a can that goes off after 2 seconds." },
+    { "Bombs", "Can bomb", "Throw a can that goes off after 2 seconds. Other cans near it go off too." },
     { "Bombs", "Crate bomb", "Throw a crate that goes off after 5 seconds, twice as hard." },
     { "Bombs", "Cluster bomb", "A ball that bursts into eight smaller blasts." },
     { "Bombs", "Implosion", "Pulls everything together, then blows it apart." },
@@ -248,12 +249,12 @@ struct Game {
     { "Hands", "Shrink ray", "Hold on a rock, crate, ball or can." },
     { "Hands", "Tractor beam", "Hold: loose things come and hang in front of you." },
     { "Hands", "Force push", "Knocks everything in front of you away." },
-    { "Fields", "Black hole", "Swallows sand, water and things for 14 seconds." },
-    { "Fields", "Tornado", "Wanders off and takes loose things along." },
+    { "Fields", "Black hole", "Swallows sand, water, things and houses for 14 seconds." },
+    { "Fields", "Tornado", "Wanders off, takes roofs and trees down and whirls the planks round." },
     { "Fields", "Zero gravity", "A bubble where nothing weighs anything." },
     { "Fields", "Flip gravity", "A bubble where things fall up." },
     { "Fields", "Shield dome", "Keeps rocks, sand and water away from you." },
-    { "Ground", "Earthquake", "Shakes the ground for 8 seconds." },
+    { "Ground", "Earthquake", "Shakes the ground for 8 seconds. Trees fall and houses come apart." },
     { "Ground", "Raise hill", "Pushes the ground up where you look." },
     { "Ground", "Sinkhole", "Lets the ground fall in where you look." },
     { "Ground", "Volcano", "Grows a cone and throws hot rock for 30 seconds." },
@@ -297,6 +298,35 @@ struct Game {
        bubbled = false;
 
   // deed: Globals::act
+  float markFor = 0, markWide = 0;  // seconds that the ring of the brush stays after the wheel changed it; how wide it was
+  void marks(std::vector<Effect>& list, float dt);
+
+  // stars.inc
+  struct Away {
+    bool on = false, seen = false;  // seen: you look at `aim`
+    uint32_t land = 0, homeSeed = 0;
+    universe::V3 here;  // light years from home
+    universe::Star at, to, aim;
+    universe::Planet world;
+    float heat = 0, warp = 0;  // heat: K of the sun here, 0 at home. warp: 0 to 1, how much of the picture the jump has
+    int phase = 0;             // 1: leaving, 2: coming out
+  } star_;
+
+  universe::Sky sky_;
+  bool away() const;
+  bool hidden(planet::D3 d) const;
+  void starsOn(float dt);
+  void jumpTo(const universe::Star& s);
+  void jumpAnywhere();
+  void land(const universe::Star& s);
+  void starMarks(int w, int h);
+
+  // fields.inc
+  float ravageIn = 0, tickIn = 0, hitStop = 0;  // hitStop: seconds that the world holds its breath as a nuke lands
+  bool fieldsOn() const;
+  Vec3 fieldAt(Vec3 p, Vec3 v, float light, float& fall, bool& inside) const;
+  void ravage(float t);
+  void chain(Vec3 p, float power);
   float slowTo = 1, etchMode = 0, deed[4] = {}, shotIn = 0, swingIn = 0, toldFor = 0, shakeFor = 0, rumble = 0, picked = 0,
         floatIn = 0;
   char told[140] = {};
@@ -307,7 +337,7 @@ struct Game {
     toldFor = t;
   }
 
-  float timeRate() const { return frozen ? 0.f : speedOfTime * slowTo; }
+  float timeRate() const { return frozen ? 0.f : speedOfTime * slowTo * (hitStop > 0 ? 0.08f : 1.f); }
 
   void start(int kind, Vec3 p, float R, float S, float life, Vec3 c = {}, Vec3 v = {}, float blow = 0, float wait = 0) {
     if (fx.size() >= 60) fx.erase(fx.begin());
@@ -336,6 +366,10 @@ struct Game {
     const float* s = beach.stateAt(18);
     if (s[3] > 0.5f && std::hypot(s[0] - eye.x, s[2] - eye.z) < most) return { s[0], s[1], s[2] };
     if (bubble) return add(eye, fwd(), ahead);
+    if (s[3] > 0.5f) {  // too far away: as far that way as it goes
+      const float k = most / std::hypot(s[0] - eye.x, s[2] - eye.z), x = eye.x + (s[0] - eye.x) * k, z = eye.z + (s[2] - eye.z) * k;
+      return { x, groundAt(x, z), z };
+    }
     const float x = eye.x + std::sin(yaw) * ahead, z = eye.z + std::cos(yaw) * ahead;
     return { x, groundAt(x, z), z };
   }
@@ -661,8 +695,7 @@ struct Game {
   }
 
   // coming down through the air: how hot the gas in front of you is (K), and how hard it presses (m/s2)
-  float entryHeat = 0, entryPress = 0;
-  bool saidEntry = false;
+  float entryPress = 0;  // m/s2
   void entry(float dt);
 
   bool moonTurn = false, hadWorld = false, saidEarly = false;
@@ -771,7 +804,7 @@ struct Game {
   // wreck.inc
   void shatter(int shape, Vec3 at, float turn, float mid, Vec3 box, Vec3 from, float push);
   void wrecksOn(float dt);
-  void blastBuilt(Vec3 p, float R);
+  void blastBuilt(Vec3 p, float R, float push = -1);
 
   struct BeamOn {  // a piece of a house the laser is crossing: where it came in and where it is now
     Survival::Piece piece;
@@ -798,6 +831,8 @@ struct Game {
   void tearDown(const std::vector<bool>& piece, const std::vector<bool>& thing, Vec3 from, float push);
   void startSurvival();
   std::wstring survivalFile() const;
+  // the file surv came from. By the time a world is saved the seed may already be the one of the next world
+  std::wstring survIn;
   void saveSurvival();
   Vec3 localOf(planet::D3 n, float y) const;
   void poseOf(const Survival::Find& f, Vec3& p, Quat& q) const;

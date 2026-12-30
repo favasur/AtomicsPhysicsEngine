@@ -55,6 +55,7 @@ struct Settings {
     INVERT,
     SHAKE,
     SHOWFPS,
+    MARKS,
     UISIZE,
     WEATHER,
     WIND,
@@ -164,6 +165,7 @@ struct Settings {
     { "invert", "Turn up and down around", CONTROLS, CHECK, 0, 1, 0, false, {} },
     { "shake", "Camera shake", CONTROLS, SLIDER, 0, 2, 1, false, {} },
     { "show_fps", "Show the frame rate", CONTROLS, CHECK, 0, 1, 0, false, {} },
+    { "marks", "Show where you dig and aim", CONTROLS, CHECK, 0, 1, 1, false, {} },
     // UI::scaleFor
     { "ui_size", "Interface size", CONTROLS, PERCENT, 0.8f, 1.4f, 1, false, {} },
 

@@ -132,7 +132,7 @@ const float AIRTOP = 12000.0;
 #define HM (240.0 * THIN)
 #define MIE (PL.falls.w == 3 ? 9.0e-5 : 3.0e-5)
 // Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light
-#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : vec3(2.9e-5, 6.75e-5, 16.55e-5))
+#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y])
 #define AIREXT (PL.falls.w == 3 ? vec3(6.0e-5, 8.5e-5, 13.0e-5) : RAY)
 
 // how much longer the way through the air is than straight up
@@ -170,7 +170,7 @@ vec3 airAlongFrom(float alt, vec3 S, vec3 D, float dist, int n, out vec3 T) {
                   raised(Ts, vec3(0.45)) * smoothstep(-0.12, 0.10, mu) * RAY * rho.x * 0.045);
     T *= T1;
   }
-  return 20.0 * sum;
+  return sunWhite() / vec3(1.0, 0.97, 0.92) * sum;
 }
 
 vec3 airAlong(vec3 D, float dist, int n, out vec3 T) {
@@ -206,7 +206,7 @@ vec3 litAmb(float mu) {
   return grey(a) * (1.0 + 0.30 * pc.g.weather.y);
 }
 
-vec3 litSun(float mu) { return AIRLESS ? vec3(20.0, 19.4, 18.4) * smoothstep(-0.02, 0.01, mu) : litTab(SKW * SKH + 34, mu); }
+vec3 litSun(float mu) { return AIRLESS ? sunWhite() * smoothstep(-0.02, 0.01, mu) : litTab(SKW * SKH + 34, mu); }
 
 // fair-weather clouds in a shell 1.8 km up, the same ones from below and from space
 const float CLOUDY = 1800.0;

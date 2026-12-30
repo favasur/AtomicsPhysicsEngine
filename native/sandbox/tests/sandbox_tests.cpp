@@ -10,6 +10,7 @@
 #include "interaction.h"
 #include "inventory.h"
 #include "material.h"
+#include "material_physics.h"
 #include "prospect.h"
 #include "raycast.h"
 #include "recipes.h"
@@ -1469,6 +1470,362 @@ void testBrushDigRecords() {
         "the merged record keeps the removed volume of all merged steps");
 }
 
+void testMaterialPhysics() {
+  using namespace sandbox;
+
+  // Explicit lattices: geometry measured from the periodic cell vectors and basis atoms.
+  const LatticeGeometry quartz = latticeGeometry(Substance::Silica);
+  check(near(quartz.cellVolumeM3, 113.007e-30, 1e-32), "alpha-quartz cell volume comes from a = 4.9134 A and c = 5.4052 A");
+  check(near(quartz.densityKgM3, 2648.6, 1.0), "quartz density follows from the SiO2 cell mass and volume");
+  check(near(quartz.molarMassKgPerMol, 0.060083, 1e-6), "quartz molar mass is SiO2");
+  check(near(quartz.bondsPerCell, 12.0, 1e-9) && near(quartz.meanCoordinationNumber, 8.0 / 3.0, 1e-9),
+        "alpha-quartz has twelve Si-O bonds per cell and four-coordinate silicon");
+  check(near(quartz.nearestBondLengthM, 1.6039e-10, 2e-14) && near(quartz.meanBondLengthM, 1.608e-10, 3e-13),
+        "quartz Si-O bond lengths come from nearest-neighbour periodic images");
+  check(quartz.hydrogenBondsPerCell == 0.0, "quartz has no hydrogen bonds");
+
+  const LatticeGeometry ice = latticeGeometry(Substance::Water);
+  check(near(ice.cellVolumeM3, 130.042e-30, 1e-32), "ice Ih cell volume comes from a = 4.5181 A and c = 7.356 A");
+  check(near(ice.densityKgM3, 920.2, 1.0), "ice density is lower than liquid water from the open lattice");
+  check(near(ice.molarMassKgPerMol, 0.018015, 1e-6) && near(ice.formulaUnitsPerCell, 4.0, 1e-9),
+        "ice Ih cell holds four H2O molecules");
+  check(near(ice.nearestBondLengthM, 0.975e-10, 2e-14) && near(ice.bondsPerCell, 8.0, 1e-9),
+        "ice has two covalent O-H bonds per molecule at 0.975 A");
+  check(near(ice.hydrogenBondsPerCell, 8.0, 1e-9) && near(ice.hydrogenBondsPerMolecule, 2.0, 1e-9) &&
+            near(ice.hydrogenBondLengthM, 2.762e-10, 5e-13),
+        "ice Ih has four-coordinate oxygen and two O...O hydrogen bonds per molecule near 2.76 A");
+
+  const LatticeGeometry copper = latticeGeometry(Substance::Copper);
+  check(near(copper.densityKgM3, 8935.0, 5.0) && near(copper.formulaUnitsPerCell, 4.0, 1e-9),
+        "FCC copper has four atoms per cell and 8935 kg/m3");
+  check(near(copper.nearestBondLengthM, 2.556e-10, 2e-13) && near(copper.meanCoordinationNumber, 12.0, 1e-9),
+        "FCC copper is 12-coordinate with 2.556 A nearest neighbours");
+
+  const LatticeGeometry iron = latticeGeometry(Substance::Iron);
+  check(near(iron.densityKgM3, 7874.0, 5.0) && near(iron.formulaUnitsPerCell, 2.0, 1e-9),
+        "BCC iron has two atoms per cell and 7874 kg/m3");
+  check(near(iron.nearestBondLengthM, 2.482e-10, 2e-13) && near(iron.meanCoordinationNumber, 8.0, 1e-9),
+        "BCC iron is 8-coordinate with 2.482 A nearest neighbours");
+
+  // Material mapping.
+  Substance mapped = Substance::Iron;
+  check(substanceForMaterial(Material::Sand, mapped) && mapped == Substance::Silica &&
+            substanceForMaterial(Material::Water, mapped) && mapped == Substance::Water,
+        "sand and water map to their lattice substances");
+  mapped = Substance::Copper;
+  check(!substanceForMaterial(Material::Dirt, mapped) && mapped == Substance::Copper,
+        "unmapped materials leave the substance unchanged");
+  check(std::string(substanceFormula(Substance::Silica)) == "SiO2" &&
+            std::string(phaseName(MatterPhase::Liquid)) == "liquid",
+        "substance formula and phase names are available");
+
+  // Derived elastic, thermal and electrical properties at room temperature.
+  const BulkProperties cu = bulkProperties(Substance::Copper, RoomTemperatureK);
+  check(cu.phase == MatterPhase::Solid && cu.debyeTemperatureK > 320.0 && cu.debyeTemperatureK < 370.0,
+        "copper elastic Debye temperature from sound speeds is near 343 K");
+  check(cu.youngsModulusPa > 100e9 && cu.youngsModulusPa < 140e9 && cu.poissonRatio > 0.3 && cu.poissonRatio < 0.4 &&
+            cu.soundSpeedMps > 2400.0 && cu.soundSpeedMps < 2900.0,
+        "copper elastic moduli and sound speed follow from K, G and lattice density");
+  check(near(cu.heatCapacityJPerKgK, 385.0, 1e-6), "copper Debye heat capacity matches the measured value at 293.15 K");
+  check(cu.volumetricThermalExpansionPerK > 3e-5 && cu.volumetricThermalExpansionPerK < 6e-5 &&
+            near(cu.volumetricThermalExpansionPerK / 3.0, 1.67e-5, 0.4e-5),
+        "copper Gruneisen expansion gives about 1.67e-5/K linear expansion");
+  check(cu.metallic && near(cu.electricalResistivityOhmM, CopperRoomResistivityOhmMeters, 1e-20) &&
+            near(electricalResistivityOhmMeters(Substance::Copper, RoomTemperatureK), 1.68e-8, 1e-20),
+        "copper room-temperature resistivity is 1.68e-8 ohm metres");
+  check(cu.freeElectronDensityPerM3 > 8e28 && cu.freeElectronDensityPerM3 < 9e28 && cu.electronMeanFreePathM > 1e-8 &&
+            cu.electronMeanFreePathM < 1e-7 && cu.fermiEnergyEv > 6.0 && cu.fermiEnergyEv < 8.0,
+        "copper electron density, Fermi energy and Drude mean free path follow from the lattice and resistivity");
+
+  const BulkProperties fe = bulkProperties(Substance::Iron, RoomTemperatureK);
+  check(fe.debyeTemperatureK > 430.0 && fe.debyeTemperatureK < 500.0, "iron Debye temperature is near 470 K");
+  check(fe.youngsModulusPa > 150e9 && fe.poissonRatio > 0.25 && fe.poissonRatio < 0.35,
+        "iron elastic moduli follow from K, G and lattice density");
+  check(fe.volumetricThermalExpansionPerK > 2.5e-5 && fe.volumetricThermalExpansionPerK < 4.5e-5,
+        "iron Gruneisen expansion gives about 1.2e-5/K linear expansion");
+  check(near(fe.electricalResistivityOhmM, IronRoomResistivityOhmMeters, 1e-20) &&
+            near(electricalResistivityOhmMeters(Substance::Iron, RoomTemperatureK), 9.71e-8, 1e-20) &&
+            fe.electricalResistivityOhmM > cu.electricalResistivityOhmM,
+        "iron room-temperature resistivity is 9.71e-8 ohm metres and higher than copper");
+
+  const BulkProperties qp = bulkProperties(Substance::Silica, RoomTemperatureK);
+  check(qp.phase == MatterPhase::Solid && qp.debyeTemperatureK > 520.0 && qp.debyeTemperatureK < 620.0 &&
+            qp.youngsModulusPa > 70e9 && qp.youngsModulusPa < 110e9,
+        "alpha-quartz elastic Debye temperature and Young's modulus follow from the lattice");
+  check(near(qp.heatCapacityJPerKgK, 740.0, 1e-6) && qp.volumetricThermalExpansionPerK > 2e-5 &&
+            qp.volumetricThermalExpansionPerK < 5e-5 &&
+            !std::isfinite(qp.electricalResistivityOhmM) && std::isinf(qp.viscosityPaS),
+        "quartz heat capacity, expansion and non-conducting solid properties are consistent");
+  check(std::isinf(electricalResistivityOhmMeters(Substance::Silica, RoomTemperatureK)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Water, RoomTemperatureK)),
+        "silica and water are electrical insulators");
+
+  // Debye heat capacity limits and temperature trends.
+  const BulkProperties qCold = bulkProperties(Substance::Silica, 20.0);
+  check(qCold.heatCapacityJPerKgK > 0.0 && qCold.heatCapacityJPerKgK < 0.05 * qp.heatCapacityJPerKgK,
+        "Debye heat capacity falls as T^3 at low temperature");
+  const BulkProperties cuHot = bulkProperties(Substance::Copper, 1000.0);
+  check(cuHot.heatCapacityJPerKgK > cu.heatCapacityJPerKgK && cuHot.heatCapacityJPerKgK < 1.2 * cu.heatCapacityJPerKgK,
+        "Debye heat capacity approaches the Dulong-Petit plateau");
+
+  // Bloch-Gruneisen resistivity temperature dependence.
+  const double cu300 = electricalResistivityOhmMeters(Substance::Copper, 300.0);
+  const double cu400 = electricalResistivityOhmMeters(Substance::Copper, 400.0);
+  const double cu100 = electricalResistivityOhmMeters(Substance::Copper, 100.0);
+  check(cu400 > cu300 && cu300 > cu100 && cu100 > 0.0, "copper resistivity rises with temperature");
+  check(near(cu.electricalTempCoeffPerK, 0.00392, 0.0005), "copper temperature coefficient is near 0.0039/K");
+  const double cuLow = electricalResistivityOhmMeters(Substance::Copper, 10.0);
+  const double cuLow2 = electricalResistivityOhmMeters(Substance::Copper, 20.0);
+  check(cuLow2 / cuLow > 20.0 && cuLow2 / cuLow < 60.0, "low-temperature resistivity follows the Bloch-Gruneisen T^5 limit");
+  check(std::isfinite(electricalResistivityOhmMeters(Substance::Copper, 1400.0)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Copper, 3000.0)) &&
+            std::isinf(electricalResistivityOhmMeters(Substance::Copper, -5.0)),
+        "liquid copper has finite resistivity and out-of-range temperatures return infinity");
+
+  // Water density anomaly, ice expansion and liquid properties.
+  const double rho0 = bulkProperties(Substance::Water, 274.15).densityKgM3;
+  const double rho4 = bulkProperties(Substance::Water, 277.13).densityKgM3;
+  const double rho20 = bulkProperties(Substance::Water, 293.15).densityKgM3;
+  const double rho80 = bulkProperties(Substance::Water, 353.15).densityKgM3;
+  check(rho4 > rho0 && rho4 > rho20 && rho0 > rho20 && rho20 > rho80 &&
+            near(rho4, 1000.0, 1.0) && near(rho20, 998.2, 1.5),
+        "liquid water density peaks near 4 C and falls toward boiling");
+  const BulkProperties iceProps = bulkProperties(Substance::Water, 265.0);
+  check(iceProps.phase == MatterPhase::Solid && iceProps.densityKgM3 > 890.0 && iceProps.densityKgM3 < 930.0 &&
+            iceProps.densityKgM3 < rho0 * 0.93,
+        "ice is about 9 percent less dense than liquid water at freezing");
+  const BulkProperties waterProps = bulkProperties(Substance::Water, 293.15);
+  check(waterProps.phase == MatterPhase::Liquid && near(waterProps.viscosityPaS, 1.002e-3, 2.5e-4) &&
+            waterProps.surfaceTensionNPerM > 0.06 && waterProps.surfaceTensionNPerM < 0.09 &&
+            near(waterProps.heatCapacityJPerKgK, 4182.0, 10.0),
+        "liquid water viscosity, surface tension and heat capacity match reference values at 20 C");
+  const BulkProperties waterHot = bulkProperties(Substance::Water, 353.15);
+  check(waterHot.viscosityPaS < waterProps.viscosityPaS && waterHot.surfaceTensionNPerM < waterProps.surfaceTensionNPerM,
+        "water viscosity and surface tension fall with temperature");
+  check(bulkProperties(Substance::Water, 400.0).phase == MatterPhase::Gas,
+        "water above the boiling point is a gas");
+
+  // Granular sand properties from quartz grains and pore water.
+  const SandProperties drySand = sandProperties(RoomTemperatureK, 0.0);
+  const SandProperties dampSand = sandProperties(RoomTemperatureK, 0.5);
+  const SandProperties wetSand = sandProperties(RoomTemperatureK, 1.0);
+  const SandProperties frozenSand = sandProperties(265.0, 0.5);
+  check(near(drySand.porosity, 0.4, 1e-9) && near(drySand.grainDensityKgM3, quartz.densityKgM3, 1e-9) &&
+            drySand.bulkDensityKgM3 > 1550.0 && drySand.bulkDensityKgM3 < 1650.0,
+        "dry sand bulk density follows from quartz grain density and 40 percent pore space");
+  check(wetSand.bulkDensityKgM3 > drySand.bulkDensityKgM3 && wetSand.bulkDensityKgM3 > 1900.0 &&
+            wetSand.bulkDensityKgM3 < 2050.0 && wetSand.waterMassPerM3 > 380.0 && wetSand.waterMassPerM3 < 420.0,
+        "saturated sand adds pore water density to the quartz skeleton");
+  check(near(drySand.angleOfReposeDeg, 33.0, 0.2) && dampSand.angleOfReposeDeg > drySand.angleOfReposeDeg &&
+            wetSand.angleOfReposeDeg < drySand.angleOfReposeDeg &&
+            drySand.cohesionPa == 0.0 && dampSand.cohesionPa > 0.0 && wetSand.cohesionPa == 0.0,
+        "capillary bridges make damp sand more cohesive and steeper while dry and saturated sand have no cohesion");
+  check(near(frozenSand.angleOfReposeDeg, drySand.angleOfReposeDeg, 0.2) && frozenSand.cohesionPa == 0.0,
+        "frozen pore water gives no lubrication or capillary cohesion");
+  check(dampSand.thermalConductivityWPerMK > drySand.thermalConductivityWPerMK &&
+            wetSand.thermalConductivityWPerMK > dampSand.thermalConductivityWPerMK &&
+            wetSand.heatCapacityJPerKgK > drySand.heatCapacityJPerKgK,
+        "pore water raises sand thermal conductivity and heat capacity");
+
+  // Enthalpy-based phase changes and thermal transport.
+  ThermalBody iceBody(Substance::Water, 1.0, 273.15);
+  check(iceBody.valid() && iceBody.phase() == MatterPhase::Solid && iceBody.meltedFraction() == 0.0 &&
+            iceBody.enthalpyJ() > 0.0,
+        "a water body at the melting point starts as pure solid");
+  const double hBeforeMelt = iceBody.enthalpyJ();
+  const double fusionJPerKg = bulkProperties(Substance::Water, 273.15).latentHeatFusionJPerKg;
+  check(iceBody.addHeat(0.5 * fusionJPerKg) && near(iceBody.temperatureK(), 273.15, 1e-6) &&
+            near(iceBody.meltedFraction(), 0.5, 1e-9) && near(iceBody.enthalpyJ() - hBeforeMelt, 0.5 * fusionJPerKg, 1e-6),
+        "half the latent heat holds ice and water at 273.15 K with 50 percent melted");
+  check(iceBody.addHeat(0.5 * fusionJPerKg + 100.0) && iceBody.temperatureK() > 273.15 &&
+            iceBody.meltedFraction() == 1.0 && iceBody.phase() == MatterPhase::Liquid,
+        "more heat completes melting and warms the liquid");
+  const double hStart = iceBody.enthalpyJ();
+  check(iceBody.addHeat(-100.0) && near(hStart - iceBody.enthalpyJ(), 100.0, 1e-6), "cooling removes exactly the added energy");
+  check(!iceBody.addHeat(std::numeric_limits<double>::quiet_NaN()) && !iceBody.setTemperature(-1.0),
+        "invalid heat or temperature leaves the thermal body unchanged");
+
+  ThermalBody steamBody(Substance::Water, 1.0, 373.15);
+  check(steamBody.phase() == MatterPhase::Gas && steamBody.vaporizedFraction() == 1.0,
+        "water at the boiling point starts as pure gas");
+  const double vaporJPerKg = bulkProperties(Substance::Water, 373.15).latentHeatVaporizationJPerKg;
+  check(steamBody.addHeat(-0.25 * vaporJPerKg) && near(steamBody.temperatureK(), 373.15, 1e-6) &&
+            near(steamBody.vaporizedFraction(), 0.75, 1e-9) && steamBody.phase() == MatterPhase::Gas,
+        "removing a quarter of the vaporization heat condenses 25 percent at 373.15 K");
+
+  ThermalBody copperBody(Substance::Copper, 1.0, 293.15);
+  const double copperH0 = copperBody.enthalpyJ();
+  check(copperBody.addHeat(1000.0) && near(copperBody.enthalpyJ() - copperH0, 1000.0, 1e-6) &&
+            copperBody.temperatureK() > 293.15 && copperBody.temperatureK() < 300.0,
+        "1000 J raises 1 kg of copper by about 2.6 K and conserves enthalpy");
+  const double copperT0 = copperBody.temperatureK();
+  check(copperBody.step(400.0, 10.0, 10.0, 0.0) && copperBody.temperatureK() > copperT0 &&
+            copperBody.temperatureK() < 400.0 && copperBody.enthalpyJ() > copperH0 + 1000.0,
+        "a lumped heat-conductance step warms copper toward ambient");
+  const double copperH1 = copperBody.enthalpyJ();
+  check(!copperBody.step(400.0, -1.0, 10.0) && copperBody.enthalpyJ() == copperH1 &&
+            copperBody.step(400.0, 0.0, 10.0) && copperBody.enthalpyJ() == copperH1,
+        "invalid or zero step time leaves the body unchanged");
+  ThermalBody meltingCopper(Substance::Copper, 1.0, 1357.77);
+  const double cuMelt = bulkProperties(Substance::Copper, 1357.77).latentHeatFusionJPerKg;
+  check(meltingCopper.addHeat(0.5 * cuMelt) && near(meltingCopper.temperatureK(), 1357.77, 1e-6) &&
+            near(meltingCopper.meltedFraction(), 0.5, 1e-9),
+        "copper melts on its latent-heat plateau at 1084.6 C");
+}
+
+void testSandFlowPhysics() {
+  using namespace sandbox;
+  const SandFlowParameters sp = sandFlowParameters(RoomTemperatureK);
+  bool matches = true;
+  for (double s : { 0.0, 0.25, 0.5, 0.75, 1.0 }) {
+    const SandProperties p = sandProperties(RoomTemperatureK, s);
+    matches = matches && near(sandFrictionCoefficient(sp, s), p.frictionCoefficient, 1e-12) &&
+              near(sandBulkDensityKgM3(sp, s), p.bulkDensityKgM3, 1e-9) &&
+              near(sp.capillaryCohesionPa * 4.0 * s * (1.0 - s), p.cohesionPa, 1e-9);
+  }
+  check(matches, "sand flow friction and bulk-density curves match sandProperties at every saturation");
+  check(sp.dryFrictionCoefficient > sp.saturatedFrictionCoefficient && sp.capillaryFrictionCoefficient > 0.2 &&
+            sandFrictionCoefficient(sp, 0.5) > sandFrictionCoefficient(sp, 0.0) &&
+            sandFrictionCoefficient(sp, 0.5) > sandFrictionCoefficient(sp, 1.0) &&
+            near(std::atan(sandFrictionCoefficient(sp, 0.0)) * 180.0 / 3.14159265358979323846, 33.0, 0.5),
+        "capillary water makes damp sand stronger while full saturation lubricates it");
+  check(sp.dryBulkDensityKgM3 > 1550.0 && sp.dryBulkDensityKgM3 < 1650.0 &&
+            sp.saturatedBulkDensityKgM3 > sp.dryBulkDensityKgM3 &&
+            near(sandBulkDensityKgM3(sp, 1.0), sp.saturatedBulkDensityKgM3, 1e-9) &&
+            near(sandBulkDensityKgM3(sp, 0.5), 0.5 * (sp.dryBulkDensityKgM3 + sp.saturatedBulkDensityKgM3), 1e-9),
+        "sand bulk density rises linearly with pore water from the quartz lattice grain density");
+  check(sp.wettingRatePerS > 0.1 && sp.wettingRatePerS < 3.0 && sp.dryingRatePerS > 0.005 &&
+            sp.dryingRatePerS < 0.1 && sp.soakedDryingRatePerS > sp.dryingRatePerS &&
+            sp.wettingRatePerS > sp.dryingRatePerS,
+        "sand gives positive capillary soaking and Darcy drainage rates");
+  const SandFlowParameters frozen = sandFlowParameters(265.0);
+  check(sp.capillaryCohesionPa > 500.0 && sp.capillaryCohesionPa < 4000.0 &&
+            near(sp.capillaryCohesionPa, sandProperties(RoomTemperatureK, 0.5).cohesionPa, 1e-9),
+        "capillary cohesion peaks at half saturation from the water surface tension and grain size");
+  check(frozen.capillaryFrictionCoefficient == 0.0 && frozen.capillaryCohesionPa == 0.0 &&
+            frozen.wettingRatePerS == 0.0 && frozen.dryingRatePerS == 0.0 &&
+            near(frozen.dryFrictionCoefficient, frozen.saturatedFrictionCoefficient, 1e-12) &&
+            near(sandFrictionCoefficient(frozen, 0.5), frozen.dryFrictionCoefficient, 1e-12),
+        "frozen pore water removes capillary cohesion and turns off soaking and drainage");
+
+  // Headless 1D reproduction of sand.comp's conservative slope-exchange law: 64 cells of 5 cm with a heap in the
+  // middle. Every edge exchange is equal and opposite, so the sand volume must never change.
+  const double dx = 0.05;
+  const int n = 64;
+  auto runHeap = [&](double amplitude, double wetness, int steps) {
+    const SandFlowParameters local = sandFlowParameters(RoomTemperatureK);
+    const double stand = sandFrictionCoefficient(local, wetness);
+    std::vector<double> h(n, 1.0), next(n, 1.0);
+    const int centre = n / 2, halfWidth = 16;
+    for (int i = 0; i < n; i++) {
+      const int d = std::abs(i - centre);
+      if (d < halfWidth) h[i] += amplitude * (1.0 - static_cast<double>(d) / halfWidth);
+    }
+    const double before = [&] {
+      double sum = 0.0;
+      for (double v : h) sum += v;
+      return sum;
+    }();
+    for (int step = 0; step < steps; step++) {
+      next = h;
+      for (int i = 0; i < n; i++) {
+        const int j = (i + 1 == n) ? 0 : i + 1;
+        const double diff = h[j] - h[i];
+        const double over = std::max(0.0, std::fabs(diff) - stand * dx);
+        if (over == 0.0) continue;
+        const double give = (diff > 0.0 ? 1.0 : -1.0) * over * 0.09;
+        next[i] += give;
+        next[j] -= give;
+      }
+      h.swap(next);
+    }
+    double after = 0.0, maxSlope = 0.0;
+    for (int i = 0; i < n; i++) {
+      after += h[i];
+      const int j = (i + 1 == n) ? 0 : i + 1;
+      maxSlope = std::max(maxSlope, std::fabs(h[j] - h[i]) / dx);
+    }
+    return std::pair<double, double>{ after - before, maxSlope };
+  };
+  // A 45 degree heap in dry sand relaxes until it is close to the 33 degree angle of repose, and no sand is lost.
+  const std::pair<double, double> dryRelax = runHeap(0.8, 0.0, 12000);
+  check(std::fabs(dryRelax.first) < 1e-9 && dryRelax.second < 0.75 && dryRelax.second > 0.4,
+        "dry sand heap slumps toward its angle of repose and conserves volume");
+  // A 38.7 degree heap stands in damp sand (capillary cohesion) but slumps in dry sand.
+  const std::pair<double, double> dampHold = runHeap(0.6, 0.5, 4000);
+  const std::pair<double, double> dryFall = runHeap(0.6, 0.0, 4000);
+  check(std::fabs(dampHold.first) < 1e-9 && dampHold.second > 0.74 && dryFall.second < 0.75 &&
+            dryFall.second < dampHold.second - 0.05 && std::fabs(dryFall.first) < 1e-9,
+        "damp sand holds a slope steeper than dry sand can stand and both conserve volume");
+  // A shallow 14 degree slope is below every angle of repose and does not move.
+  const std::pair<double, double> flat = runHeap(0.2, 0.0, 1000);
+  check(std::fabs(flat.first) < 1e-9 && flat.second <= 0.251, "a slope below the angle of repose stays still");
+  // Wetness ODE used by sand.comp: soak under water at the derived wetting rate, drain at the derived drying rate.
+  double wet = 0.0;
+  wet = std::min(1.0, wet + 0.5 * sp.wettingRatePerS);
+  const double soaked = wet;
+  wet = std::max(0.0, wet - 10.0 * sp.soakedDryingRatePerS);
+  check(soaked > 0.25 && soaked < 1.0 && wet < soaked && wet >= 0.0,
+        "derived wetting and drainage rates update sand saturation without leaving 0..1");
+  // Erosion shield used by sand.comp: capillary bridges make damp sand harder for moving water to stir and carry.
+  auto shieldAt = [&](double s) {
+    const double rho = sandBulkDensityKgM3(sp, s);
+    const double cohesion = sp.capillaryCohesionPa * 4.0 * s * (1.0 - s);
+    return 1.0 / (1.0 + cohesion / (rho * 9.80665 * 0.05));
+  };
+  check(shieldAt(0.5) < 0.5 * shieldAt(0.0) && near(shieldAt(0.0), 1.0, 1e-12) &&
+            near(shieldAt(1.0), 1.0, 1e-12),
+        "capillary cohesion strongly shields damp sand from water erosion but not dry or soaked sand");
+}
+
+void testWaterFlowPhysics() {
+  using namespace sandbox;
+  const WaterFlowParameters w1 = waterFlowParameters(274.15);
+  const WaterFlowParameters w4 = waterFlowParameters(277.13);
+  const WaterFlowParameters w20 = waterFlowParameters(RoomTemperatureK);
+  const WaterFlowParameters w60 = waterFlowParameters(333.15);
+  check(w4.phase == MatterPhase::Liquid && w4.densityKgM3 > w1.densityKgM3 && w4.densityKgM3 > w20.densityKgM3 &&
+            near(w4.densityKgM3, 1000.0, 1.0),
+        "liquid water density peaks near 4 C and is lower at 1 C and 20 C");
+  const WaterFlowParameters curve = waterFlowParameters(RoomTemperatureK);
+  check(near(waterCurveDensityKgM3(curve, 277.13), w4.densityKgM3, 0.05) &&
+            near(waterCurveDensityKgM3(curve, 274.15), w1.densityKgM3, 0.2) &&
+            near(waterCurveDensityKgM3(curve, 293.15), w20.densityKgM3, 0.05) &&
+            waterCurveDensityKgM3(curve, 277.13) > waterCurveDensityKgM3(curve, 274.15) &&
+            waterCurveDensityKgM3(curve, 277.13) > waterCurveDensityKgM3(curve, 293.15),
+        "shader density curve matches the water model and has its maximum near 4 C");
+  check(near(w20.viscosityPaS, 1.002e-3, 2.5e-4) && w1.viscosityPaS > 1.4 * w20.viscosityPaS &&
+            w60.viscosityPaS < 0.7 * w20.viscosityPaS && w1.surfaceTensionNPerM > w20.surfaceTensionNPerM &&
+            w20.surfaceTensionNPerM > w60.surfaceTensionNPerM,
+        "water viscosity and surface tension rise as water cools toward freezing");
+  const WaterFlowParameters ice = waterFlowParameters(265.0);
+  check(ice.phase == MatterPhase::Solid && waterFlowParameters(400.0).phase == MatterPhase::Gas &&
+            ice.iceDensityKgM3 > 890.0 && ice.iceDensityKgM3 < 930.0 && ice.iceExpansionRatio > 1.08 &&
+            ice.iceExpansionRatio < 1.10 && near(w4.densityKgM3 / ice.iceDensityKgM3, ice.iceExpansionRatio, 1e-3),
+        "ice Ih is about 9 percent less dense than liquid water and expands on freezing");
+  check(ice.freezeRatePerS > 0.2 && ice.meltRatePerS == 0.0 && w20.freezeRatePerS == 0.0 &&
+            w20.meltRatePerS > 0.0 && near(ice.latentHeatFusionJPerKg, 333500.0, 1500.0) &&
+            near(waterFlowParameters(273.15).meltingPointK, 273.15, 1e-6) &&
+            near(waterFlowParameters(273.15).boilingPointK, 373.15, 1e-6),
+        "water freezes below its melting point, melts above it, and carries the model latent heat");
+  // Ice floats because its density is lower: the mass ratio rho_ice / rho_water gives the submerged fraction.
+  check(near(ice.iceDensityKgM3 / w4.densityKgM3, 0.92, 0.01),
+        "ice Ih floats with about 8 percent of its volume above water");
+  // Headless reproduction of water.comp's bottom-friction damping: cold, more viscous water slows faster.
+  auto damped = [&](double temperatureK) {
+    const WaterFlowParameters p = waterFlowParameters(temperatureK);
+    const double ratio = p.viscosityPaS / p.referenceViscosityPaS;
+    double u = 1.0;
+    const double dt = 1.0 / 240.0, g = 9.80665, h = 0.05, sp = 1.0;
+    for (int i = 0; i < 240; i++)
+      u /= 1.0 + dt * g * 0.00035 * ratio * sp / std::pow(std::max(h, 2e-3), 4.0 / 3.0);
+    return u;
+  };
+  const double uCold = damped(274.15), uRoom = damped(293.15), uHot = damped(333.15);
+  check(uCold < uRoom && uRoom < uHot && uHot > 0.5 && uCold > 0.0,
+        "viscosity-derived bottom friction damps cold water more and hot water less");
+}
+
 }  // namespace
 
 int main() {
@@ -1495,6 +1852,9 @@ int main() {
   testRubbleBridgeEdits();
   testRubbleVolumeRoundTrip();
   testBrushDigRecords();
+  testMaterialPhysics();
+  testSandFlowPhysics();
+  testWaterFlowPhysics();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

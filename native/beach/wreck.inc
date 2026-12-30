@@ -83,9 +83,27 @@ void Game::wrecksOn(float dt) {
   for (S::Piece& p : s.pieces)
     for (S::Piece::Cut& c : p.cut) c.hot = std::max(0.f, c.hot - dt);
   std::vector<S::Wreck> burst;
+  const bool fields = fieldsOn();
   for (S::Wreck& o : s.wrecks) {
     o.age += dt;
     for (S::Piece::Cut& c : o.cut) c.hot = std::max(0.f, c.hot - dt);
+    float fall = 1;
+    Vec3 blown{};
+    if (fields) {
+      const float light = o.whole ? 0.12f : o.item == S::STONE ? 0.10f : o.item == S::LOG ? 0.25f : 0.5f;
+      bool inside = false;
+      blown = fieldAt(o.p, o.v, light, fall, inside);
+      if (inside) {
+        o.age = 1e9f;
+        continue;
+      }
+      if (fall < 0.99f || dot3(blown, blown) > 9) {  // what lay still is picked up
+        if (o.rests) o.v = add(o.v, { any(-0.1f, 0.1f), 0.1f, any(-0.1f, 0.1f) }), o.w = { any(-1, 1), any(-1, 1), any(-1, 1) };
+        o.rests = false;
+        o.calm = 0;
+        o.age = std::min(o.age, 10.f);
+      }
+    }
     if (o.rests) continue;
     const bool floats = o.item != S::STONE && !planet::body;
     const int steps = leng(o.v) > 6 || leng(o.w) > 8 ? 3 : 2;
@@ -102,7 +120,11 @@ void Game::wrecksOn(float dt) {
     const float floor_ = standing(o.p.x, o.p.z, o.p.y);
     const Vec3 slope = unit({ -o.sx, 1, -o.sz });
     for (int k = 0; k < steps; k++) {
-      o.v.y -= g * h;
+      o.v.y -= g * fall * h;
+      if (fields) {
+        o.v = add(o.v, blown, h);
+        if (const float l = leng(o.v); l > 45) o.v = add({}, o.v, 45 / l);
+      }
       const float drag = 1 / (1 + 0.02f * leng(o.v) * h);
       o.v = add({}, o.v, drag);
       const float in_ = !planet::body ? std::clamp((level - o.p.y) / (2 * o.h.y) + 0.5f, 0.f, 1.f) : 0.f;
@@ -178,12 +200,13 @@ void Game::wrecksOn(float dt) {
       }
 }
 
-// What a blast at p does to what somebody built, and to what lies about. R: as blastSeen counts
-void Game::blastBuilt(Vec3 p, float R) {
+// What a blast at p does to what somebody built, and to what lies about. R: as blastSeen counts. push: how fast the parts fly
+// off, below zero: as from a blast
+void Game::blastBuilt(Vec3 p, float R, float push) {
   using S = Survival;
   if (!surv || surv->inCave || planet::body) return;
   S& s = *surv;
-  const float push = std::min(24.f, 5 + 3.2f * R);
+  if (push < 0) push = std::min(24.f, 5 + 3.2f * R);
   auto hit = [&](Vec3 at, float turn, float mid, Vec3 box, int shape) {
     float u, v;
     inAxes(at, turn, p, u, v);

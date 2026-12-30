@@ -590,6 +590,62 @@ void forDlss(ivec2 o) {
   imageStore(motion, o, vec4((was - x) * low, 0.0, 0.0));
 }
 
+// Where the light of this place in the window comes from. A black hole bends what is seen past it, and the front of a blast is a
+// shell of dense air that acts as a lens at its rim. A, B: as in powers.glsl
+vec2 bent(vec2 uv) {
+  int n = int(pc.g.powN.y);
+  if (n < 1) return uv;
+  vec2 s = uv * 2.0 - 1.0, t = vec2(s.x / pc.g.fx, -s.y / pc.g.fy), move = vec2(0.0);
+  for (int i = 0; i < n; i++) {
+    vec4 A = pc.g.powA[i], B = pc.g.powB[i];
+    int kind = int(A.w);
+    if (kind != 1 && kind != 20 && kind != 25) continue;
+    vec3 rel = A.xyz - pc.g.cam;
+    float z = dot(rel, pc.g.fwd), R = B.x;
+    if (z < 0.3) continue;
+    vec2 c = vec2(dot(rel, pc.g.right), dot(rel, pc.g.up)) / z, off = t - c;
+    float l = max(length(off), 1e-4), b = l * z;
+    if (kind == 1) {
+      if (b < 3.0 * R || b > 12.0 * R || depthAt(uv) < z) continue;
+      // no nearer to the hole than its disc of light, which is drawn bent already
+      float on = min(1.0, min(B.z * 1.5, max(0.0, B.w - B.z)));
+      move -= off / l * on * min(0.75 * R / b * smoothstep(12.0 * R, 4.0 * R, b), 0.62 * (b - 3.0 * R) / z);
+    } else {
+      float big = kind == 25 ? 1.0 : 0.0, r = 1.5 * R + mix(34.0, 60.0, big) * B.z, w = 0.10 * r + 0.35,
+            on = mix(0.020 * min(1.0, R), 0.034, big) * exp(-mix(5.0, 1.9, big) * B.z);
+      if (on < 0.0008 || length(rel) < r || abs(b - r) > 3.0 * w || depthAt(uv) < z - 0.5 * r) continue;
+      float q = (b - r) / w;
+      move += off / l * on * q * exp(1.0 - q * q);
+    }
+  }
+  t += move;
+  return clamp(vec2(t.x * pc.g.fx, -t.y * pc.g.fy) * 0.5 + 0.5, 0.0, 1.0);
+}
+
+// The jump to another star: the picture is drawn out from its middle, stars become lines, and it ends in white. on: 0 to 1
+vec3 jumping(ivec2 o, ivec2 e, vec3 q, float on) {
+  vec2 mid = 0.5 * vec2(e), v = vec2(o) - mid;
+  float r = length(v) / mid.y, fast = on * on;
+  vec3 sum = q;
+  float ws = 1.0, jit = hash3(o, 7).x;
+  for (int k = 1; k < 9; k++) {  // more of what lay nearer to the middle
+    float f = 1.0 - 0.55 * fast * (float(k) - jit) / 8.0, w = 1.0 - 0.08 * float(k);
+    sum += w * imageLoad(after, clamp(ivec2(mid + v * f), ivec2(0), e)).rgb;
+    ws += w;
+  }
+  q = sum / ws;
+  float turn = bearing(v.y, v.x) * 0.15915494 + 0.5;
+  for (int k = 0; k < 3; k++) {  // three rings of lines, each star on a way of its own
+    float many = 110.0 + 90.0 * float(k), a = turn * many, c = floor(a);
+    vec3 h = hash3(ivec2(int(c), k), 311);
+    float z = fract(h.x + pc.g.time * (0.5 + 1.6 * fast) * (0.5 + h.y)), at = z * z * 2.2, len = 0.02 + 0.9 * fast * at,
+          wide = 0.10 + 0.25 * h.z, line = smoothstep(wide, 0.0, abs(fract(a) - 0.5)) * smoothstep(at - len, at, r) * smoothstep(at + 0.02, at, r);
+    q += line * smoothstep(0.02, 0.25, on) * 1.4 * mix(vec3(0.45, 0.65, 1.0), vec3(1.0, 0.92, 0.80), h.y) * smoothstep(0.02, 0.3, r);
+  }
+  q += vec3(0.25, 0.45, 1.0) * 0.5 * fast * exp(-3.0 * r);
+  return min(mix(q, vec3(1.0), smoothstep(0.86, 1.0, on)), 1.0);
+}
+
 void main() {
   if (pc.k == 4u) {
     forDlss(ivec2(gl_GlobalInvocationID.xy));
@@ -608,7 +664,10 @@ void main() {
   vec2 low = pc.g.res.xy, full = pc.g.res.zw;
   if (o.x >= int(full.x) || o.y >= int(full.y)) return;
   if (pc.k == 1u) {
-    ivec2 e = ivec2(full) - 1;
+    ivec2 e = ivec2(full) - 1, to = o;
+    vec2 here = (vec2(o) + 0.5) / full, from = bent(here) * full - 0.5;
+    bool lens = distance(from, vec2(o)) > 0.3;
+    if (lens) o = clamp(ivec2(floor(from + 0.5)), ivec2(0), e);
     vec3 c = imageLoad(after, o).rgb, n = imageLoad(after, ivec2(o.x, max(o.y - 1, 0))).rgb,
          s = imageLoad(after, ivec2(o.x, min(o.y + 1, e.y))).rgb, w = imageLoad(after, ivec2(max(o.x - 1, 0), o.y)).rgb,
          r = imageLoad(after, ivec2(min(o.x + 1, e.x), o.y)).rgb;
@@ -631,6 +690,12 @@ void main() {
       float kd = 0.11 * clamp(pc.g.lens.z, 0.0, 2.0) * near * sharp;
       if (kd > 0.001) q = clamp(q + kd * (q - 0.25 * (n + s + w + r)), 0.0, 1.0);
     }
+    if (lens) {
+      ivec2 i = ivec2(floor(from));
+      vec2 f = from - vec2(i);
+      q = mix(mix(imageLoad(after, clamp(i, ivec2(0), e)).rgb, imageLoad(after, clamp(i + ivec2(1, 0), ivec2(0), e)).rgb, f.x),
+              mix(imageLoad(after, clamp(i + ivec2(0, 1), ivec2(0), e)).rgb, imageLoad(after, clamp(i + 1, ivec2(0), e)).rgb, f.x), f.y);
+    }
     if (pc.g.lens.x > 0.0) q = throughLens(o, q);
     vec2 y = (vec2(o) + 0.5) / full;
     if (pc.g.opt[9].x > 0.0) {
@@ -644,20 +709,8 @@ void main() {
       vec3 tint = sunlightOf();
       q += (1.0 - q) * tint * min(ray * 0.55, 0.6);
     }
-    if (pc.g.gone.w > 0.001) {  // falling through the air faster than it can get out of the way: it glows in front of you
-      float hot = pc.g.gone.w, t = pc.g.time;
-      vec2 v = (y - 0.5) * vec2(full.x / full.y, 1.0);
-      float r = length(v), a = bearing(v.y, v.x), run = 7.0 * t;
-      vec2 e = vec2(cos(a), sin(a));
-      // the gas streams from the middle of the picture past you, in threads
-      float thread = 0.6 * vnoise(vec2(e.x * 9.0 + e.y * 5.0 + 20.0, 2.2 * log(r + 0.03) - run)) +
-                     0.4 * vnoise(vec2(e.y * 21.0 - e.x * 13.0 + 50.0, 4.5 * log(r + 0.03) - 1.9 * run)),
-            sheet = smoothstep(0.62 - 0.52 * hot, 1.05, r + 0.55 * (thread - 0.45)), k = clamp(sheet * (0.35 + 1.3 * thread) * (0.35 + 1.1 * hot), 0.0, 1.0);
-      vec3 c = mix(vec3(0.80, 0.16, 0.03), mix(vec3(1.0, 0.55, 0.18), vec3(0.92, 0.80, 1.0), smoothstep(0.55, 1.0, hot * (0.6 + 0.6 * thread))),
-                   smoothstep(0.15, 0.75, k));
-      q = 1.0 - (1.0 - q) * (1.0 - c * k) * (1.0 - vec3(0.30, 0.10, 0.04) * hot);
-    }
-    imageStore(shown, o, vec4(q, 1.0));
+    if (fract(pc.g.gone.w) > 0.004) q = jumping(to, e, q, fract(pc.g.gone.w));
+    imageStore(shown, to, vec4(q, 1.0));
     return;
   }
   vec2 x = (vec2(o) + 0.5) / full, at = x * low + pc.g.jit.xy, toFull = full / low;

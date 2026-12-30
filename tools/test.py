@@ -1,7 +1,7 @@
 """Runs the game's own tests, one at a time and never beside a game that is being played.
 
 Usage: python tools/test.py [--exe NAME] WHAT
-  look SECONDS WORDS...   one test, such as: look 200 terrain survival curios stones. Tells its log (docs/terrain.txt) and
+  look SECONDS WORDS...   one test, such as: look 200 terrain survival curios stones. Tells its log (docs/terrain.txt, powers.txt) and
                           makes half-size copies of its pictures in docs/small. Stops after SECONDS
   menu                    every control of the start menu
   speed [vulkan dx12 opengl]   frames a second at every quality; without a name all three, one after the other
@@ -54,8 +54,9 @@ def run(exe, seconds, report, *args):
 
 def look(exe, seconds, *words):
     since = time.time()
-    good = run(exe, int(seconds), 'terrain.txt', '--beach-shot', *words)
-    log = text('terrain.txt')
+    report = 'powers.txt' if 'powers' in words else 'terrain.txt'
+    good = run(exe, int(seconds), report, '--beach-shot', *words)
+    log = text(report)
     print(log)
     try: from PIL import Image
     except ImportError: Image = None

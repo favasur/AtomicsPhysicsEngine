@@ -49,6 +49,7 @@
     /* INVERT */ "Flips the up and down direction of the mouse.",
     /* SHAKE */ "How much the camera shakes from blasts and other shocks. Zero turns the shake off.",
     /* SHOWFPS */ "Shows the frame rate on the screen.",
+    /* MARKS */ "A ring on the ground where you dig or pour, as wide as the hole or the heap. Also shows how far a power reaches and where a nuke comes down.",
     /* UISIZE */ "How big the menus and letters are.",
     /* WEATHER */ "The sky: changes by itself, or stays clear, cloudy, rainy or stormy.",
     /* WIND */ "How hard the wind blows. One is normal. Zero is still air.",

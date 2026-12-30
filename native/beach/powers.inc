@@ -231,6 +231,11 @@ void Game::blastSeen(Vec3 p, float s) {
     start(MUSHROOM, p, 1.5f * R, s, 13);
     start(FIREBALL, { p.x, p.y + 0.4f * R, p.z }, 1.3f * R, s, 4);
     flashT = 0;
+    if (s > 30) {
+      if (!mute) sound.thunder = loud();
+      rumble = 2.5f;
+      if (std::hypot(p.x - eye.x, p.z - eye.z) < 120) hitStop = 0.14f;
+    }
   }
   const bool air = planet::body != 1 && planet::body != planet::ROCK || bubble;
   if (!bubble && s > 0.8f && p.y - float(groundAt(p.x, p.z)) < 1.2f * R && p.y > -W.datum - 0.5) {
@@ -519,6 +524,7 @@ void Game::use(int P, bool press, float dt) {
     case FREEZE:
       if (press) {
         frozen = !frozen;
+        sound.ice = 0.3f * loud();
         tell(frozen ? "Time stands still" : "Time goes on", 2);
       }
       return;
@@ -563,6 +569,7 @@ void Game::use(int P, bool press, float dt) {
       if ((shotIn -= dt) <= 0 && spawn[3] == 0) {
         shotIn = 0.11f;
         toss(1, any(0.09f, 0.14f), 26 / std::max(0.2f, set_[Settings::THROW]));
+        sound.thud = 0.35f * loud();
       }
       return;
     case GROW:
@@ -590,6 +597,14 @@ void Game::use(int P, bool press, float dt) {
     return;
   }
   Vec3 p = spot();
+  picked = std::max(picked, 3.f);  // the ring stays a while where it was used
+  switch (P) {  // what you hear of it; the others are heard by what they do
+    case CANBOMB: case CRATEBOMB: case CLUSTER: case DEPTHS: sound.thud = 0.3f * loud(); break;
+    case IMPLODE: case BLACKHOLE: case TWISTER: case AIRSTRIKE: case ONEMETEOR: case SHOWER: case ORBITAL: sound.hiss = 0.5f * loud(); break;
+    case RAISE: case SINK: case ERUPT: case SHAKEN: sound.rock = 0.8f * loud(); break;
+    case SPOUT: case FLOODED: case DRAINED: case SPIN: case PART: sound.splash = 0.6f * loud(); break;
+    case ZEROG: case FLIPG: case DOME: sound.ice = 0.25f * loud(); break;
+  }
   switch (P) {
     case CANBOMB: bomb(4, sizes[4], 9, 0, 2, 1.1f); break;
     case CRATEBOMB: bomb(3, 0.2f, 7, 0, 5, 2.4f); break;
@@ -605,7 +620,8 @@ void Game::use(int P, bool press, float dt) {
         p = { eye.x + flat.x * 14, 0, eye.z + flat.z * 14 };
         p.y = groundAt(p.x, p.z);
       }
-      meteor(p, 36, 0.35f, 0, { -flat.x * 4, 70, -flat.z * 4 });
+      meteor(p, 36, 0.35f, 0, { -flat.x * 7, 120, -flat.z * 7 });
+      sound.hiss = 0.7f * loud();
       tell("Incoming", 2);
       break;
     case AIRSTRIKE:
@@ -712,6 +728,7 @@ void Game::powers(float dt) {
   picked -= dt;
   skyFlash *= std::exp(-1.6f * dt);
   rumble -= dt;
+  hitStop -= dt;
   const float t = std::min(dt, 0.05f) * timeRate();
   if (!editing && !menuOpen) {
     if (in.hit['O']) {
@@ -742,6 +759,13 @@ void Game::powers(float dt) {
   }
   swingIn = std::max(0.f, swingIn - (using_ ? 0 : dt));
   if (!playable()) return;
+  ravage(t);
+  if (!fuses.empty() && t > 0 && (tickIn -= t) <= 0) {  // the next bomb ticks, faster and faster
+    double left = 9;
+    for (const Fuse& f : fuses) left = std::min(left, f.at - beach.simTime);
+    tickIn = std::clamp(0.2f * (float)left, 0.07f, 0.5f);
+    sound.clang = 0.10f * loud();
+  }
   for (size_t i = 0; i < fuses.size(); i++)
     if (beach.simTime >= fuses[i].at) {  // one a frame
       const Fuse f = fuses[i];
@@ -790,6 +814,52 @@ void Game::powers(float dt) {
   }
 }
 
+// ---- rings that lie on the ground: where you dig and how wide, how far the chosen power reaches, where something comes down
+void Game::marks(std::vector<Effect>& list, float dt) {
+  markFor = markWide > 0 && brush != markWide ? 1.5f : std::max(0.f, markFor - dt);
+  markWide = brush;
+  if (!set_.on(Settings::MARKS) || editing || menuOpen || dive.on || !(in.look || testing)) return;
+  auto ring = [&](Vec3 p, float R, Vec3 c, float near_ = 0, bool look = false) {
+    if (list.size() < 22 && R > 0) list.push_back({ MARK, p, R, near_, 0, 1, c, {}, look ? 1.f : 0.f, 0 });
+  };
+  const Vec3 PALE{ 1, 0.96f, 0.86f }, BLUE{ 0.35f, 0.85f, 1 }, VIOLET{ 0.62f, 0.16f, 1 }, RED{ 1, 0.07f, 0.02f };
+  if (surv && surv->inCave) {  // the pickaxe, on whatever wall it would hit
+    Vec3 at;
+    int what;
+    if (surv->hand < 0) return;
+    const Survival::Tool t = Survival::tool(surv->hand);
+    if (t.mine > 0 && blocked(surv->caveEye, add(surv->caveEye, fwd(), t.reach), at, what)) ring(at, 0.36f * (0.88f + 0.12f * t.mine), PALE);
+    return;
+  }
+  if (!playable()) return;
+  for (const Effect& e : fx)  // it comes down there, and the inner ring closes until it does
+    if (e.kind == METEOR && e.blow >= 3)
+      ring(add(e.p, e.v, e.life - std::max(e.age, 0.f)), 1.15f * std::pow(e.blow, 0.6f), RED, std::clamp(e.age / e.life, 0.01f, 1.f));
+  if (bubble || plays()) return;
+  if (picked > 0) {
+    static constexpr struct {
+      int p;
+      float R;
+    } REACH[] = { { IMPLODE, 2 },  { NUKE, 9.9f }, { ONEMETEOR, 2.3f }, { SHOWER, 9 }, { THUNDER, 1.1f }, { ORBITAL, 1.2f }, { BLACKHOLE, 5 },
+                  { TWISTER, 5 },  { ZEROG, 6 },   { FLIPG, 5 },        { RAISE, 3.6f }, { SINK, 3.2f },  { ERUPT, 4.5f },   { SPOUT, 1.2f },
+                  { FLOODED, 6 },  { DRAINED, 7 }, { SPIN, 6 } };
+    for (const auto& o : REACH)
+      if (o.p == power) ring(power == NUKE ? spot(15, 17) : spot(), o.R, VIOLET);  // sand and grass have neither this colour
+  }
+  const float *hit = beach.stateAt(0), *over = beach.stateAt(18);
+  if (hit[3] < 0.5f || etchMode > 0) return;
+  const Vec3 at{ hit[0], hit[1], hit[2] };
+  const float far_ = std::hypot(at.x - eye.x, std::hypot(at.y - eye.y, at.z - eye.z));
+  if (sandboxOn) {
+    if (far_ < 6) ring(at, (float)sandbox::DigRadius, PALE, 0, true);
+  } else if (shovel) {
+    if (far_ < 2.7f && load == 0) ring(at, BITE, PALE, 0, true);
+  } else if (!held) {
+    if (tool[0] > 0 || markFor > 0 && !fly) ring(at, brush, BLUE, 0, true);
+    if (tool[0] <= 0 && far_ < 3.6f && over[3] < 1.5f) ring(at, std::clamp(0.18f * brush / 0.35f, 0.075f, 0.34f), PALE, 0, true);
+  }
+}
+
 // ---- for the card: those that act first, then what is only seen
 void Game::powerNumbers(Globals& g, float dt) {
   std::vector<Effect> list;
@@ -814,8 +884,11 @@ void Game::powerNumbers(Globals& g, float dt) {
       g.boom[3] = w;
     }
     for (int acting = 1; acting >= 0; acting--) {
+      auto one = [&](const Effect* e) { return e->age >= 0 && (e->kind < FIREBALL) == (acting == 1); };
+      // when there are too many, the farthest are left out
+      int over = (int)std::count_if(seen.begin(), seen.end(), one) - ((acting ? 16 : 18) - (int)list.size());
       for (auto* e : seen)
-        if (e->age >= 0 && (e->kind < FIREBALL) == (acting == 1) && list.size() < (acting ? 16u : 18u)) list.push_back(*e);
+        if (one(e) && over-- <= 0) list.push_back(*e);
       if (acting && tractor) list.push_back({ PULLED, add(eye, d, 4.2f), 13, 1, 1, 2, {}, {}, 0, 0 });
       if (acting) g.powN[0] = (float)list.size();
     }
@@ -825,12 +898,13 @@ void Game::powerNumbers(Globals& g, float dt) {
     }
     if (rayOn) list.push_back(ray);
   }
+  marks(list, dt);
   if (etchMode == 2) {
     const float far_ = playable() && s[3] > 0.5f ? std::hypot(s[0] - eye.x, std::hypot(s[1] - eye.y, s[2] - eye.z)) : 120.f;
     beamFar = far_;
     for (int k = -1; k < 2; k += 2)
       list.push_back(
-          { BEAM, add(add(add(eye, r, 0.07f * k), u, -0.055f), d, 0.1f), 0.008f, 0, 0.5f, 1, add(eye, d, far_), {}, 0, 0 });
+          { BEAM, add(add(add(eye, r, 0.07f * k), u, -0.055f), d, 0.1f), 0.006f, 0, 0.5f, 1, add(eye, d, far_), {}, 0, 0 });
   }
   beamBuilt(dt, beamFar);
   beamRocks(dt);
@@ -871,7 +945,7 @@ void Game::powerNumbers(Globals& g, float dt) {
   g.gone[0] = l.on ? std::max(l.age, 0.001f) : 0;
   g.gone[1] = l.seed;
   g.gone[2] = skyFlash;
-  g.gone[3] = beach.entryGlow;
+  g.gone[3] = std::floor(away() ? star_.heat : 0) + 0.99f * star_.warp;  // the sun of another star, and the jump there
   rockNumbers();
 }
 
@@ -908,9 +982,10 @@ void Game::powerPage() {
 }
 
 void Game::powerPanels(int w, int h) {
+  if (frozen && !dive.on) ui.rect(0, 0, (float)w, (float)h, 0.35f, 0.60f, 1, 0.07f);  // you see that time stands still
   if (toldFor > 0) {
     const float x = (w - ui.textW(told)) / 2.f, y = h * 0.16f;
-    ui.chip(x - 10, y - 5, ui.textW(told) + 20.f, ui.lineH + 10.f, 0.75f);
+    ui.chip(x - 10, y - 5, ui.textW(told) + 20.f, ui.lineH + 10.f, 0.75f * std::clamp(toldFor * 2, 0.f, 1.f));
     ui.text(x, y, told, 1, 1, 1, std::clamp(toldFor * 2, 0.f, 1.f));
   }
   char t[260];

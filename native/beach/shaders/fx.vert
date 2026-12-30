@@ -15,6 +15,7 @@ void main() {
   vec2 q = vec2(k == 1 || k == 2 || k == 4 ? 1.0 : -1.0, k == 2 || k == 4 || k == 5 ? 1.0 : -1.0);
   vQ = q;
   vI = i;
+  if (kind == 29 && C.w > 0.5) A.xyz = pc.g.ST.d[0].xyz;  // where you look in this very picture, not in the last one
   vP = A.xyz;
   gl_Position = vec4(0, 0, 0, 1);
   if (B.z < 0.0) return;
@@ -25,9 +26,9 @@ void main() {
     if (za < 0.12) a = mix(a, b, (0.12 - za) / (zb - za));
     else if (zb < 0.12) b = mix(b, a, (0.12 - zb) / (za - zb));
     vec3 m = q.y < 0.0 ? a : b, side = normalize(cross(b - a, m) + 1e-6);
-    float w = B.x * (kind == 22 ? 4.0 : kind == 23 ? 1.0 : 2.6), least = 2.5 * length(m) / (pc.g.fy * pc.g.res.y);
+    float w = B.x * (kind == 22 ? 4.0 : kind == 23 ? 1.0 : 2.6), least = (kind == 22 && B.y < 0.5 ? 4.5 : 2.5) * length(m) / (pc.g.fy * pc.g.res.y);
     if (kind == 24 && q.y < 0.0) m += normalize(a - b) * w;
-    vP = pc.g.cam + m + side * q.x * max(kind == 22 ? min(w, 0.018 * length(m)) : w, least);
+    vP = pc.g.cam + m + side * q.x * max(kind == 22 ? min(w, (B.y < 0.5 ? 0.0105 : 0.018) * length(m)) : w, least);
     vec3 e = vP - pc.g.cam;
     gl_Position = shifted(vec4(dot(e, pc.g.right) * pc.g.fx, -dot(e, pc.g.up) * pc.g.fy, 0.015, dot(e, pc.g.fwd)));
     return;
@@ -37,6 +38,7 @@ void main() {
                      : kind >= 4 && kind <= 6 ? 1.03 * R
                      : kind == 21             ? R * (1.0 + 9.0 * B.z / B.w)
                      : kind == 26             ? R
+                     : kind == 29             ? 1.15 * R + 0.02
                                               : 0.0;
   vec3 c = A.xyz + vec3(0, kind == 2 ? 2.2 * R : 0.0, 0);
   if (kind == 20 || kind == 25 || kind == 27 || kind == 28) {

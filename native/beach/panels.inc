@@ -114,7 +114,10 @@ void Game::panels() {
     ui.chip(6, 14.f + ui.lineH + 8, ui.textW(t) + 14.f, ui.lineH + 8.f, 0.6f);
     ui.text(13, 18.f + ui.lineH + 8, t, 0.9f, 0.96f, 1.0f);
   }
-  if (!editing && inSpace) marker(W, H);
+  if (!editing && inSpace) {
+    starMarks(W, H);
+    marker(W, H);
+  }
   if (!plays() && !prompt.empty() && !editing && !menuOpen) {  // a door, a chair (homestead.inc)
     ui.chip(W / 2.f - ui.textW(prompt.c_str()) / 2.f - 10, H / 2.f + 25, ui.textW(prompt.c_str()) + 20.f, ui.lineH + 9.f, 0.7f);
     ui.text(W / 2.f - ui.textW(prompt.c_str()) / 2.f, H / 2.f + 30, prompt.c_str(), 1, 1, 1);
@@ -142,7 +145,7 @@ void Game::panels() {
     const char* s =
         shovel ? (load > 0 ? "LMB tip the sand out   RMB fling it   E put the shovel down"
                            : "LMB scoop sand   E put the shovel down")
-               : "LMB take clump   Shift+LMB + wheel reshape   RMB pile   E pick up   Ctrl crouch   Delete editor   Esc settings";
+               : "Y use your power   Tab all powers   F fly   LMB dig   RMB pour   Wheel size   E pick up   Delete editor   Esc settings";
     const float a = std::clamp(hint, 0.f, 1.f);
     if (a > 0 && !hasStick()) {
       ui.chip(6, H - ui.lineH - 12.f, ui.textW(s) + 12.f, ui.lineH + 8.f, 0.45f * a);

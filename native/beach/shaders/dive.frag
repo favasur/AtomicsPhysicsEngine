@@ -665,6 +665,8 @@ vec3 backdrop(vec3 d) {
   float up = 0.5 + 0.5 * d.y;
   if (scene >= NUCLEUS) return mix(vec3(0.004, 0.005, 0.012), vec3(0.016, 0.014, 0.034), up);
   if (scene == ATOM) return vec3(0.004, 0.007, 0.008);
+  if (scene == LATTICE && (kind == STONE_ || kind == SAND_))
+    return mix(vec3(0.0025, 0.0045, 0.010), vec3(0.006, 0.012, 0.022), up);
   if (kind == PLANT)
     return scene == PROTEIN   ? mix(vec3(0.008, 0.016, 0.008), vec3(0.075, 0.120, 0.060), up * up)
            : scene == OUTSIDE ? mix(vec3(0.03, 0.045, 0.012), vec3(0.24, 0.32, 0.13), up)
@@ -696,6 +698,127 @@ vec3 lightOf(vec3 at, vec3 d, vec3 n, Matter m, vec3 back) {
   return 0.52 * col;
 }
 
+// ---- alpha-quartz, as a cloud of where its electrons may be. Its cell has a = 4.9134 A and c = 5.4052 A, with three
+// silicon and six oxygen atoms: corner-sharing SiO4 tetrahedra wound into helical chains, leaving open six-sided channels
+// along the c axis. Silicon sits at the origin. Coordinates below are in A, with c along the scene's up axis.
+const float QA = 4.9134, QC = 5.4052, QSQ3 = 0.8660254, QBOND = 1.608;
+const float QINV_A = 1.0 / QA, QINV_B = 1.0 / (QA * QSQ3), QINV_C = 1.0 / QC;
+
+vec3 hueCol(float h, float s) {  // a phase shown only as colour: hue turns, brightness stays
+  vec3 c = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return mix(vec3(1.0), c, s);
+}
+
+// thermal vibration: a periodic displacement field of the cell (A), so every copy of an atom moves the same way and every
+// Si-O-Si bridge bends and stretches with it
+vec3 phononF(vec3 F) {
+  vec3 w = 6.2831853 * fract(F);
+  float t = seconds * 6.0, A = 0.075 * 0.70;
+  return A * vec3(0.60 * sin(w.x + 1.3 * t + 0.4) + 0.36 * sin(w.y - w.x + 2.1 * t + 1.7) + 0.30 * sin(w.z + 1.7 * t + 4.0) +
+                      0.22 * sin(w.x + w.y + w.z + 2.9 * t),
+                  0.60 * sin(w.y + 1.9 * t + 2.2) + 0.36 * sin(w.z - w.y + 2.6 * t + 0.3) + 0.30 * sin(w.x + 2.3 * t + 5.1) +
+                      0.22 * sin(w.x - w.y + w.z + 3.3 * t + 1.0),
+                  0.60 * sin(w.z + 1.5 * t + 3.1) + 0.36 * sin(w.x - w.z + 2.9 * t + 2.4) + 0.30 * sin(w.y + 2.0 * t + 0.8) +
+                      0.22 * sin(w.x + w.y - w.z + 3.7 * t + 5.0));
+}
+
+// the clumpy, sparkling dust an electron cloud is drawn with: about 0.24 to 3, snaking slowly inside the cloud
+float quartzGrain(vec3 C, float seed) {
+  vec3 o1 = vec3(seed * 3.17 + 5.0, seed * 1.31 + 9.0, seed * 2.23 + 13.0),
+       o2 = vec3(seed * 1.73 + 31.0, seed * 2.61 + 17.0, seed * 0.93 + 23.0), dr = vec3(0.14, 0.09, -0.07) * seconds;
+  float a = n3(C * 10.0 + o1 + dr), b = n3(C * 30.0 + o2 - dr * 0.6), clump = smoothstep(0.36, 0.78, a),
+        dust = smoothstep(0.28, 0.82, b), spark = max(b - 0.62, 0.0) / 0.38,
+        g = (0.16 + 1.05 * clump) * (0.24 + 0.68 * dust + 1.4 * spark * spark);
+  return 0.2 + g;
+}
+
+vec3 quartzView(vec3 from, vec3 d, vec3 back) {
+  const float SQRTPI = 1.7724539, BIN = 0.72, TAPU = 1.2247449;
+  const vec3 SI_F[3] = vec3[3](vec3(0.0606, 0.5303, 0.333333), vec3(0.5303, 0.4697, 0.666667), vec3(0.0));
+  const vec3 O_F[6] = vec3[6](vec3(0.6769, 0.7331, 0.880900), vec3(0.9438, 0.2669, 0.119100), vec3(0.1168, 0.8534, 0.214233),
+                              vec3(0.3837, 0.5865, 0.452433), vec3(0.7972, 0.4135, 0.547567), vec3(0.2634, 0.1466, 0.785767));
+  // the unit bond from each O to each of its two Si, in O order: O0 -> Si1, Si2; O1 -> Si0, Si2; O2 -> Si0, Si2;
+  // O3 -> Si0, Si1; O4 -> Si0, Si1; O5 -> Si1, Si2
+  const vec3 QB[12] = vec3[12](vec3(-0.045381, -0.694763, -0.717806), vec3(0.580972, 0.708078, 0.401369),
+                               vec3(-0.045381, 0.694763, 0.717806), vec3(0.580972, -0.708078, -0.401369),
+                               vec3(0.322728, -0.857175, 0.401369), vec3(-0.578992, 0.386683, -0.717806),
+                               vec3(-0.903700, -0.149097, -0.401369), vec3(0.624373, -0.308080, 0.717806),
+                               vec3(0.624373, 0.308080, -0.717806), vec3(-0.903700, 0.149097, 0.401369),
+                               vec3(0.322728, 0.857175, -0.401369), vec3(-0.578992, -0.386683, 0.717806));
+  const int QSIN[12] = int[12](1, 2, 0, 2, 0, 2, 0, 1, 0, 1, 1, 2);
+  const float OHUE = 0.54, SHUE = 0.105, BHUE = 0.80, HOSC = 0.035, SHIM = 0.18;
+  const float OSIG = 0.34, OHALO = 0.55, OCORE = 0.070, SSIG = 0.23, SCORE = 0.055;
+  const float BS0 = 0.66, BISS = 8.6505198, BISR = 51.0204082;  // 1/0.34^2 and 1/0.14^2
+  // crystal frame: the c axis runs up the scene (+y), x stays right. The camera is at from * unit (A).
+  vec3 Q0 = vec3(from.x, -from.z, from.y) * unit, dc = vec3(d.x, -d.z, d.y);
+  float sStart = 0.10 * unit, len = 2.50 * unit, nb = clamp(ceil(len / BIN), 1.0, 96.0), S = len / nb;
+  float T = 1.0;
+  vec3 sum = vec3(0.0);
+  for (int bi = 0; bi < 96; bi++) {
+    if (float(bi) >= nb) break;
+    float sm = sStart + (float(bi) + 0.5) * S;
+    vec3 Q = Q0 + dc * sm, f = vec3(Q.x * QINV_A + 0.5 * Q.y * QINV_B, Q.y * QINV_B, Q.z * QINV_C), binCol = vec3(0.0);
+    float binTau = 0.0;
+    // oxygen: plump, bright clouds, each drawn out into two lobes toward the silicon it is bound to
+    for (int k = 0; k < 6; k++) {
+      vec3 df = f - O_F[k];
+      df -= floor(df + 0.5);
+      vec3 q = vec3(QA * (df.x - 0.5 * df.y), QA * QSQ3 * df.y, QC * df.z);
+      if (dot(q, q) > 2.25 || abs(dot(q, dc)) > 0.5 * S) continue;
+      vec3 Arest = Q - q, jitO = phononF(O_F[k]), Aact = Arest + jitO, v = Aact - Q;
+      float proj = dot(v, dc), perp2 = max(dot(v, v) - proj * proj, 0.0), fk = float(k);
+      vec3 Cpk = Q + dc * proj, col = hueCol(OHUE + HOSC * sin(seconds * 2.1 + 1.7 * fk + dot(Arest, vec3(0.55, 0.35, 0.42))), 0.62);
+      float ph = seconds * 2.1 + 1.7 * fk + dot(Arest, vec3(0.55, 0.35, 0.42)),
+            gsum = 0.666667 * quartzGrain(Cpk, 10.0 + fk) + 0.166667 * quartzGrain(Cpk + dc * (TAPU * OSIG), 10.0 + fk) +
+                   0.166667 * quartzGrain(Cpk - dc * (TAPU * OSIG), 10.0 + fk),
+            envI = SQRTPI * OSIG * exp(-perp2 / (OSIG * OSIG)) * gsum,
+            haloI = 0.04 * SQRTPI * OHALO * exp(-perp2 / (OHALO * OHALO)) * quartzGrain(Cpk, 17.0 + fk),
+            coreI = 1.2 * SQRTPI * OCORE * exp(-perp2 / (OCORE * OCORE)) * (0.72 + 0.28 * sin(ph + 1.0)),
+            shim = 1.0 + SHIM * sin(seconds * 2.7 + dot(Arest, vec3(2.2, -1.7, 1.9)) + 0.9 * fk);
+      binCol += envI * shim * col + 0.65 * haloI * col + coreI * vec3(1.0, 0.92, 0.80);
+      binTau += 1.6 * envI * shim + 0.3 * haloI + 0.25 * coreI;
+      // bridges: a lopsided, stretched cloud along each Si-O bond, bending as the two atoms move
+      for (int b = 0; b < 2; b++) {
+        vec3 dirv = normalize(Arest + QB[2 * k + b] * QBOND + phononF(SI_F[QSIN[2 * k + b]]) - Aact),
+             z = Q - (Aact + dirv * BS0);
+        float du = dot(dc, dirv), zu = dot(z, dirv), zd = dot(z, dc),
+              zMz = zu * zu * BISS + (dot(z, z) - zu * zu) * BISR, dMd = BISR + (BISS - BISR) * du * du,
+              dMz = du * zu * BISS + (zd - du * zu) * BISR, qmin = max(zMz - dMz * dMz / dMd, 0.0), lstar = -dMz / dMd,
+              GI = SQRTPI / sqrt(dMd) * exp(-qmin), fb = float(b),
+              bb = 0.90 * GI * quartzGrain(Q + dc * lstar, 40.0 + 2.0 * fk + fb) * (0.9 + 0.1 * sin(seconds * 2.3 + 1.3 * fk + fb));
+        binCol += hueCol(BHUE + HOSC * sin(seconds * 1.6 + 1.1 * fk + 0.7 * fb + 0.8 * dot(Arest, vec3(0.3, 0.5, 0.4))), 0.55) * bb;
+        binTau += 0.8 * bb;
+      }
+    }
+    // silicon: smaller, fainter clouds
+    for (int k = 0; k < 3; k++) {
+      vec3 df = f - SI_F[k];
+      df -= floor(df + 0.5);
+      vec3 q = vec3(QA * (df.x - 0.5 * df.y), QA * QSQ3 * df.y, QC * df.z);
+      if (dot(q, q) > 1.21 || abs(dot(q, dc)) > 0.5 * S) continue;
+      vec3 Arest = Q - q, Aact = Arest + phononF(SI_F[k]), v = Aact - Q;
+      float proj = dot(v, dc), perp2 = max(dot(v, v) - proj * proj, 0.0), fk = float(k);
+      vec3 Cpk = Q + dc * proj, col = hueCol(SHUE + HOSC * sin(seconds * 2.3 + 2.1 * fk + dot(Arest, vec3(0.45, 0.55, 0.30))), 0.50);
+      float ph = seconds * 2.3 + 2.1 * fk + dot(Arest, vec3(0.45, 0.55, 0.30)),
+            gsum = 0.666667 * quartzGrain(Cpk, 70.0 + fk) + 0.166667 * quartzGrain(Cpk + dc * (TAPU * SSIG), 70.0 + fk) +
+                   0.166667 * quartzGrain(Cpk - dc * (TAPU * SSIG), 70.0 + fk),
+            envI = SQRTPI * SSIG * exp(-perp2 / (SSIG * SSIG)) * gsum,
+            shim = 1.0 + SHIM * sin(seconds * 2.9 + dot(Arest, vec3(-2.0, 2.3, 1.7)) + 1.3 * fk),
+            coreI = 0.65 * SQRTPI * SCORE * exp(-perp2 / (SCORE * SCORE)) * (0.72 + 0.28 * sin(ph + 2.0));
+      binCol += 0.50 * envI * shim * col + 0.7 * coreI * vec3(1.0, 0.95, 0.84);
+      binTau += 0.9 * 0.50 * envI * shim + 0.25 * coreI;
+    }
+    sum += T * exp(-0.30 * sm / unit) * binCol;
+    T *= exp(-binTau);
+    if (T < 0.012) break;
+  }
+  vec3 c = sum + back * T;
+  // vacuum fluctuations: rare, very fine specks that twinkle fast, only where the lattice leaves a gap
+  vec3 h = hash3(ivec2(gl_FragCoord.xy), int(floor(seconds * 24.0)) * 7 + 71);
+  c += vec3(0.55, 0.78, 1.0) * (0.6 * (0.35 + 0.65 * h.y) * step(0.997, h.x) * step(0.45, h.y) * T * T);
+  return c;
+}
+
 vec3 look(int which, vec3 from, vec3 d) {
   scene = which;
   // the skin of wood and leaves is told in tenths of a millimetre, that of metal, ice and water in micrometres
@@ -706,6 +829,7 @@ vec3 look(int which, vec3 from, vec3 d) {
     for (int k = 0; k < 5; k++) atOrigin[k] = roughness(vec2(0.0), floor(log2(unit)), k);
 
   vec3 back = backdrop(d);
+  if (scene == LATTICE && (kind == STONE_ || kind == SAND_)) return quartzView(from, d, back);
   if (scene == ATOM || scene == NUCLEON) return back + glowing(from, d) + points(from, d);
 
   float t;

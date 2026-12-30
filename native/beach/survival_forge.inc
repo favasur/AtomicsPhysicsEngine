@@ -1,6 +1,56 @@
 // The stations and what is done at them: fire and charcoal, furnace, anvil, bench, rack, chest, bed; clay, the lantern, the
 // journal and the quiet goals. Part of struct Game (game.h).
 
+// ---- how metal takes up heat. The numbers are those of the crystals (sandbox/material_physics.h, by favasur): copper melts at
+// 1085 C, iron at 1538 C, sand at 1713 C, and melting itself takes heat while the metal gets no hotter
+
+// what one kilogram has taken up since it was at the temperature of the room (J). Worked out once: later it is only looked up
+struct Melting {
+  static constexpr double ROOM = 293.15, STEP = 20;
+  std::vector<double> sum, c;  // every STEP: the heat in it, and what one more kelvin takes
+  double melts = 0, latent = 0, solid = 0;
+
+  explicit Melting(sandbox::Substance s) {
+    const sandbox::BulkProperties b = sandbox::bulkProperties(s, ROOM);
+    melts = b.meltingPointK, latent = b.latentHeatFusionJPerKg;
+    for (double k = ROOM; k < melts + STEP; k += STEP) {
+      c.push_back(sandbox::bulkProperties(s, std::min(k, melts - 0.5)).heatCapacityJPerKgK);
+      sum.push_back(sum.empty() ? 0 : sum.back() + STEP * 0.5 * (c.back() + c[c.size() - 2]));
+    }
+    const double at = (melts - ROOM) / STEP;
+    const size_t i = std::min(size_t(at), sum.size() - 2);
+    solid = sum[i] + (at - i) * (sum[i + 1] - sum[i]);
+  }
+
+  double all() const { return solid + latent; }  // until the last of it is liquid
+
+  double kelvin(double heat) const {
+    if (heat >= solid) return melts;
+    const size_t i = std::clamp<size_t>(std::upper_bound(sum.begin(), sum.end(), heat) - sum.begin(), 1, sum.size() - 1);
+    return ROOM + STEP * (i - 1 + std::max(heat - sum[i - 1], 0.0) / (sum[i] - sum[i - 1]));
+  }
+
+  double perKelvin(double k) const { return c[std::clamp<int>(int((k - ROOM) / STEP + 0.5), 0, (int)c.size() - 1)]; }
+
+  static const Melting& of(int ore) {
+    static const Melting copper(sandbox::Substance::Copper), iron(sandbox::Substance::Iron), sand(sandbox::Substance::Silica);
+    return ore == Survival::IRON ? iron : ore == Survival::SAND ? sand : copper;
+  }
+};
+
+// Metal begins to glow in the dark at 525 C, dull red. At 1177 C it is yellow and soft: a smith's welding heat is not far off
+static float glowOf(float k) { return std::clamp((k - 798) / 652, 0.f, 1.f); }
+static float kelvinOf(float glow) { return 798 + 652 * glow; }
+static std::string celsius(double k) { return std::to_string(int(std::lround(k - 273.15))) + " C"; }
+
+// a bar of half a kilogram, for dt seconds: it shines its heat away (Stefan and Boltzmann), gives some to the air, and takes
+// more from a fire or loses it to the trough. more: how well those lead (W/K), at: how hot they are
+static float barAfter(float k, float dt, float more, float at) {
+  constexpr float AREA = 0.03f, ROOM = float(Melting::ROOM);
+  const float lose = AREA * (0.8f * 5.67e-8f * (k * k + ROOM * ROOM) * (k + ROOM) + 15), all = lose + more, end = (lose * ROOM + more * at) / all;
+  return end + (k - end) * std::exp(-dt * all / (0.5f * float(Melting::of(Survival::IRON).perKelvin(k))));
+}
+
 // ---- the stations: pieces you built. Their state is kept by where they stand
 
 std::vector<Game::Station> Game::stations() const {
@@ -142,7 +192,7 @@ void Game::startForge(int shape) {
   // taken out of a fire that burns close by, it comes hot
   for (const Station& o : stations())
     if (o.shape == Sv::B_FURNACE && std::hypot(o.at.x - at.at.x, o.at.z - at.at.z) < 5 && s.furnaces[o.key].heat > 0.6f)
-      s.work.heat = 1;
+      s.work.heat = 1, s.work.K = kelvinOf(1);
   s.hand = Sv::HAMMER;
   s.building = -1;
   tell(s.work.heat > 0 ? "The glowing bar is on the anvil. Look at it and hold LMB."
@@ -161,13 +211,14 @@ bool Game::forgeBlow() {
   jerk(0.05f);
   if (w.heat < 0.35f) {
     sound.clang = 0.2f * loud();
-    tell("Too cold to move. Back into the fire with it: E on a furnace.", 2.5f);
+    tell(("Too cold to move, " + celsius(w.K) + ". Back into the fire with it: E on a furnace.").c_str(), 2.5f);
     return true;
   }
   w.progress = std::min(1.f, w.progress + 1.001f / Sv::FORGE[w.shape].blows);
   sound.clang = (0.55f + 0.45f * w.heat) * loud();
   sparks(top, 6 + int(14 * w.heat), false);
-  w.heat = std::max(0.f, w.heat - 0.028f);
+  w.K = std::max(float(Melting::ROOM), w.K - 18);  // into the anvil
+  w.heat = glowOf(w.K);
   if (w.progress >= 1) {
     w.quench = 2.2f;
     sound.hiss = loud();
@@ -290,7 +341,10 @@ bool Game::forgeReach(bool doIt, std::string& words) {
       f.ores += can;
       sound.rock = 0.2f * loud();
     };
-    if (w.fire == o.key) words = "The bar is heating...";
+    const Melting& ofIt = Melting::of(f.ore);
+    const double in = f.done * ofIt.all();
+    const std::string how = celsius(ofIt.kelvin(in)) + (in > ofIt.solid ? ", " + pct(float((in - ofIt.solid) / ofIt.latent)) + " melted" : "");
+    if (w.fire == o.key) words = "The bar is heating, " + celsius(w.K);
     else if (f.outs) {
       words = "E  take the " + lower(f.out);
       if (doIt) {
@@ -320,10 +374,10 @@ bool Game::forgeReach(bool doIt, std::string& words) {
       words = "E  put in " + lower(ore) + " (" + std::to_string(can) + ")";
       if (doIt) ores();
     } else if (f.ores >= 2 && f.fuel < 2 && fuel >= 0) {
-      words = "E  add " + lower(fuel) + "   (smelting " + pct(f.done) + ")";
+      words = "E  add " + lower(fuel) + "   (" + how + ")";
       if (doIt) feed();
     } else
-      words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + pct(f.done))
+      words = f.ores >= 2 ? (f.heat < 0.7f ? "The furnace is heating up" : "Smelting, " + how)
                           : "Furnace: two lumps of ore make a bar, sand makes glass. It burns charcoal";
   }
   return true;
@@ -340,29 +394,45 @@ void Game::forgeTick(float dt) {
       f.coal += 2;
     }
   Sv::Work& w = s.work;
+  // a saved game tells only how the bar glows
+  if (w.shape >= 0 && std::fabs(w.heat - glowOf(w.K)) > 0.02f) w.K = w.heat > 0 ? kelvinOf(w.heat) : float(Melting::ROOM);
   for (auto& [key, f] : s.furnaces) {
     const bool heats = w.shape >= 0 && w.fire == key, wanted = f.ores >= 2 || heats;
     if (f.burn <= 0 && f.fuel > 0 && wanted) f.fuel--, f.burn = 30;
     if (f.burn > 0) f.burn -= dt, f.heat = std::min(1.f, f.heat + dt / 8);
     else f.heat = std::max(0.f, f.heat - dt / 25);
     const int bar = Sv::smelted(f.ore);
-    if (f.ores >= 2 && f.heat > 0.7f && f.burn > 0 && (!f.outs || f.out == bar) &&
-        (f.done += dt / (f.ore == Sv::IRON ? 25.f : 18.f)) >= 1) {
-      f.done = 0;
-      f.ores -= 2;
-      f.out = bar;
-      f.outs++;
-      if (!f.ores) f.ore = -1;
+    if (f.ores >= 2 && (!f.outs || f.out == bar)) {
+      // done: how much of the heat that melts it is in it. The fire gives 40 kW, the walls let 2 W/K through
+      const Melting& m = Melting::of(f.ore);
+      const double fire = f.heat > 0.7f && f.burn > 0 ? 40000 * f.heat : 0, lost = 2 * (m.kelvin(f.done * m.all()) - Melting::ROOM);
+      f.done = std::max(0.f, f.done + float((fire - lost) * dt / m.all()));
+      if (f.done >= 1) {
+        f.done = 0;
+        f.ores -= 2;
+        f.out = bar;
+        f.outs++;
+        if (!f.ores) f.ore = -1;
+      }
     }
-    if (heats && f.heat > 0.6f && (w.fireT += dt) > 3) {
+    if (heats) {
+      w.fireT += dt;
+      w.K = barAfter(w.K, dt, 170, 293 + 1450 * f.heat);
+      w.heat = glowOf(w.K);
+    }
+    if (heats && w.heat > 0.95f) {
       w.fire = 0;
       w.heat = 1;
+      w.K = kelvinOf(1);
       sound.clang = 0.2f * loud();
       tell("The bar glows. To the anvil with it.", 2.5f);
     } else if (heats && !f.fuel && f.burn <= 0) w.fire = 0;  // the fire died under it
   }
   if (w.shape >= 0) {
-    if (!w.fire) w.heat = std::max(0.f, w.heat - dt / (w.quench > 0 ? 1.5f : 45.f));
+    if (!w.fire) {
+      w.K = barAfter(w.K, dt, w.quench > 0 ? 900.f : 0.f, 330);
+      w.heat = glowOf(w.K);
+    }
     if (w.quench > 0) {
       for (const Station& o : stations())
         if (o.key == w.anvil && any(0, 1) < dt * 14) sparks(add(o.at, { 0, Sv::ANVIL_TOP, 0 }), 1, true);
@@ -430,8 +500,7 @@ std::vector<Game::Thing> Game::forgeThings() {
         if (f.heat > 0.05f) out.push_back({ hearth, facing(o.turn), 0, 0, 0, 0, f.heat });  // kind 0: a light only
       }
       if (w.shape >= 0 && w.fire == o.key)
-        out.push_back({ hearth, facing(o.turn), Sv::M_HOTBAR, 1, 3, std::min(w.progress, 0.999f) + 2 * w.shape,
-                        std::min(1.f, w.heat + w.fireT / 3) });
+        out.push_back({ hearth, facing(o.turn), Sv::M_HOTBAR, 1, 3, std::min(w.progress, 0.999f) + 2 * w.shape, w.heat });
     } else if (o.shape == Sv::B_ANVIL && w.shape >= 0 && !w.fire && w.anvil == o.key)
       out.push_back({ add(o.at, { 0, Sv::ANVIL_TOP, 0 }), facing(o.turn), Sv::M_HOTBAR, 1, 3,
                       std::min(w.progress, 0.999f) + 2 * w.shape, w.heat });

@@ -81,6 +81,7 @@ void Game::control(float dt) {
     ui.wheel += (int)std::lround(in.wheel);
     in.wheel = 0;
   }
+  starsOn(dt);
   weather(dt);
   powers(dt);
   if (surv) {

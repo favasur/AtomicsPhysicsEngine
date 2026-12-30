@@ -1,4 +1,4 @@
-// --beach-shot terrain homestead [farm zaluskia]: the old house on the large planet, its rooms, and what bombs do to it; then the small
+// --beach-shot terrain homestead [farm wreck zaluskia]: the old house on the large planet, its rooms, and what bombs do to it; then the small
 // planet in Sandbox, from the ground, from the air and from space, and back again. Writes docs\\home_*.png. Included by beachmap.cpp.
 std::string testHomestead(void (*pump)()) {
   using S = Settings;
@@ -47,7 +47,7 @@ std::string testHomestead(void (*pump)()) {
     G.yaw += turn;
     run(12);
   };
-  const bool all = !want(L"farm") && !want(L"zaluskia") && !want(L"slice");
+  const bool all = !want(L"farm") && !want(L"wreck") && !want(L"zaluskia") && !want(L"slice");
   auto look = [&](const std::wstring& n, float u, float y, float v, float u1, float y1, float v1, int wait = 12) {
     const auto& h = G.surv->houses[0];
     for (int i = 0; i < wait; i++) {  // the map of the ground may change meanwhile
@@ -117,6 +117,75 @@ std::string testHomestead(void (*pump)()) {
     pic(L"blast_6");
     note("  %d pieces stand after four large ones\n", (int)G.surv->pieces.size());
     say("four large ones flatten it", G.surv->pieces.size() < p0 / 4);
+  }
+  if (all || want(L"wreck")) {  // a tornado, a black hole, no gravity and an earthquake, and cans that set each other off
+    struct One {
+      const char* n;
+      const wchar_t* file;
+      int kind;
+      float R, S, life;
+      int frames;
+    };
+    if (!want(L"farm") && !G.toFarm()) return log;
+    run(60);
+    const auto pieces = G.surv->pieces;  // each of them gets the house whole
+    const auto things = G.surv->things;
+    look(L"wreck_before", 2, 4.0f, -15, 5, 2.4f, 0, 20);
+    speed("before any of it");
+    for (const One& o : { One{ "a tornado takes the house apart", L"wreck_tornado", Game::TORNADO, 5, 17, 25, 300 },
+                          { "a black hole swallows it", L"wreck_hole", Game::HOLE, 1.1f, 170, 14, 420 },
+                          { "an earthquake breaks it", L"wreck_quake", Game::QUAKE, 19, 9, 8, 420 } }) {
+      G.surv->pieces = pieces;
+      G.surv->things = things;
+      G.surv->falls.clear();
+      G.surv->wrecks.clear();
+      G.fx.clear();
+      const size_t p0 = G.surv->pieces.size();
+      look(std::wstring(o.file) + L"_0", 2, 4.0f, -15, 5, 2.4f, 0, 20);
+      G.start(o.kind, at(5, o.kind == Game::HOLE ? 2.5f : 0, 1), o.R, o.S, o.life);
+      float top = 0;
+      size_t most = 0;
+      for (int i = 1; i <= o.frames; i++) {
+        run(1);
+        G.vel = {};
+        for (auto& w : G.surv->wrecks) top = std::max(top, w.p.y - G.groundAt(w.p.x, w.p.z));
+        most = std::max(most, G.surv->wrecks.size());
+        if (i == 60 || i == 150 || i == o.frames) pic(std::wstring(o.file) + L"_" + std::to_wstring(i));
+      }
+      speed(o.n);
+      note("  %d of %d pieces stand, at most %d loose parts, now %d, the highest %.1f m up\n", (int)G.surv->pieces.size(), (int)p0, (int)most,
+           (int)G.surv->wrecks.size(), top);
+      say(o.n, p0 > 10 && G.surv->pieces.size() < (o.kind == Game::QUAKE ? 9 * p0 / 10 : p0 / 2) && most > 5);
+      if (o.kind == Game::TORNADO) say("and its planks fly in the wind", top > 6);
+    }
+    G.fx.clear();
+    const Vec3 c = at(0, 0, -16);
+    int slots[4];
+    for (int k = 0; k < 4; k++) {
+      G.nextSlot();
+      slots[k] = G.slot;
+      G.spawn[0] = c.x + 1.0f * k;
+      G.spawn[1] = G.groundAt(c.x + 1.0f * k, c.z) + 0.4f;
+      G.spawn[2] = c.z;
+      G.spawn[3] = 4.25f;
+      G.spawnV[0] = G.spawnV[1] = G.spawnV[2] = 0;
+      G.spawnV[3] = G.sizes[4];
+      run(20);
+    }
+    G.lookAt(Game::add(c, { 1, 3, -6 }), c);
+    run(60);
+    auto cans = [&] {
+      int n = 0;
+      for (int k : slots) n += (int)G.beach.stateAt(32 + k)[3] == 4;
+      return n;
+    };
+    const int before = cans();
+    G.boom({ c.x - 0.8f, c.y + 0.2f, c.z }, 1);
+    run(12);
+    pic(L"wreck_cans");
+    run(110);
+    note("  %d cans before, %d after\n", before, cans());
+    say("one blast sets off a row of cans", before >= 3 && cans() == 0);
   }
   if (all || want(L"slice")) {  // the laser right through the house: once down the middle, once level through the walls
     if (!all) say("there is a homestead", G.toFarm());

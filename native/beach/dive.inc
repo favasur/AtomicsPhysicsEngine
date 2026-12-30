@@ -62,6 +62,9 @@ void Game::diveNumbers(Globals& g) {
 void Game::diveWords(int W, int H) {
   std::string name;
   const float x = 0.05f * W, y = 0.87f * H, w = W * (float)dive.bar(2 * tan_() * W / H, name);
+  // a dark plate behind the words: some of what you see here is white
+  ui.chip(x - 12, y - 12, std::max({ w, (float)ui.textW(name.c_str()), (float)ui.textW(dive.where()) }) + 24.f, 2.f * ui.lineH + 34, 0.5f);
+  if (dive.seconds < 9) ui.chip(x - 12, 0.05f * H - 6, ui.textW("W or LMB: deeper   S or RMB: back   mouse: turn   Y: out") + 24.f, ui.lineH + 12.f, 0.5f);
   ui.rect(x, y, w, 2, 0.95f, 0.96f, 0.95f, 0.95f);
   ui.text(x, y + 10, name.c_str(), 0.95f, 0.96f, 0.95f);
   ui.text(x, y + 14 + ui.lineH, dive.where(), 0.72f, 0.75f, 0.74f);

@@ -56,12 +56,18 @@ struct Loose {
 inline Loose rock;
 
 // how hard a body pulls, against the planet. A rock's own pull falls with its size, as it does for any ball of one density
-inline double pullOf(int b) { return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : PULL[b]; }
+inline uint32_t foreign = 0;  // worldSeed while you are at a planet of another star (stars.inc)
+inline double pull0 = 1;  // of the large planet, when it is one of another star (stars.inc)
+inline double pullOf(int b);
 
 // The survival game is played on a planet of its own: body 0 with these numbers instead (survive()). Its ground is made by the
 // same formulas, so sand, soil, gravel, water and plants are the same, only hills, rivers and climates lie closer together
 constexpr double RWILD = 3000;
 inline bool wild = false;
+
+inline double pullOf(int b) {
+  return b == ROCK ? std::max(MOONG * rock.R / RMOON, 0.035) : b == 0 && !wild ? pull0 : PULL[b];
+}
 
 // the body the sky is made for: the moon seen from the planet, the planet from everywhere else
 inline int partner() { return body == 0 || body == ROCK && rock.of == 0 ? 1 : 0; }
@@ -1580,6 +1586,9 @@ struct World {
       g.f[k] = (float)FREQ[k];
     }
     g.seed[0] = (int32_t)groundSeed();
+    const bool strange = foreign && foreign == worldSeed && body == 0 && !wild;
+    g.seed[1] = strange ? int32_t(hash(foreign ^ 0x6a09e667u) % 6) : 0;  // AIRS and LEAVES in planetground.glsl
+    g.seed[2] = strange ? int32_t(hash(foreign ^ 0xbb67ae85u) % 7) : 0;
     static const double T[6] = { 7.1, 5.6, 4.4, 3.5, 2.8, 2.2 };
     for (int i = 0; i < 6; i++) {
       const double k = 2 * PI / (T[i] * 8.86) * R;

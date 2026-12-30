@@ -299,7 +299,7 @@ void Game::swimFish(float dt) {
 
 void Game::flyThings(float dt) {
   Sv& s = *surv;
-  if (!s.inCave) wrecksOn(dt);
+  if (!s.inCave) wrecksOn(dt * timeRate());
   using B = Sv::Bird;
   const float level = float(-W.datum);
   for (Sv::Shot& o : s.shots) {

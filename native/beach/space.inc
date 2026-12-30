@@ -242,36 +242,19 @@ void Game::rockNumbers() {
   memcpy(o[44], e, sizeof e);
 }
 
-// ---- coming down out of space. The gas in front of you is squeezed faster than it can get away and glows
+// ---- coming down out of space: the air holds you back
 void Game::entry(float dt) {
   const bool air = planet::body == 0 && fly && !bubble && !editing;
   const double alt = eye.y + W.datum, v = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-  // the air thins out as sky.comp has it. Heat into a blunt nose of a metre: Sutton and Graves, 1.74e-4 sqrt(rho / r) v^3 (W/m2),
-  // and it glows as hot as it has to be to get rid of that
-  const double rho = air ? 1.225 * std::exp(-std::max(alt, 0.0) / (planet::wild ? 700 : 8000)) : 0, flux = 1.74e-4 * std::sqrt(rho) * v * v * v,
-               T = std::min(std::sqrt(std::sqrt(flux / 5.67e-8)), 9000.0);
-  entryHeat += float(T - entryHeat) * (1 - std::exp(-dt / 0.35f));
   entryPress = 0;
-  if (air && v > 300) {
-    // half rho v^2 Cd A / m, for a capsule: it slows you, however hard you push. Solved at the end of the step, so it never overshoots
-    constexpr double SHAPE = 1.0 / 2 * 1.2 / 1100;
-    const double slow = 1 / (1 + SHAPE * rho * v * dt);
-    vel = { float(vel.x * slow), float(vel.y * slow), float(vel.z * slow) };
-    entryPress = float(SHAPE * rho * v * v);
-  }
-  const float hot = std::clamp((entryHeat - 1300) / 3200, 0.f, 1.f);
-  beach.entryGlow = hot;
-  if (hot > 0.05f) {
-    rumble = std::max(rumble, 0.25f);
-    jolt = std::max(jolt, 0.30f * hot * set_[Settings::SHAKE]);
-    if (rand() % 14 == 0) sound.thunder = 0.35f * hot * loud();
-    if (!saidEntry) {
-      char t[120];
-      snprintf(t, sizeof t, "Re-entry: %.1f km/s, the air in front of you glows at %.0f K", v / 1000, entryHeat);
-      tell(t, 5);
-      saidEntry = true;
-    }
-  } else if (entryHeat < 600) saidEntry = false;
+  if (!air || v <= 300) return;
+  // the air thins out as sky.comp has it
+  const double rho = 1.225 * std::exp(-std::max(alt, 0.0) / (planet::wild ? 700 : 8000));
+  // half rho v^2 Cd A / m, for a capsule: it slows you, however hard you push. Solved at the end of the step, so it never overshoots
+  constexpr double SHAPE = 1.0 / 2 * 1.2 / 1100;
+  const double slow = 1 / (1 + SHAPE * rho * v * dt);
+  vel = { float(vel.x * slow), float(vel.y * slow), float(vel.z * slow) };
+  entryPress = float(SHAPE * rho * v * v);
 }
 
 // over to another body when you are near it. Where you look and how fast you go stay the same
@@ -326,6 +309,8 @@ void Game::goTo(int b) {  // the numbers of that body; the caller says where you
 }
 
 // ---- the page Worlds of the Esc menu
+constexpr uint32_t UNIVERSE = 0x5f3759df;  // the seed of all stars (stars.inc)
+
 void Game::travel(int b) {
   using planet::D3;
   if (planet::wild && !plays()) mode(false);  // from Zaluskia back into the large sky
@@ -415,12 +400,21 @@ void Game::travelPage() {
                                                         "A world of cubes: ice and snow, pines, floating land",
                                                         "A world of cubes: lava, ash, volcanoes, basalt",
                                                         "One of the stones of the belt, or a piece of a world you blew up" };
-  ui.words("Four worlds hang in the same sky, and a belt of loose rocks. Fly to one yourself (F, then up and out), or go at once:");
+  ui.words("Four worlds hang in the same sky, with a belt of loose rocks, and there are stars without end. Fly there yourself (F, then up and out), or go at once:");
   ui.cy += 8;
   // the small planet has a sky of its own; the homestead is somewhere on the large one
   if (ui.placeKey("Zaluskia", "A small wild planet: swamps, woods, animals, ruins and caves", 0, planet::wild) && !planet::wild) {
     setMenu(false);
     mode(false, true);
+    return;
+  }
+  if (ui.placeKey(away() ? star_.world.name : "Another star", away() ? "You are far from home. Click: fly back"
+                                                                     : "A jump to a sun near this one, and a planet nobody has seen. Or look at a star out in space and press T", 4, away())) {
+    setMenu(false);
+    if (planet::wild) mode(false);
+    universe::Star s;
+    if (!away()) jumpAnywhere();
+    else if (universe::starById(UNIVERSE, {}, s)) jumpTo(s);
     return;
   }
   if (ui.placeKey("An old homestead", "Somebody lived here. The nearest of a few houses on the planet", 1, false)) {

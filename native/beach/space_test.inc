@@ -1,4 +1,4 @@
-// --beach-shot terrain space [night belt pieces entry]: the sky far out, the belt and landing on one of its rocks, a world that is blown
+// --beach-shot terrain space [night belt pieces entry stars]: the sky far out, the belt and landing on one of its rocks, a world that is blown
 // up and landing on a piece of it, and coming down through the air. Writes docs\\space_*.png. Included by beachmap.cpp.
 std::string testSpace(void (*pump)()) {
   using S = Settings;
@@ -64,7 +64,7 @@ std::string testSpace(void (*pump)()) {
     G.settle(fromPlanet - G.middle(planet::body), G.frame3());
     G.vel = {};
   };
-  const bool all = !want(L"night") && !want(L"belt") && !want(L"pieces") && !want(L"entry") && !want(L"cut");
+  const bool all = !want(L"night") && !want(L"belt") && !want(L"pieces") && !want(L"entry") && !want(L"cut") && !want(L"stars");
   run(20);
   if (all || want(L"night")) {
     const float was = G.sunAngle;
@@ -239,23 +239,83 @@ std::string testSpace(void (*pump)()) {
     run(20);
     outTo(G.under() * (planet::R + 90000));
     in.key['W'] = in.key[VK_SHIFT] = true;
-    float hot = 0, press = 0, at = 0, fast = 0;
+    float press = 0, at = 0, fast = 0;
     bool shot = false;
     for (int i = 0; i < 900 && G.eye.y + G.W.datum > 900; i++) {
       G.pitch = -1.05f;
       G.roll = 0;
       run(1);
       const float v = std::sqrt(G.vel.x * G.vel.x + G.vel.y * G.vel.y + G.vel.z * G.vel.z);
-      if (G.entryHeat > hot) hot = G.entryHeat, at = float(G.eye.y + G.W.datum), fast = v;
-      press = std::max(press, G.entryPress);
-      if (!shot && G.entryHeat > 3400) shot = true, pic(L"entry");
-      if (i % 60 == 0) note("  %6.1f km up, %6.2f km/s, %5.0f K\n", (G.eye.y + G.W.datum) / 1000, v / 1000, G.entryHeat);
+      if (G.entryPress > press) press = G.entryPress, at = float(G.eye.y + G.W.datum), fast = v;
+      if (!shot && press > 50 && G.entryPress < press) shot = true, pic(L"entry");
+      if (i % 60 == 0) note("  %6.1f km up, %6.2f km/s, %5.0f m/s2\n", (G.eye.y + G.W.datum) / 1000, v / 1000, G.entryPress);
     }
     in.key['W'] = in.key[VK_SHIFT] = false;
-    note("  hottest %.0f K at %.1f km and %.2f km/s, pressed with %.0f m/s2\n", hot, at / 1000, fast / 1000, press);
-    say("the air glows on the way down", hot > 2000);
+    note("  held back most, %.0f m/s2, at %.1f km and %.2f km/s\n", press, at / 1000, fast / 1000);
+    say("the air slows you on the way down", press > 10);
     run(200);
-    say("and has cooled when you are down", G.beach.entryGlow < 0.02f);
+    say("and lets go of you when you are down", G.entryPress < 1);
+  }
+  if (all || want(L"stars")) {
+    note("another star\n");
+    G.travel(0);
+    run(20);
+    const uint32_t home_ = planet::worldSeed;
+    const double R0 = planet::R;
+    outTo(G.under() * (planet::R + 120000));
+    face(planet::cross(G.standAt(), D3{ 0.3, 0.8, 0.52 }));
+    run(30);
+    pic(L"stars_0");
+    say("there are stars round you", G.sky_.n > 100);
+    const D3 to = toD3(G.sky_.star[3].pos);
+    outTo(planet::unit(to) * (planet::R + 120000));  // on the side of it, so that nothing stands before it
+    face(to);
+    run(5);
+    say("you look at a star", G.star_.seen);
+    pic(L"stars_1");
+    speed("stars marked");
+    const std::string name = G.star_.aim.name;
+    in.hit['T'] = true;
+    run(60);
+    pic(L"stars_2");
+    speed("in the jump");
+    auto t1 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 200 && !(G.away() && !G.star_.phase); i++) run(1);
+    note("  the rest of the jump took %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+    say("T takes you there", G.away() && planet::worldSeed != home_ && name == G.star_.at.name);
+    note("  %s: %.0f km in radius, pull %.2f, %.0f K\n", G.star_.world.name, planet::R / 1000, planet::pull0, G.star_.heat);
+    say("above a world of its own", planet::body == 0 && G.deep() && planet::R >= 60000);
+    run(30);
+    pic(L"stars_3");
+    for (int i = 0; i < 6; i++) {
+      if (i) {  // on to the next ones
+        G.land([&] {
+          universe::Star s;
+          for (int k = 20 * i; k < G.sky_.n; k++)  // a small red sun, then an orange one
+            if (universe::starById(UNIVERSE, G.sky_.star[k].id, s) && s.cls == (i & 1 ? 'M' : 'K')) break;
+          return s;
+        }());
+        G.star_.phase = 0;
+        run(30);
+        note("  %s: %.0f km in radius, pull %.2f, %.0f K\n", G.star_.world.name, planet::R / 1000, planet::pull0, G.star_.heat);
+        pic(L"stars_from_" + std::to_wstring(i));
+      }
+      G.startPlanet();
+      run(80);
+      pic(L"stars_land_" + std::to_wstring(i));
+      G.yaw += 3.1416f;  // from the sea to the woods
+      run(60);
+      pic(L"stars_wood_" + std::to_wstring(i));
+      G.sky_.update(UNIVERSE, G.star_.here);
+    }
+    say("you can stand and dig there", G.beach.live());
+    speed("on the ground there");
+    universe::Star h;
+    say("home is a star too", universe::starById(UNIVERSE, {}, h) && h.id.home());
+    G.land(h);
+    G.star_.phase = 0;
+    run(30);
+    say("and you come back to the same world", !G.away() && planet::worldSeed == home_ && planet::R == R0 && planet::pullOf(0) == 1);
   }
   set_ = keep;
   G.give();
