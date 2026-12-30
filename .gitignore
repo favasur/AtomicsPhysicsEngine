@@ -7,3 +7,5 @@ docs/*.bin
 saves/
 shaderpacks/
 recordings/
+docs/small/
+__pycache__/

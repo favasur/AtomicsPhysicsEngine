@@ -170,6 +170,17 @@ Creative mode, under Settings, Cheats, makes everything in Survival free, keeps 
 4. Install [Python 3](https://www.python.org/): the build translates the shaders for DirectX 12 and OpenGL with it (`tools/dx12/translate.py`, `tools/opengl/translate.py`). This takes some minutes the first time.
 5. Run `native/build.bat`. The program is written to `native/bin/AtomicsVoxelEngine.exe`.
 
+Only what has changed is built again, and what can run at the same time does (`tools/build.py`). While you work on the game:
+
+| Command | What it does |
+| --- | --- |
+| `native\build.bat check` | Looks for mistakes in the shaders and the C++ of the planet, builds nothing |
+| `native\build.bat dev` | Builds `AtomicsDev.exe`, Vulkan only, for a quick look |
+| `python tools\test.py look 200 terrain survival curios stones` | Runs one test with it and shows its log and pictures |
+| `native\build.bat next` | Builds the full game as `AtomicsNext.exe` |
+| `python tools\test.py menu`, then `speed` | Tests its start menu, then its speed on Vulkan, DirectX 12 and OpenGL |
+| `python tools\test.py switch` | Makes it the game that `Play.bat` starts and keeps the one before |
+
 How the engine works, file by file, is in [docs/DIRECTION.md](docs/DIRECTION.md).
 
 ## Licence
