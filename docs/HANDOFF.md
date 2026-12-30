@@ -20,6 +20,10 @@ Where a line of theirs had to change, and why:
 - Breath and stamina are drawn as the other bars (`UI::meter`).
 - `native/build.bat` has one step more, which writes `obj/uimatter.inc` (`tools/uimatter.py`); `compile_shaders.py` does the same for Linux and macOS.
 
+DirectX 12 and OpenGL answer what the start of the engine asks a card (`offers.h`); without it neither starts. When `vk_device.h` asks for one feature more, add it there.
+
+The moon goes round in 15 minutes, at 15 km/s. Near it you are carried along (`spaceMove`), or you could not catch a piece of it.
+
 The Sandbox planet is 600 km now and is saved in `planet_6_600_5f3759df.bin`. Files of the 120 km planet are left alone.
 
 ## What is new in 1.13

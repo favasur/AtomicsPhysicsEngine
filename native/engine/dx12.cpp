@@ -31,6 +31,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include "dx12.h"
+#include "offers.h"
 #include "gl.h"
 
 bool dx12::on = false;
@@ -572,7 +573,10 @@ VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice, const c
   return list(n, e, all);
 }
 
+void VKAPI_CALL GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* f) { vk::offer(*f); }
+
 void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* f) {
+  vk::offer(*f);
   for (auto* x = (VkBaseOutStructure*)f->pNext; x; x = x->pNext)
     if (x->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR) {
       auto* r = (VkPhysicalDeviceFragmentShadingRateFeaturesKHR*)x;
@@ -1486,6 +1490,7 @@ const Function ALL[] = {
   F(GetPhysicalDeviceQueueFamilyProperties),
   F(GetPhysicalDeviceSurfaceSupportKHR),
   F(EnumerateDeviceExtensionProperties),
+  F(GetPhysicalDeviceFeatures),
   F(GetPhysicalDeviceFeatures2),
   F(CreateDevice),
   F(GetDeviceQueue),

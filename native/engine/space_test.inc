@@ -52,7 +52,7 @@ std::string testSpace(void (*pump)()) {
     q.F = planet::unit(d);
     q.R = planet::unit(planet::cross(q.F, planet::D3{ 0.3, 0.8, 0.52 }));
     q.U = planet::cross(q.R, q.F);
-    q.V = {};
+    if (!in.key['W']) q.V = {};  // on the way there it only steers: the moon is faster than one that brakes in every frame
     G.settle(G.standAt(), q);
   };
   auto outTo = [&](D3 fromPlanet) {  // stand at a place given from the planet's middle

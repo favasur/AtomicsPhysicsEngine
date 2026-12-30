@@ -102,7 +102,16 @@ void Game::spaceMove(float dt, float f, float r) {
   const D3 want = (q.F * f + q.R * r + q.U * (double(in.key[VK_SPACE]) - double(in.key[VK_CONTROL]))) * sp;
   q.V = q.V + (want - q.V) * (1 - std::exp(-dt * 3.5));
   if (const double v = std::sqrt(planet::dot(q.V, q.V)); v > most) q.V = q.V * (most / v);
-  settle(p + q.V * dt, q);
+  // The moon goes round at 15 km/s. Close to it, or among its pieces, you go along: else you would never catch up with a small one,
+  // where you fly slowly
+  D3 along{};
+  if (!planet::body && planet::has(1)) {
+    const D3 moon = middle(1), by = moon - moonWas, off = p - moon;
+    if (planet::dot(by, by) < 2000.0 * 2000.0)  // not when it was put elsewhere
+      along = by * std::clamp(2 - std::sqrt(planet::dot(off, off)) / (5 * planet::RB[1]), 0.0, 1.0);
+    moonWas = moon;
+  }
+  settle(p + q.V * dt + along, q);
 }
 
 // ---- loose rocks: the belt, and what is left of a world that was blown up

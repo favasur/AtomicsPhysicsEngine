@@ -688,6 +688,7 @@ struct Game {
 
   // loose rocks near you, the nearest first. Where they are is a formula of the place in space, so they are always the same
   std::vector<planet::Loose> rocks;
+  planet::D3 moonWas{};  // where the moon was a frame ago (spaceMove)
 
   // those the laser cut in two (space.inc). n: across the cut, off: how far it passes from the middle, in radii; gap: how far each
   // half has drifted from it by now, in radii
