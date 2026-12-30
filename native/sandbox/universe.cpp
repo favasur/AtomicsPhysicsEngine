@@ -68,7 +68,7 @@ uint64_t planetSeedFor(uint64_t galaxySeed, const SectorCoord& sector, uint32_t 
 }
 
 PlanetSpec makePlanetSpec(uint64_t planetSeed) {
-  PlanetSpec spec;
+  PlanetSpec spec{};  // value-initialize: no uninitialized padding bytes in the returned struct
   spec.planetSeed = planetSeed;
   Stream s(mixOne(planetSeed ^ 0x6a09e667f3bcc909ull));
 
@@ -136,7 +136,21 @@ PlanetSpec makePlanetSpec(uint64_t galaxySeed, const SectorCoord& sector, uint32
   return makePlanetSpec(planetSeedFor(galaxySeed, sector, bodyIndex));
 }
 
-bool samePlanetSpec(const PlanetSpec& a, const PlanetSpec& b) { return std::memcmp(&a, &b, sizeof(PlanetSpec)) == 0; }
+bool samePlanetSpec(const PlanetSpec& a, const PlanetSpec& b) {
+  return a.planetSeed == b.planetSeed && a.radius == b.radius && a.surfaceGravity == b.surfaceGravity &&
+         a.seaLevel == b.seaLevel && a.axialTiltRad == b.axialTiltRad && a.temperatureK == b.temperatureK &&
+         a.atmosphere.oxygen == b.atmosphere.oxygen && a.atmosphere.nitrogen == b.atmosphere.nitrogen &&
+         a.atmosphere.co2 == b.atmosphere.co2 && a.atmosphere.exotic == b.atmosphere.exotic &&
+         a.atmosphere.scatterR == b.atmosphere.scatterR && a.atmosphere.scatterG == b.atmosphere.scatterG &&
+         a.atmosphere.scatterB == b.atmosphere.scatterB && a.palette.rockR == b.palette.rockR &&
+         a.palette.rockG == b.palette.rockG && a.palette.rockB == b.palette.rockB &&
+         a.palette.foliageR == b.palette.foliageR && a.palette.foliageG == b.palette.foliageG &&
+         a.palette.foliageB == b.palette.foliageB && a.palette.water == b.palette.water &&
+         a.palette.ice == b.palette.ice && a.strata.sedimentary == b.strata.sedimentary &&
+         a.strata.metamorphic == b.strata.metamorphic && a.strata.igneous == b.strata.igneous &&
+         a.strata.deepBasalt == b.strata.deepBasalt && a.ore.copper == b.ore.copper && a.ore.tin == b.ore.tin &&
+         a.ore.iron == b.ore.iron && a.orbitalDistanceAU == b.orbitalDistanceAU;
+}
 
 std::string seedHex(uint64_t seed) {
   char b[17];

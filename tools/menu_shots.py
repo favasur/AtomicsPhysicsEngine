@@ -1,6 +1,6 @@
 """Makes the pictures of the start menu out of those the game took of its world.
 
-    AtomicsVoxelEngine.exe --beach-shot tour still        writes docs/still_<scene>_<k>.png
+    AtomicsEngine.exe --beach-shot tour still        writes docs/still_<scene>_<k>.png
     python tools/menu_shots.py 30_1=Flower_meadow 9_0=Jungle ...
 
 Writes native/menu/<number>.jpg, menu.rc and places.h, in the order given.

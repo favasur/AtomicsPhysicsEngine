@@ -485,11 +485,11 @@ std::string testPlanet(void (*pump)(), bool pictures) {
     const std::wstring f = docs + L"\\planet_test.bin";
     G.beach.flush();
     G.W.wood.cuts[{ 3, 111, 222 }] = { 0.25f, 1.0f, 2.5f };
-    G.W.file = f;
+    G.W.file = platform::pathOf(f);
     G.W.dirty = true;
     const bool w = G.W.save();
     planet::World r;
-    r.load(f);
+    r.load(platform::pathOf(f));
     bool same = w && r.kept.size() == G.W.kept.size() && !r.kept.empty();
     for (auto& [k, v] : G.W.kept) {
       auto it = r.kept.find(k);
@@ -502,7 +502,7 @@ std::string testPlanet(void (*pump)(), bool pictures) {
                                        it->second.at == 0.25f && it->second.deep == 1.0f && it->second.side == 2.5f);
       G.W.wood.cuts.erase({ 3, 111, 222 });
     }
-    DeleteFileW(f.c_str());
+    platform::removeFile(f);
     G.W.file.clear();
   }
   // water, at the beach

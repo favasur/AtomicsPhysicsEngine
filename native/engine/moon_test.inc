@@ -12,7 +12,7 @@ std::string testMoon(void (*pump)()) {
   set_.preset(3);
   set_.v[S::WEATHER] = 1;
   G.give();
-  const wchar_t* line = wcsstr(GetCommandLineW(), L" terrain moon") + 13;
+  const wchar_t* line = wcsstr(platform::commandLineC(), L" terrain moon") + 13;
   const bool all = !wcsstr(line, L"far") && !wcsstr(line, L"near") && !wcsstr(line, L"bang") && !wcsstr(line, L"earth") &&
                    !wcsstr(line, L"calm");
   auto want = [&](const wchar_t* n) { return all || wcsstr(line, n); };

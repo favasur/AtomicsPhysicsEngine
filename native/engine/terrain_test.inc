@@ -1,31 +1,31 @@
 // --beach-shot terrain: the land and its rocks from fixed places, and the processor's ground checked against the card's. Writes
 // docs\terrain.txt and docs\terrain_<view>_after.png. Included by app.cpp.
 std::string testTerrain(void (*pump)()) {
-  if (wcsstr(GetCommandLineW(), L" terrain begin")) return testBegin(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain props")) return testProps(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain trees")) return testTrees(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain record")) return testRecord(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain memory")) return testMemory(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain dive")) return testDive(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain plants")) return testPlants(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain things")) return testThings(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain gas")) return testGas(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain sea")) return testSea(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain cove")) return testCove(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain scan")) return testScan(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain forest")) return testForest(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain fire")) return testFire(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain ice ")) return testIce(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain moon")) return testMoon(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain survival")) return testSurvival(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain worlds")) return testWorlds(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain drift")) return testFields(pump);
-  if (wcsstr(GetCommandLineW(), L" terrain blobs")) return testBlobs(pump);
-  if (wcsstr(GetCommandLineW(), L" palm")) return testPalms(pump);
-  if (wcsstr(GetCommandLineW(), L" ground")) return testSoil(pump);
-  if (wcsstr(GetCommandLineW(), L" chop")) return testChop(pump);
-  if (wcsstr(GetCommandLineW(), L" grass")) return testGrass(pump);
-  if (wcsstr(GetCommandLineW(), L" clime")) return testClimes(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain begin")) return testBegin(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain props")) return testProps(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain trees")) return testTrees(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain record")) return testRecord(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain memory")) return testMemory(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain dive")) return testDive(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain plants")) return testPlants(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain things")) return testThings(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain gas")) return testGas(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain sea")) return testSea(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain cove")) return testCove(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain scan")) return testScan(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain forest")) return testForest(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain fire")) return testFire(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain ice ")) return testIce(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain moon")) return testMoon(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain survival")) return testSurvival(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain worlds")) return testWorlds(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain drift")) return testFields(pump);
+  if (wcsstr(platform::commandLineC(), L" terrain blobs")) return testBlobs(pump);
+  if (wcsstr(platform::commandLineC(), L" palm")) return testPalms(pump);
+  if (wcsstr(platform::commandLineC(), L" ground")) return testSoil(pump);
+  if (wcsstr(platform::commandLineC(), L" chop")) return testChop(pump);
+  if (wcsstr(platform::commandLineC(), L" grass")) return testGrass(pump);
+  if (wcsstr(platform::commandLineC(), L" clime")) return testClimes(pump);
   using S = Settings;
   using planet::D3;
   std::string log;
@@ -146,7 +146,7 @@ std::string testTerrain(void (*pump)()) {
     G.shot = docs + L"\\terrain_" + std::wstring(v.name, v.name + strlen(v.name)) + L"_after.png";
     run(1);
   };
-  if (wcsstr(GetCommandLineW(), L" rock")) {
+  if (wcsstr(platform::commandLineC(), L" rock")) {
     // only bare rock, about a minute
     const View Q[] = { { "rock_mountain", hill, downhill(hill), 350, 120, false },
                        { "rock_sunny", hill, G.W.sun0, 700, 320, false },

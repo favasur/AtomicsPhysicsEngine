@@ -35,7 +35,7 @@ struct Running {
 
   Running(vk::Context& c, std::filesystem::path file, std::string profile) : vk(&c) {
     maker = std::thread([this, file = std::move(file), profile = std::move(profile)] {
-      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+      platform::setCurrentThreadPriority(platform::ThreadPriority::BelowNormal);
       try {
         const uint32_t v = vk->props.vendorID;
         pack.load(file, v == 0x1002 ? "AMD" : v == 0x8086 ? "INTEL" : "NVIDIA", profile);

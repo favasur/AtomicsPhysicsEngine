@@ -124,6 +124,7 @@ private:
     int go = NONE;
     if (const int step = key == VK_DOWN || key == VK_RIGHT || key == VK_TAB ? 1 : key == VK_UP || key == VK_LEFT ? CHOICES - 1 : 0) {
       picked = (picked + step) % CHOICES;
+      if (!shaderpack::available && picked == PACKS_PAGE) picked = (picked + (step == 1 ? 1 : CHOICES - 1)) % CHOICES;
       keys = true;
     }
     if (key == VK_RETURN || key == VK_SPACE) go = picked;
@@ -133,6 +134,7 @@ private:
     mouseY = ui.my;
     if (moved) keys = false;
     for (int i = 0; i < CHOICES; i++) {
+      if (!shaderpack::available && i == PACKS_PAGE) continue;
       const Box b = l.button(i);
       const float x = (float)b.x, w = (float)b.w, h = (float)b.h;
       const bool over = ui.over(x, (float)b.y, w, h);
@@ -229,6 +231,7 @@ private:
     ui.cy = p.y + 24;
     const int tall = std::min(42, (p.h - 100) / (int)std::size(LIST) - 2);
     for (int k : LIST) {
+      if (!shaderpack::available && k == S::PACKPAGE) continue;
       ui.cx = p.x + 14;
       if (ui.tab(S::PAGE[k], pageSign<UI>(k), k == settingsPage, p.rail - 28, tall)) {
         settingsPage = k;

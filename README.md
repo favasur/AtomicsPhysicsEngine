@@ -73,15 +73,18 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
 
 ## Play it
 
-1. Download the zip from the [Releases](../../releases) page.
-2. Unzip the whole folder.
-3. Run `Play.bat`.
+Download the archive for your system from the [Releases](../../releases) page:
 
-There is nothing to set up: the game picks the graphics and the quality for your PC.
+- **Windows x64:** unzip `engine-<tag>-windows-x64.zip` and run `Play.bat`.
+- **Linux x86_64:** extract `engine-<tag>-linux-x64.tar.gz` and run `./Run.sh`. It needs a Vulkan 1.3 driver (NVIDIA, AMD or Intel).
+- **macOS arm64 (Apple Silicon):** extract `engine-<tag>-macos-arm64.tar.gz` and run `./Run.command`. It needs macOS 13 or later. MoltenVK is included. If macOS says the app is damaged or comes from an unidentified developer, run `xattr -dr com.apple.quarantine .` in the extracted folder once.
+- **Android arm64-v8a:** extract `engine-<tag>-android-arm64-v8a.tar.gz` for C/C++ integrators. It has `lib/libsandbox.a`, the sandbox headers and `data/recipes.txt`. It is a library, not an app.
+
+There is nothing to set up: the game picks the graphics and the quality for your PC. Shader packs and film recording work on Windows only in this build.
 
 If Windows shows a blue window "Windows protected your PC", click **More info**, then **Run anyway**. It appears because the game is not signed with a paid certificate.
 
-You need:
+On Windows you need:
 - Windows 10 or 11, 64 bit
 - A graphics card with Vulkan 1.3, DirectX 12 or OpenGL 4.6 (most NVIDIA, AMD and Intel cards from the last few years)
 - Play in a window, a borderless window or full screen: Settings, Picture, Window
@@ -164,7 +167,41 @@ Creative mode, under Settings, Cheats, makes everything in Survival free, keeps 
 2. Install the [Vulkan SDK](https://vulkan.lunarg.com/).
 3. NVIDIA DLSS: the NVIDIA files are not in this repository. Download the [DLSS SDK](https://github.com/NVIDIA/DLSS) and copy the files from its `include` folder, `nvsdk_ngx_s.lib` from `lib/Windows_x86_64/x64` and `nvngx_dlss.dll` from `lib/Windows_x86_64/rel` into `native/dlss`.
 4. Install [Python 3](https://www.python.org/): the build translates the shaders for DirectX 12 and OpenGL with it (`tools/dx12/translate.py`, `tools/opengl/translate.py`). This takes some minutes the first time.
-5. Run `native/build.bat`. The program is written to `native/bin/AtomicsVoxelEngine.exe`.
+5. Run `native/build.bat`. The program is written to `native/bin/AtomicsEngine.exe`.
+
+### Linux and macOS
+
+The Linux x86_64 and macOS arm64 builds use CMake 3.20 or later, Python 3, and `glslc` from the Vulkan SDK (in `PATH` or under `VULKAN_SDK/bin`).
+
+On Ubuntu 22.04 or later:
+
+```sh
+sudo apt-get install cmake pkg-config python3 libvulkan-dev libsdl2-dev libsdl2-image-dev libfreetype-dev
+cmake --preset linux-x64
+cmake --build --preset linux-x64
+ctest --preset linux-x64
+```
+
+On Apple Silicon macOS with Homebrew:
+
+```sh
+brew install molten-vk vulkan-headers vulkan-loader shaderc sdl2 sdl2_image freetype pkg-config
+cmake --preset macos-arm64 -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+cmake --build --preset macos-arm64
+ctest --preset macos-arm64
+```
+
+### Android arm64-v8a
+
+The headless sandbox library cross-compiles with the Android NDK CMake toolchain. With `ANDROID_NDK_LATEST_HOME` set to the NDK folder:
+
+```sh
+cmake --preset android-arm64-v8a
+cmake --build --preset android-arm64-v8a
+sh native/cmake/package_android.sh local out/build/android-arm64-v8a dist
+```
+
+The archive uses `c++_static` and contains `lib/libsandbox.a`, the public headers in `include/` and `data/recipes.txt`. Tests are not run on the build host.
 
 How the engine works, file by file, is in [docs/DIRECTION.md](docs/DIRECTION.md).
 

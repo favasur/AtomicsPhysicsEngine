@@ -72,7 +72,7 @@ std::string testForest(void (*pump)()) {
     run(5);
   };
   // only the oaks and firs, with the time of every pass
-  const bool quick = wcsstr(GetCommandLineW(), L" forest quick");
+  const bool quick = wcsstr(platform::commandLineC(), L" forest quick");
   auto flat = [](D3 v, D3 n) { return planet::unit(v - n * planet::dot(v, n)); };
   auto off = [](D3 n, D3 d, double m) { return planet::unit(n + d * (m / planet::R)); };
   auto apart = [](D3 p, D3 q) {

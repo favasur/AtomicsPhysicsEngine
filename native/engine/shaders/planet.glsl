@@ -60,12 +60,12 @@ layout(buffer_reference, scalar) buffer Planet {
   // what people left near you (props.glsl): x, height over the sea, z, which + how far it is turned round (0 to 1); how many
   vec4 props[12];
   ivec4 propN;
-  // the outer worlds (voxmarch.glsl). For each face of the cube the two walls between columns that lie near you: normal and
+  // the outer worlds (blockmarch.glsl). For each face of the cube the two walls between columns that lie near you: normal and
   // distance, then across them and distance from the middle; which columns they are, and (x of the three) the face turned to you
-  vec4 voxN[12], voxT[12];
-  ivec4 voxI[6];
-  ivec4 voxNow[24];  // per face and level: the first column kept, now and the frame before
-  ivec4 voxOn;  // 1 = this is one; which bodies the next two are
+  vec4 blockN[12], blockT[12];
+  ivec4 blockI[6];
+  ivec4 blockNow[24];  // per face and level: the first column kept, now and the frame before
+  ivec4 blockOn;  // 1 = this is one; which bodies the next two are
   vec4 worlds[2];  // other bodies in the sky, besides g.moon: the way there, sine of half their width
   vec4 floors[48];  // survival: what somebody built on the ground, x, -, z, how far round it nothing grows; propN.z of them
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;

@@ -1,4 +1,4 @@
-// AtomicsColumnEngine native — immediate-mode UI. Font glyphs are rasterised once with GDI into an atlas;
+// Atomics Physics Engine native — immediate-mode UI. Font glyphs are rasterised once with GDI into an atlas;
 // everything else (panels, buttons, sliders, checkboxes, text) is batched quads in one draw call.
 #pragma once
 #ifndef UI_NO_GL  // the beach draws the same widgets with Vulkan: it takes the glyphs from raster() and the corners from verts
@@ -6,6 +6,12 @@
 #else
 typedef unsigned GLuint;
 #endif
+#include "../platform/platform.h"
+#ifndef _WIN32
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif
+#include <cstring>
 #include <string>
 #include <vector>
 #include <cstdio>
@@ -71,13 +77,8 @@ struct UI {
 
   // person: the setting "Interface size"
   static float scaleFor(int W, int H, float person) {
-    // what Windows is set to, on a screen of small dots
-    static const float dots = [] {
-      HDC dc = GetDC(nullptr);
-      const float d = GetDeviceCaps(dc, LOGPIXELSX) / 96.f;
-      ReleaseDC(nullptr, dc);
-      return d;
-    }();
+    // what the desktop is set to, on a screen of small dots
+    static const float dots = platform::displayDpi();
     const float fits = std::min(H / 900.f, W / 1500.f), screen = std::min({ dots, W / 1100.f, H / 680.f }),
                 s = std::clamp(std::clamp(std::max(fits, screen), 1.f, 2.4f) * person, 0.7f, 2.4f);
     return std::max(0.7f, std::round(std::min(s, W / 820.f) * 20) / 20);
@@ -169,7 +170,8 @@ struct UI {
   int dots(float v) const { return std::max(1, (int)std::lround(v * scale)); }
 
   // ---- everything that is drawn comes from one sheet: letters, corners and signs, made for the size the UI has now
-  std::vector<uint8_t> raster(HDC refDC) {
+  std::vector<uint8_t> raster(platform::DeviceContext refDC) {
+#ifdef _WIN32
     // every size of letter is drawn once with GDI, so a title is as sharp as small print
     HDC dc = CreateCompatibleDC(refDC);
     BITMAPINFO bi{};
@@ -239,6 +241,82 @@ struct UI {
     corners(a, x, y);
     a[0] = 255;  // solid texel at (0,0) for untextured quads
     return a;
+#else
+    // FreeType draws the letters once into the same atlas on Linux and macOS
+    (void)refDC;
+    std::vector<uint8_t> a((size_t)atlasW * atlasH, 0);
+    static FT_Library lib = nullptr;
+    if (!lib && FT_Init_FreeType(&lib) != 0) return a;
+    const int size[FONTS] = { 16, 20, 30, 104 };
+    const bool bold[FONTS] = { false, true, true, true };
+    static const char* const REG[] = { "/System/Library/Fonts/Helvetica.ttc",
+                                       "/System/Library/Fonts/Supplemental/Arial.ttf",
+                                       "/Library/Fonts/Arial.ttf",
+                                       "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                       "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                                       "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                                       "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", nullptr };
+    static const char* const BLD[] = { "/System/Library/Fonts/Helvetica.ttc",
+                                       "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                                       "/Library/Fonts/Arial Bold.ttf",
+                                       "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                                       "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                                       "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                                       "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf", nullptr };
+    int x = 2, y = 2;
+    for (int f = 0; f < FONTS; f++) {
+      FT_Face ft = nullptr;
+      const char* const* fonts = bold[f] ? BLD : REG;
+      for (int k = 0; fonts[k]; k++)
+        if (FT_New_Face(lib, fonts[k], 0, &ft) == 0) break;
+        else ft = nullptr;
+      if (!ft) {
+        high[f] = size[f];
+        if (f == BODY) lineH = high[f];
+        continue;
+      }
+      const int px = std::max(6, (int)std::lround(dots((float)size[f])));
+      FT_Set_Pixel_Sizes(ft, 0, (FT_UInt)px);
+      const int cellH = std::max(1, (int)std::ceil(ft->size->metrics.height / 64.0));
+      const int ascent = (int)std::ceil(ft->size->metrics.ascender / 64.0);
+      high[f] = (int)std::ceil(cellH / scale) + (f == BODY ? 3 : 0);
+      if (f == BODY) lineH = high[f];
+      for (int c = 32; c < 128; c++) {
+        if (f == TITLE && !strchr("ATOMICS", c)) {
+          face[f][c - 32] = face[HEAD][c - 32];
+          continue;
+        }
+        if (FT_Load_Char(ft, (FT_ULong)c, FT_LOAD_RENDER)) {
+          face[f][c - 32] = { 0, 0, 0, 0, 0 };
+          continue;
+        }
+        const FT_GlyphSlot g = ft->glyph;
+        const int adv = (int)std::lround(g->advance.x / 64.0);
+        const int bw = (int)g->bitmap.width, bh = (int)g->bitmap.rows;
+        if (x + std::max(bw, adv) + 3 >= atlasW) {
+          x = 2;
+          y += cellH + 2;
+        }
+        const int base = y + ascent;
+        const int left = x + (int)g->bitmap_left, top = base - (int)g->bitmap_top;
+        for (int j = 0; j < bh; j++)
+          for (int i = 0; i < bw; i++) {
+            const int tx = left + i, ty = top + j;
+            if (tx >= 0 && tx < atlasW && ty >= 0 && ty < atlasH && g->bitmap.buffer)
+              a[(size_t)ty * atlasW + tx] = std::max(a[(size_t)ty * atlasW + tx], g->bitmap.buffer[(size_t)j * g->bitmap.pitch + i]);
+          }
+        face[f][c - 32] = { (float)x / atlasW, (float)y / atlasH, (float)(x + std::max(adv, 1)) / atlasW,
+                            (float)(y + cellH) / atlasH, adv };
+        x += adv + 3;
+      }
+      x = 2;
+      y += cellH + 2;
+      FT_Done_Face(ft);
+    }
+    corners(a, x, y);
+    a[0] = 255;  // solid texel at (0,0) for untextured quads
+    return a;
+#endif
   }
 
   // corners and signs, worked out from distances
@@ -453,7 +531,7 @@ struct UI {
   }
 
   // the letters for the size there is now
-  void letters(HDC refDC) {
+  void letters(platform::DeviceContext refDC) {
     sheetNow = raster(refDC);
     if (!fontTex) glGenTextures(1, &fontTex);
     glBindTexture(GL_TEXTURE_2D, fontTex);
@@ -463,12 +541,12 @@ struct UI {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   }
 
-  bool init(HDC refDC) {
+  bool init(platform::DeviceContext refDC) {
     letters(refDC);
-    const char* vs = R"(#version 450
+    const char* vs = R"(#version 410
 layout(location=0) in vec2 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aC; uniform vec2 uScreen; out vec2 vUV; out vec4 vC;
 void main(){ vUV = aUV; vC = aC; gl_Position = vec4(aP.x/uScreen.x*2.0-1.0, 1.0-aP.y/uScreen.y*2.0, 0.0, 1.0); })";
-    const char* fs = R"(#version 450
+    const char* fs = R"(#version 410
 in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[4]; out vec4 o;
 void main(){
   vec2 dx = dFdx(vUV), dy = dFdy(vUV);

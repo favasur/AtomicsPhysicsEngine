@@ -31,7 +31,7 @@ std::string testFire(void (*pump)()) {
   };
   auto say = [&](const char* what, bool good) { note("%-60s %s\n", what, good ? "ok" : "FAILED"); };
   auto only = [&](const wchar_t* n) {
-    const wchar_t* c = GetCommandLineW();
+    const wchar_t* c = platform::commandLineC();
     bool some = false;
     for (const wchar_t* w : { L" camp", L" field", L" palm_", L" fir_" }) some |= wcsstr(c, w) != nullptr;
     return !some || wcsstr(c, n) != nullptr;

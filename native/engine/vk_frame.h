@@ -44,14 +44,18 @@ struct Context : Pictures {
     return f.async ? f.sim : f.cmd;
   }
 
-  void init(HINSTANCE hi, HWND hw, bool validate, bool sync) {
+  void init(platform::NativeInstance hi, platform::NativeWindow hw, bool validate, bool sync) {
     vsync = sync;
     lookBack();
     openDevice(hi, hw, validate);
     loadMade();
     takeQueues();
+#ifdef ATOMICS_DLSS
     if (!realVulkan()) dlss.why = "it needs Vulkan";
     else startDlss();
+#else
+    dlss.why = "NVIDIA DLSS needs Windows";
+#endif
     startFlight();
     makeLayouts();
     makeFrames();
@@ -72,8 +76,7 @@ struct Context : Pictures {
     if (resized || !swap) makeSwapchain();
     if (!size.width || !size.height) return nullptr;
     Frame& f = fr[frame % FRAMES];
-    LARGE_INTEGER t0, t1, hz;
-    QueryPerformanceCounter(&t0);
+    const uint64_t t0 = platform::performanceCounter();
     // looked at here, or the notes of the frame that brought the card down are written over by the next one (vk_flight.h)
     ok(vkWaitForFences(dev, 1, &f.done, VK_TRUE, UINT64_MAX), "wait");
     if (f.simBusy) {
@@ -83,9 +86,9 @@ struct Context : Pictures {
     }
     readStamps(f);
     VkResult r = vkAcquireNextImageKHR(dev, swap, UINT64_MAX, f.acquired, nullptr, &image);
-    QueryPerformanceCounter(&t1);
-    QueryPerformanceFrequency(&hz);
-    waited += double(t1.QuadPart - t0.QuadPart) / hz.QuadPart;
+    const uint64_t t1 = platform::performanceCounter();
+    const uint64_t hz = platform::performanceCounterFrequency();
+    waited += double(t1 - t0) / double(hz);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
       resized = true;
       return nullptr;

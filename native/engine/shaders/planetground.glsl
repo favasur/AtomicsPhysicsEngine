@@ -261,9 +261,9 @@ float fallWater(vec2 uv) {
 // LUNA: a world without sea, rivers and life, the moon and the two outer worlds. AIRLESS: the moon alone
 #define LUNA (PL.falls.w >= 1)
 #define AIRLESS (PL.falls.w == 1)
-#define VOXEL (PL.falls.w >= 2)
-#define VOXFN
-#include "voxland.glsl"
+#define BLOCK (PL.falls.w >= 2)
+#define BLOCKFN
+#include "blockland.glsl"
 // radius, and how far the ground lies above it, so that nothing is ever below the level the sea would have
 const float RMOON = ATOMICS_MOON_RADIUS, MOONUP = ATOMICS_MOON_UP;
 const int CRAT[11] = int[](4, 5, 6, 15, 16, 17, 18, 19, 20, 21, 22);
@@ -519,26 +519,26 @@ vec4 ridge(vec4 n) {
   return vec4(r * r, -2.0 * r * n.x / q * n.yzw);
 }
 
-// the ground of a outer world as the simulation sees it: level tops and sheer walls. eVox: what it is
-int eVox = 0;
+// the ground of a outer world as the simulation sees it: level tops and sheer walls. eBlock: what it is
+int eBlock = 0;
 
 // the column a direction lies in
-ivec3 voxCellOf(vec3 n) {
+ivec3 blockCellOf(vec3 n) {
   vec3 a = abs(n);
   int ax = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
   vec2 q = atan(vec2(n[(ax + 1) % 3], n[(ax + 2) % 3]) / a[ax]) / (PI / 4.0) + 1.0;
-  return ivec3(clamp(ivec2(floor(q * 32768.0)), ivec2(0), ivec2(VOXN - 1)), ax * 2 + (n[ax] < 0.0 ? 1 : 0));
+  return ivec3(clamp(ivec2(floor(q * 32768.0)), ivec2(0), ivec2(BLOCKN - 1)), ax * 2 + (n[ax] < 0.0 ? 1 : 0));
 }
 
-Earth voxEarth(vec3 dl) {
-  ivec3 c = voxCellOf(PL.N + dl);
-  VoxCol v = voxColumn(PL.falls.w, c.z, c.x, c.y, 0);
-  eVox = v.mat;
+Earth blockEarth(vec3 dl) {
+  ivec3 c = blockCellOf(PL.N + dl);
+  BlockCol v = blockColumn(PL.falls.w, c.z, c.x, c.y, 0);
+  eBlock = v.mat;
   Earth o;
   // you can stand on what floats, once you are up there
   if (v.hi > 0.0 && v.over != M_PINE && v.over != M_CHARRED && PL.alt > v.hi - 0.6) {
     v.h = v.hi;
-    eVox = v.over;
+    eBlock = v.over;
   }
   o.y = o.m = v.h;
   o.g = o.mg = vec3(0.0);
@@ -552,7 +552,7 @@ Earth voxEarth(vec3 dl) {
 Earth earthAt(vec3 dl, float foot) {
   eClime = vec4(0.0);
   eErg = eTable = eOasis = eIce = eSwamp = 0.0;
-  if (VOXEL) return voxEarth(dl);
+  if (BLOCK) return blockEarth(dl);
   if (LUNA) return moonAt(false, dl, foot);
   float raw = WILD ? WLAND : 0.0, crag = 1.0, mtn = 0.0;
   vec3 g = vec3(0.0);
@@ -910,9 +910,9 @@ void strataAt(vec3 dl, float foot, Earth e, float grade, out vec3 top, out vec3 
   if (LUNA) {
     eBroad = 0.0;
     eTuft = -9.0;
-    if (VOXEL) {  // loose snow and ash are its sand, broken ice and rock its gravel
-      top = vec3(0.0, voxHard(eVox) ? 0.9 : 0.0, 0.0);
-      deep = vec3(0.0, voxHard(eVox) ? 0.9 : 0.25, 0.0);
+    if (BLOCK) {  // loose snow and ash are its sand, broken ice and rock its gravel
+      top = vec3(0.0, blockHard(eBlock) ? 0.9 : 0.0, 0.0);
+      deep = vec3(0.0, blockHard(eBlock) ? 0.9 : 0.25, 0.0);
       return;
     }
     top = vec3(0.0, 0.05 + 0.40 * smoothstep(0.40, 0.75, grade) + 0.35 * smoothstep(0.5, 1.2, eFresh), 0.0);

@@ -81,10 +81,10 @@ std::string testSpeed(void (*pump)()) {
   G.pitch = -0.12f;
   run(200);
   // only what the light costs, about a minute
-  const bool hidden = wcsstr(GetCommandLineW(), L" hidden") != nullptr;  // only what the test for trees behind hills saves
+  const bool hidden = wcsstr(platform::commandLineC(), L" hidden") != nullptr;  // only what the test for trees behind hills saves
   if (!hidden) {
     for (int l : { 0, 1, 3, 4 }) {
-      if (l != 3 && wcsstr(GetCommandLineW(), L" two")) continue;
+      if (l != 3 && wcsstr(platform::commandLineC(), L" two")) continue;
       set_.preset(l);
       set_.v[S::WEATHER] = 1;
       G.give();
@@ -101,8 +101,8 @@ std::string testSpeed(void (*pump)()) {
     run(200);
     live("High, facing the sea");
     passes();
-    if (wcsstr(GetCommandLineW(), L" short") ||
-        wcsstr(GetCommandLineW(), L" two")) {  // the levels and two views, about a minute: for before and after a change
+    if (wcsstr(platform::commandLineC(), L" short") ||
+        wcsstr(platform::commandLineC(), L" two")) {  // the levels and two views, about a minute: for before and after a change
       set_ = keep;
       G.give();
       return log;
@@ -256,7 +256,7 @@ std::string testSpeed(void (*pump)()) {
     // the picture both ways, to see they match
     {
       const std::wstring dir = docs + L"\\..\\native\\bin\\speed_shots";
-      CreateDirectoryW(dir.c_str(), nullptr);
+      platform::createDirectory(dir);
       const std::wstring n = std::wstring(sc.n, sc.n + strlen(sc.n));
       for (int k = 0; k < 2; k++) {
         G.beach.old = k ? 0 : 63;

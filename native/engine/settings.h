@@ -1,6 +1,7 @@
 // Everything the Esc menu can change. Each setting is one number with a range and, if it costs frames, a value for each of the
 // six quality levels. Kept in saves\settings.txt as "key value" lines. menu.inc hands them to the shaders in Globals::opt.
 #pragma once
+#include "../platform/platform.h"
 
 struct Settings {
   enum Id {
@@ -208,7 +209,7 @@ struct Settings {
 
   // old: the file was written before auto_pick was there
   float v[COUNT];
-  std::wstring file;
+  platform::Path file;
   bool dirty = false, old = false;
 
   Settings() {
@@ -267,9 +268,9 @@ struct Settings {
     dirty = true;
   }
 
-  void load(const std::wstring& f) {
+  void load(const platform::Path& f) {
     file = f;
-    FILE* h = _wfopen(f.c_str(), L"r");
+    FILE* h = platform::fopen(f, "r");
     if (!h) return;
     char k[64];
     float x;
@@ -287,7 +288,7 @@ struct Settings {
   void save() {
     if (!dirty || file.empty()) return;
     dirty = false;
-    if (FILE* h = _wfopen(file.c_str(), L"w")) {
+    if (FILE* h = platform::fopen(file, "w")) {
       for (int i = 0; i < COUNT; i++) fprintf(h, "%s %.4f\n", D[i].key, v[i]);
       fclose(h);
     }

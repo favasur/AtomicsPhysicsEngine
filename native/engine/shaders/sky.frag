@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "shade.glsl"
-#include "voxball.glsl"
+#include "blockball.glsl"
 layout(location = 0) in vec3 vD;
 layout(location = 0) out vec4 o;
 
@@ -17,7 +17,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
   vec3 w = normalize(toWorld(n)), Sw = toWorld(S);
   if (which >= 2) {
     vec3 alb, N, glow;
-    voxBall(which, w, Sw, t * angle * VOXR / facing, alb, N, glow);
+    blockBall(which, w, Sw, t * angle * BLOCKR / facing, alb, N, glow);
     float day = smoothstep(-0.15, 0.12, mu), haze = raised(1.0 - facing, 2.5);
     vec3 air = which == 2 ? vec3(0.55, 0.85, 1.25) : vec3(1.10, 0.42, 0.16);
     return mix(alb / PI * (19.0 * max(dot(N, Sw), 0.0) * smoothstep(-0.05, 0.05, mu) + 1.0 * day) + glow, air * 1.8 * day, 0.08 + 0.72 * haze);
@@ -207,7 +207,7 @@ void main() {
     [[dont_unroll]] for (int i = pc.g.gone.x > 0.0 ? 1 : 0; i < 3; i++) {
       vec4 q = i == 0 ? vec4(M, wide) : PL.worlds[i - 1];
       if (dot(d, q.xyz) <= 0.0) continue;
-      vec4 b = otherBall(i == 0 ? (LUNA ? 0 : 1) : PL.voxOn[i], d, q.xyz, q.w);
+      vec4 b = otherBall(i == 0 ? (LUNA ? 0 : 1) : PL.blockOn[i], d, q.xyz, q.w);
       if (b.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * b.rgb, b.a);
     }
     float solarCov = pc.g.moonState[1].z, solarTotal = pc.g.moonState[1].x, solarAnnular = pc.g.moonState[1].y;

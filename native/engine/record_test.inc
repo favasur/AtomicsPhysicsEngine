@@ -46,7 +46,7 @@ std::string testRecord(void (*pump)()) {
   const int mode = picture.mode;
   const VkExtent2D window = ctx.size;
   try {
-    for (int k = wcsstr(GetCommandLineW(), L" page") ? 2 : 0; k < 2; k++) {
+    for (int k = wcsstr(platform::commandLineC(), L" page") ? 2 : 0; k < 2; k++) {
       // 1080p at 60, then 4K at 30 with the writing
       set_ = mine;
       set_.v[S::RECSIZE] = k ? 3.f : 1.f;
@@ -88,14 +88,12 @@ std::string testRecord(void (*pump)()) {
       log += b;
       say("the world keeps the time of the film", std::fabs(sim - double(n) / rate) < 0.02);
       std::string out;
-      if (FILE* p =
-              _wpopen((L"ffprobe -v error -count_frames -show_entries "
-                       L"stream=codec_type,width,height,r_frame_rate,nb_read_frames,duration,color_space -of compact=nk=0 \"" +
-                       path + L"\"")
-                          .c_str(),
-                      L"r")) {
+      if (FILE* p = platform::popenW(L"ffprobe -v error -count_frames -show_entries "
+                                      L"stream=codec_type,width,height,r_frame_rate,nb_read_frames,duration,color_space -of compact=nk=0 \"" +
+                                          path + L"\"",
+                                      "r")) {
         while (fgets(b, sizeof b, p)) out += b;
-        _pclose(p);
+        platform::pcloseW(p);
       }
       log += out;
       char want[200];

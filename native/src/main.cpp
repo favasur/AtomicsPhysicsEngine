@@ -1,4 +1,4 @@
-// AtomicsColumnEngine: the window, the start menu and the test runs. The planet itself is beach/app.cpp, which draws with
+// Atomics Physics Engine: the window, the start menu and the test runs. The planet itself is beach/app.cpp, which draws with
 // Vulkan in a window of its own over this one; this one draws the menu with OpenGL.
 #include "glload.h"
 #include <intrin.h>
@@ -35,7 +35,7 @@ static const bool newEnough = [] {
   int r[4];
   __cpuid(r, 1);
   if ((r[2] >> 27 & 3) == 3 && (_xgetbv(0) & 6) == 6) return true;  // the processor has it, and Windows keeps its registers
-  MessageBoxA(nullptr, "This processor is too old for the game: it has no AVX.", "AtomicsColumnEngine", MB_ICONERROR);
+  MessageBoxA(nullptr, "This processor is too old for the game: it has no AVX.", "Atomics Physics Engine", MB_ICONERROR);
   ExitProcess(1);
 }();
 
@@ -56,7 +56,7 @@ static bool running = true, testRun = false, playing = false;
 // what went wrong, at the foot of the menu
 static std::string msg;
 static double msgTill = 0;
-static const wchar_t* TITLE = L"AtomicsColumnEngine";
+static const wchar_t* TITLE = L"Atomics Physics Engine";
 
 // ---- screenshots: PNG, stored without packing
 static uint32_t crc32b(const uint8_t* d, size_t n, uint32_t c = 0xFFFFFFFF) {
@@ -74,7 +74,7 @@ static uint32_t crc32b(const uint8_t* d, size_t n, uint32_t c = 0xFFFFFFFF) {
   return c;
 }
 
-static void writePNG(const std::wstring& path, int W, int H, const std::vector<uint8_t>& rgba) {
+static void writePNG(const platform::Path& path, int W, int H, const std::vector<uint8_t>& rgba) {
   std::vector<uint8_t> raw;
   for (int y = H - 1; y >= 0; y--) {
     raw.push_back(0);
@@ -102,7 +102,7 @@ static void writePNG(const std::wstring& path, int W, int H, const std::vector<u
   }
   uint32_t ad = (b << 16) | a;
   for (int i = 3; i >= 0; i--) z.push_back((ad >> (i * 8)) & 255);
-  FILE* f = _wfopen(path.c_str(), L"wb");
+  FILE* f = platform::fopen(path, "wb");
   if (!f) return;
   auto be = [&](uint32_t v) {
     uint8_t q[4] = { uint8_t(v >> 24), uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v) };
@@ -137,9 +137,9 @@ static void writePNG(const std::wstring& path, int W, int H, const std::vector<u
 }
 
 static std::wstring docsDir() {
-  std::wstring d = DataDir::get().root + L"\\docs";
-  CreateDirectoryW(d.c_str(), nullptr);
-  return d;
+  const platform::Path d = DataDir::get().root / "docs";
+  platform::createDirectory(d);
+  return d.wstring();
 }
 
 static void screenshot(const std::wstring& name) {
@@ -327,7 +327,7 @@ static void pump() {
 // ---- --beach-shot <name> ...: the planet is opened from the menu, tested by beach/*_test.inc, and the report goes to
 // docs/<file>.txt
 static void report(const wchar_t* name, const std::string& log) {
-  if (FILE* f = _wfopen((docsDir() + L"\\" + name + L".txt").c_str(), L"wb")) {
+  if (FILE* f = platform::fopen(platform::Path(docsDir()) / (std::wstring(name) + L".txt"), "wb")) {
     fwrite(log.data(), 1, log.size(), f);
     fclose(f);
   }
@@ -468,7 +468,7 @@ static void runTests(const wchar_t* line) {
 // something is broken at the start: say so; a test run writes it down instead of waiting for a click
 static void complain(const char* text) {
   if (testRun) report(L"error", std::string(text) + " FAILED\n");
-  else MessageBoxA(nullptr, text, "AtomicsColumnEngine", MB_ICONERROR);
+  else MessageBoxA(nullptr, text, "Atomics Physics Engine", MB_ICONERROR);
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
@@ -483,11 +483,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int) {
     complain("The menu could not be drawn.");
     return 1;
   }
-  shots.start(testRun ? 0 : (int)(GetTickCount64() / 1000));
+  shots.start(testRun ? 0 : (int)(platform::monotonicMilliseconds() / 1000));
   startMenu.screenHz = GetDeviceCaps(hdc, VREFRESH);
   if (!testRun) {
     const std::wstring saves = docsDir() + L"\\..\\saves";
-    CreateDirectoryW(saves.c_str(), nullptr);
+    platform::createDirectory(saves);
     startMenu.settingsFile = saves + L"\\settings.txt";
     startMenu.read();
     graphics::choice.load(saves);

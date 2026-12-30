@@ -1,3 +1,4 @@
+#ifdef _WIN32
 // The part of Vulkan that the game uses, made of DirectX 12.
 //
 // vulkan-1.dll is loaded late, at the first call. When DirectX 12 is wanted, the hook at the end of this file hands out the
@@ -1606,3 +1607,4 @@ std::string dx12::why() {
 }
 
 extern "C" const PfnDliHook __pfnDliNotifyHook2 = hook;
+#endif  // _WIN32

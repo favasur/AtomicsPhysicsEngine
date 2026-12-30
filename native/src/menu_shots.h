@@ -2,6 +2,7 @@
 // each moving slowly and fading into the next. Included by main.cpp.
 #pragma once
 #include "ui.h"
+#ifdef _WIN32
 #include <objidl.h>
 #include <algorithm>
 
@@ -12,11 +13,15 @@ using std::min;
 
 #include <gdiplus.h>
 #include <shlwapi.h>
-#include <future>
-#include <vector>
-
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "shlwapi.lib")
+#else
+#include <SDL.h>
+#include <SDL_image.h>
+#include <algorithm>
+#endif
+#include <future>
+#include <vector>
 
 struct MenuShots {
   // in the order of the numbers in menu.rc, from 1 on
@@ -27,8 +32,12 @@ struct MenuShots {
 
   // first: the picture to begin with
   void start(int first) {
+#ifdef _WIN32
     Gdiplus::GdiplusStartupInput in;
     Gdiplus::GdiplusStartup(&token, &in, nullptr);
+#else
+    IMG_Init(IMG_INIT_JPG);
+#endif
     next = first % COUNT;
     for (int k = 0; k < 2; k++) cards[k] = std::async(std::launch::async, unpack, 30 + k);
     ask();
@@ -83,13 +92,16 @@ private:
   Shot shot[2];
   double since = -1e9;
   int next = 0;
+#ifdef _WIN32
   ULONG_PTR token = 0;
+#endif
   // unpacked beside the menu, so that it does not stop for it
   std::future<Dots> coming, cards[2];  // cards: the pictures of the two games, 31 and 32 in menu.rc
 
   static Dots unpack(int n) {
     Dots d;
     d.n = n;
+#ifdef _WIN32
     const HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(n + 1), MAKEINTRESOURCEW(10));
     if (!r) return d;
     IStream* s = SHCreateMemStream((const BYTE*)LockResource(LoadResource(nullptr, r)), SizeofResource(nullptr, r));
@@ -110,6 +122,24 @@ private:
     }
     s->Release();
     return d;
+#else
+    const platform::Resource r = platform::resource(n + 1);
+    if (!r) return d;
+    SDL_RWops* rw = SDL_RWFromConstMem(r.data, (int)r.size);
+    if (!rw) return d;
+    SDL_Surface* s = IMG_Load_RW(rw, 1);
+    if (!s) return d;
+    SDL_Surface* c = SDL_ConvertSurfaceFormat(s, SDL_PIXELFORMAT_ARGB8888, 0);
+    SDL_FreeSurface(s);
+    if (!c) return d;
+    d.w = c->w;
+    d.h = c->h;
+    d.bgra.resize((size_t)d.w * d.h * 4);
+    for (int y = 0; y < d.h; y++)
+      memcpy(d.bgra.data() + (size_t)y * d.w * 4, (const uint8_t*)c->pixels + (size_t)y * c->pitch, (size_t)d.w * 4);
+    SDL_FreeSurface(c);
+    return d;
+#endif
   }
 
   void ask() {

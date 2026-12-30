@@ -6,14 +6,8 @@ std::string testBegin(void (*pump)()) {
   G.hint = -1;
   std::string log;
   char b[200];
-  FILETIME made, x;
-  GetProcessTimes(GetCurrentProcess(), &made, &x, &x, &x);
-  auto sinceStart = [&] {
-    FILETIME t;
-    GetSystemTimeAsFileTime(&t);
-    auto all = [](FILETIME f) { return ((uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime) * 1e-7; };
-    return all(t) - all(made);
-  };
+  const double made = platform::processAgeSeconds();
+  auto sinceStart = [&] { return platform::processAgeSeconds() - made; };
   auto run = [&](int n) {
     for (int i = 0; i < n; i++) {
       pump();

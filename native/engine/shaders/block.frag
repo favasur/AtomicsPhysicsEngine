@@ -1,11 +1,11 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
-// The outer worlds, all of their ground in one pass over the picture: a ray finds the column (voxmarch.glsl), a second one asks
+// The outer worlds, all of their ground in one pass over the picture: a ray finds the column (blockmarch.glsl), a second one asks
 // whether the sun reaches it, and the surface is given its material here. Nothing of it is a picture or a mesh.
 #define LAND(p)
 #include "shade.glsl"
-#include "voxmarch.glsl"
+#include "blockmarch.glsl"
 layout(location = 0) in vec3 vD;
 layout(location = 0) out vec4 o;
 
@@ -118,11 +118,11 @@ Cube cubeLook(int mat, vec3 w, vec3 N, vec3 V, float below, float tone, bool top
 float crowd(int s, int k, ivec2 c, float y, vec2 q, out float warm) {
   float open[4];
   float hi[9];
-  int last = (VOXN >> k) - 1;
+  int last = (BLOCKN >> k) - 1;
   warm = 0.0;
   for (int i = 0; i < 9; i++) {
     ivec2 d = ivec2(i % 3, i / 3) - 1;
-    VoxCol o = voxOpen(voxStore().d[voxAt(s, k, clamp(c + d, ivec2(0), ivec2(last)))]);
+    BlockCol o = blockOpen(blockStore().d[blockAt(s, k, clamp(c + d, ivec2(0), ivec2(last)))]);
     float h = o.h;
     if (o.hi > 0.0 && o.lo < y + 2.0) h = max(h, o.hi);
     hi[i] = clamp((h - y) / (0.6 * float(1 << k)), 0.0, 1.0);
@@ -160,12 +160,12 @@ vec3 lightOn(Cube l, vec3 V, float sun, float open, vec3 up) {
 }
 
 // height of a natural column stored at level k; if it is outside the kept window, ask the same formula as the CPU
-float voxGroundHeight(int s, int face, int k, ivec2 c) {
-  const ivec2 last = ivec2((VOXN >> k) - 1);
+float blockGroundHeight(int s, int face, int k, ivec2 c) {
+  const ivec2 last = ivec2((BLOCKN >> k) - 1);
   c = clamp(c, ivec2(0), last);
-  if (voxHas(s, k, c >> 3)) return voxOpen(voxStore().d[voxAt(s, k, c)]).h;
+  if (blockHas(s, k, c >> 3)) return blockOpen(blockStore().d[blockAt(s, k, c)]).h;
   const int z = 1 << k;
-  return voxColumn(PL.falls.w, face, (c.x << k) + (z >> 1), (c.y << k) + (z >> 1), k).h;
+  return blockColumn(PL.falls.w, face, (c.x << k) + (z >> 1), (c.y << k) + (z >> 1), k).h;
 }
 
 void main() {
@@ -173,12 +173,12 @@ void main() {
   float t;
   float jit = hash3(speckle(gl_FragCoord.xy), 71).x;
   // the ray of the eye, then from what it meets the ray to the sun: one loop, so the driver has the long function only once
-  VoxHit H, h;
+  BlockHit H, h;
   vec3 from = vec3(0.0), way = d;
   float sun = 0.0, away = 0.0, most = 60000.0;
   int steps = 420;
   [[dont_unroll]] for (int leg = 0; leg < 2; leg++) {
-    h = voxMarch(from, way, away, leg == 0 ? 0.02 : 0.0, most, steps, jit);
+    h = blockMarch(from, way, away, leg == 0 ? 0.02 : 0.0, most, steps, jit);
     if (leg == 1) {
       sun = h.t < 0.0 ? 1.0 : 0.0;
       break;
@@ -201,9 +201,9 @@ void main() {
   px = foot * pc.g.jit.z;
   vec3 at = d * t, R0 = vec3(0.0, PL.R + PL.alt, 0.0), up = normalize(R0 + at), P = pc.g.cam + at, V = -d;
   int s = H.face >> 1, z = 1 << H.k;
-  float r = length(R0), y = voxHigh(PL.alt, r, d.y, t);
-  VoxWalls U = voxWalls(H.face * 2, vec3(0.0), d), W = voxWalls(H.face * 2 + 1, vec3(0.0), d);
-  vec2 q = clamp((vec2(voxIndex(U, t), voxIndex(W, t)) + vec2(U.i0 - H.c.x * z, W.i0 - H.c.y * z)) / float(z), 0.0, 1.0);
+  float r = length(R0), y = blockHigh(PL.alt, r, d.y, t);
+  BlockWalls U = blockWalls(H.face * 2, vec3(0.0), d), W = blockWalls(H.face * 2 + 1, vec3(0.0), d);
+  vec2 q = clamp((vec2(blockIndex(U, t), blockIndex(W, t)) + vec2(U.i0 - H.c.x * z, W.i0 - H.c.y * z)) / float(z), 0.0, 1.0);
   bool top = H.side == V_TOP, fine = H.side == V_FINE;
   float high = H.over ? H.col.hi : H.col.h, below = max(high - y, 0.0);
   int mat = H.over ? H.col.over : H.col.mat;
@@ -217,8 +217,8 @@ void main() {
     else if (emberFire.y > 0.02) mat = M_CHARRED;
     else mat = wasWood ? (mat == M_PINEWOOD ? M_PINEWOOD : M_PINE) : M_GRASS;
   }
-  int floor_ = int(floor(y / VOXH + (top ? -0.5 : 0.0)));
-  float tone = voxRnd(H.c.x * 7 + floor_, H.c.y, 11 + H.k);
+  int floor_ = int(floor(y / BLOCKH + (top ? -0.5 : 0.0)));
+  float tone = blockRnd(H.c.x * 7 + floor_, H.c.y, 11 + H.k);
   // the place in metres, measured from a corner of a big square so that floats hold it
   vec3 w = vec3((vec2(H.c & ((1 << 11) - 1)) + q) * float(z) * 0.48, 0.0).xzy;
   w.y = mod(y, 512.0);
@@ -227,7 +227,7 @@ void main() {
   if (fine) {
     vec4 m = pc.g.M[pc.s].d[idx(H.cell)];
     float depth = max(m.w - PL.sea - y, 0.0);
-    bool hard = voxHard(H.col.mat);
+    bool hard = blockHard(H.col.mat);
     top = H.N.y > 0.5;
     if (H.col.mat == M_SNOW) mat = m.y > 0.35 || depth > 1.0 ? M_ICEBLUE : M_SNOW;
     else if (H.col.mat == M_ASH) mat = m.y > 0.35 || depth > 1.0 ? M_BASALT : M_ASH;
@@ -263,8 +263,8 @@ void main() {
       // smooth ground like the home planet: slope from the neighbouring natural columns, not from a flat step
       const int z = 1 << H.k, ax = H.face >> 1;
       const float cell = float(z) * 0.48;
-      const float hL = voxGroundHeight(s, H.face, H.k, H.c - ivec2(1, 0)), hR = voxGroundHeight(s, H.face, H.k, H.c + ivec2(1, 0));
-      const float hD = voxGroundHeight(s, H.face, H.k, H.c - ivec2(0, 1)), hU = voxGroundHeight(s, H.face, H.k, H.c + ivec2(0, 1));
+      const float hL = blockGroundHeight(s, H.face, H.k, H.c - ivec2(1, 0)), hR = blockGroundHeight(s, H.face, H.k, H.c + ivec2(1, 0));
+      const float hD = blockGroundHeight(s, H.face, H.k, H.c - ivec2(0, 1)), hU = blockGroundHeight(s, H.face, H.k, H.c + ivec2(0, 1));
       const int aU = (ax + 1) % 3, aV = (ax + 2) % 3;
       vec3 tU = vec3(PL.X[aU], PL.N[aU], PL.Z[aU]), tV = vec3(PL.X[aV], PL.N[aV], PL.Z[aV]);
       tU = normalize(tU - up * dot(tU, up));

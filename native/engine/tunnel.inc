@@ -6,14 +6,7 @@
 
 namespace {
 
-std::string narrowUtf8(const std::wstring& w) {
-  if (w.empty()) return std::string();
-  const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-  if (n <= 0) return std::string();
-  std::string s((std::size_t)n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr, nullptr);
-  return s;
-}
+std::string narrowUtf8(const std::wstring& w) { return platform::narrow(w); }
 
 // Nearest tunnel node to a point (surface distance plus height difference). Returns a copy because store lookups
 // return into temporaries.

@@ -43,7 +43,7 @@ struct Tour {
   static float any(float a, float b) { return Game::any(a, b); }
 
   bool wants(int n) const {  // the numbers on the command line, or all
-    const std::wstring line = std::wstring(wcsstr(GetCommandLineW(), L" tour") + 5) + L" ";
+    const std::wstring line = std::wstring(wcsstr(platform::commandLineC(), L" tour") + 5) + L" ";
     const bool some = line.find_first_of(L"0123456789") != std::wstring::npos;
     return !some || line.find(L" " + std::to_wstring(n) + L" ") != std::wstring::npos;
   }
@@ -83,12 +83,12 @@ struct Tour {
     filmer.finish();
     filmer.close();
     filmClock = -1;
-    const bool good = MoveFileExW(made.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+    const bool good = platform::replaceFile(made, to);
     char b[200];
     snprintf(b, sizeof b, "%02d %-42s %5.1f s, %4.0f ms a picture  %s\n", n, what, seconds, (now() - t0) * 1000 / all,
              good ? "ok" : "FAILED");
     log += b;
-    if (FILE* f = _wfopen((dir + L"\\log.txt").c_str(), L"a")) {
+    if (FILE* f = platform::fopen(platform::pathOf(dir) / "log.txt", "a")) {
       fputs(b, f);
       fclose(f);
     }
@@ -387,17 +387,17 @@ struct Tour {
 };
 
 std::string Tour::run() {
-  draft = wcsstr(GetCommandLineW(), L" draft") != nullptr;
-  still = wcsstr(GetCommandLineW(), L" still") != nullptr;
+  draft = wcsstr(platform::commandLineC(), L" draft") != nullptr;
+  still = wcsstr(platform::commandLineC(), L" still") != nullptr;
   start = G.home[1];
   sea = level(G.home[0], start);
   side = planet::cross(start, sea);
   dir = docs + L"\\..\\recordings";
-  CreateDirectoryW(dir.c_str(), nullptr);
-  const bool fast = wcsstr(GetCommandLineW(), L" action") != nullptr;
+  platform::createDirectory(dir);
+  const bool fast = platform::commandLine().find(L" action") != std::wstring::npos;
   dir += fast ? L"\\action" : L"\\tour";
   if (draft) dir += L"_draft";
-  CreateDirectoryW(dir.c_str(), nullptr);
+  platform::createDirectory(dir);
   keep = set_;
   const int mode = picture.mode;
   set_.file.clear();

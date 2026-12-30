@@ -164,9 +164,9 @@ std::string testClimes(void (*pump)()) {
       for (const View& o : V) {
         wchar_t q[40];
         swprintf(q, 40, L" %hs", o.name);
-        some |= wcsstr(GetCommandLineW(), q) != nullptr;
+        some |= wcsstr(platform::commandLineC(), q) != nullptr;
       }
-      if (some && !wcsstr(GetCommandLineW(), w)) continue;
+      if (some && !wcsstr(platform::commandLineC(), w)) continue;
     }
     if (same(v.at)) {
       note("%s: ", v.name);

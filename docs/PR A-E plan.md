@@ -1,6 +1,6 @@
 Inspect the current state of `main` (`v1.9.0f`, commit `cdcd49f`) across `native/sandbox/`, `native/beach/`, `native/build.bat`, and `.github/workflows/build.yml`. Cite only real file paths, structs, and functions you actually read.
 
-Add underground horizontal digging (drift tunnels and caves) to the plan as a hybrid system on top of our existing `ExcavationRecord` nodes—do NOT replace the `768 × 768` (`DX = 0.05` m) surface heightfield with a global 3D voxel grid:
+Add underground horizontal digging (drift tunnels and caves) to the plan as a hybrid system on top of our existing `ExcavationRecord` nodes—do NOT replace the `768 × 768` (`DX = 0.05` m) surface heightfield with a global 3D column grid:
 
 1. Portal opening through the surface shell:
    - When a horizontal excavation meets the surface or a vertical pit wall, mark only the doorway cells with a portal mask so heightfield rendering skips triangles inside the entrance.

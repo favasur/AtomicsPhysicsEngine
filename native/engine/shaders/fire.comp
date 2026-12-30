@@ -7,7 +7,7 @@
 #include "bodies.glsl"
 #include "powers.glsl"
 #include "fire.glsl"
-#include "voxmarch.glsl"
+#include "blockmarch.glsl"
 #include "tree.glsl"
 #include "palm.glsl"
 #include "broad.glsl"
@@ -33,11 +33,11 @@ float lineTo(vec2 p, vec2 a, vec2 b) {
   return distance(p, a + d * clamp(dot(p - a, d) / max(dot(d, d), 1e-9), 0.0, 1.0));
 }
 
-VoxCol emberColumn(vec2 p) {
-  ivec3 vc = voxCellOf(PL.N + chartStep(p));
+BlockCol emberColumn(vec2 p) {
+  ivec3 vc = blockCellOf(PL.N + chartStep(p));
   int face = vc.z, s = face >> 1;
-  if (PL.voxI[s].z == face && voxHas(s, 0, vc.xy >> 3)) return voxOpen(voxStore().d[voxAt(s, 0, vc.xy)]);
-  return voxColumn(3, face, vc.xy.x, vc.xy.y, 0);
+  if (PL.blockI[s].z == face && blockHas(s, 0, vc.xy >> 3)) return blockOpen(blockStore().d[blockAt(s, 0, vc.xy)]);
+  return blockColumn(3, face, vc.xy.x, vc.xy.y, 0);
 }
 
 // Ember at runtime: lava heats dry grass and pines with the lava organic contact model, and water touching lava flashes to
@@ -53,10 +53,10 @@ void emberGround() {
   vec2 p = (vec2(c) + 0.5) * DX;
   int tick = int(pc.g.time * 240.0) & 0xFFFFF;
   vec3 h = hash3(c & 1023, 883), r = hash3(c & 1023, tick);
-  ivec3 vc = voxCellOf(PL.N + chartStep(p));
+  ivec3 vc = blockCellOf(PL.N + chartStep(p));
   int face = vc.z, s = face >> 1;
-  bool stored = PL.voxI[s].z == face && voxHas(s, 0, vc.xy >> 3);
-  VoxCol col = stored ? voxOpen(voxStore().d[voxAt(s, 0, vc.xy)]) : voxColumn(3, face, vc.xy.x, vc.xy.y, 0);
+  bool stored = PL.blockI[s].z == face && blockHas(s, 0, vc.xy >> 3);
+  BlockCol col = stored ? blockOpen(blockStore().d[blockAt(s, 0, vc.xy)]) : blockColumn(3, face, vc.xy.x, vc.xy.y, 0);
   float water = pc.g.U[pc.u].d[i].x;
   float lavaT = pc.g.lavaC.w, meltK = pc.g.lavaB.z;
   bool lava = col.mat == M_LAVA || pc.g.M[pc.s].d[i].y > 1.5;
@@ -90,8 +90,8 @@ void emberGround() {
           for (int dx = -2; dx <= 2; dx++) {
             if (dx == 0 && dz == 0) continue;
             ivec2 nc = vc.xy + ivec2(dx, dz);
-            if (!voxHas(s, 0, nc >> 3)) continue;
-            VoxCol nb = voxOpen(voxStore().d[voxAt(s, 0, nc)]);
+            if (!blockHas(s, 0, nc >> 3)) continue;
+            BlockCol nb = blockOpen(blockStore().d[blockAt(s, 0, nc)]);
             if (nb.mat == M_LAVA && abs(nb.h - col.h) < 2.0) gap = min(gap, length(vec2(float(dx), float(dz))) * 0.48);
           }
       }
@@ -403,7 +403,7 @@ void main() {
     vec2 p = (vec2(c) + h.yz) * DX;
     if (PL.falls.w == 3) {
       if (f.x < 1.0 || h.x > 0.07) return;
-      VoxCol cv = emberColumn(p);
+      BlockCol cv = emberColumn(p);
       bool wood = cv.over == M_PINE || cv.over == M_PINEWOOD || cv.over == M_CHARRED;
       float y = pc.g.S[pc.s].d[idx(c)].x, high = wood ? 0.65 + 1.3 * h.z : 0.22 + 0.55 * h.z;
       flame(vec3(p.x, y + 0.02, p.y), high, wood ? 0.42 : 0.30 + 0.12 * h.y, h.y * 97.0, 1.0);

@@ -33,6 +33,7 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "seasons.h"
+#include "swimming.h"
 #include "tectonics.h"
 #include "trees.h"
 #include "tunnel.h"
@@ -2844,16 +2845,17 @@ void testTunnelSaveFile() {
   check(dig.ok, "the saved drift is dug");
   if (!dig.ok) return;
   for (int i = 0; i < 4; i++) widenTunnelNode(world, store, dig.nodeId);  // 1.25 .. 2.0
-  const ExcavationRecord* n0 = store.findTunnelNodeById(dig.nodeId);
-  check(n0 != nullptr && n0->radius == 2.0 && n0->collapse == 0.0, "the saved hall is 2.0 m wide with no cave-in");
-  if (n0 == nullptr) return;
-  const TunnelDigResult dig2 = mineTunnel(world, store, PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height }, cx);
+  const ExcavationRecord* found = store.findTunnelNodeById(dig.nodeId);
+  check(found != nullptr && found->radius == 2.0 && found->collapse == 0.0, "the saved hall is 2.0 m wide with no cave-in");
+  if (found == nullptr) return;
+  const ExcavationRecord n0 = *found;  // copy: adding the second node can move the stored record
+  const TunnelDigResult dig2 = mineTunnel(world, store, PlanetAnchor{ n0.nx, n0.ny, n0.nz, n0.height }, cx);
   check(dig2.ok && dig2.radius == 2.0 && store.tunnelNodes(world).size() == 2,
         "the wider hall advances with its own 2.0 m radius");
   SupportBeam post;
   post.radius = 0.08;
-  post.a = PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height - n0->radius };
-  post.b = PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height + n0->radius + n0->collapse };
+  post.a = PlanetAnchor{ n0.nx, n0.ny, n0.nz, n0.height - n0.radius };
+  post.b = PlanetAnchor{ n0.nx, n0.ny, n0.nz, n0.height + n0.radius + n0.collapse };
   check(store.addSupportBeam(world, post), "the saved support beam is stored");
   const double endA = post.a.height, endB = post.b.height, beamRadius = post.radius;
 
@@ -2868,16 +2870,16 @@ void testTunnelSaveFile() {
   check(loaded.tunnelNodes(world).size() == 2 && loaded.supportBeamCount() == 1,
         "the loaded store holds both tunnel nodes and the beam");
   const ExcavationRecord* r0 =
-      loaded.findTunnelNodeNear(world, PlanetAnchor{ n0->nx, n0->ny, n0->nz, n0->height }, 0.001);
-  check(r0 != nullptr && r0->radius == 2.0 && r0->height == n0->height && r0->nx == n0->nx && r0->ny == n0->ny &&
-            r0->nz == n0->nz && r0->collapse == n0->collapse && r0->ore == n0->ore &&
+      loaded.findTunnelNodeNear(world, PlanetAnchor{ n0.nx, n0.ny, n0.nz, n0.height }, 0.001);
+  check(r0 != nullptr && r0->radius == 2.0 && r0->height == n0.height && r0->nx == n0.nx && r0->ny == n0.ny &&
+            r0->nz == n0.nz && r0->collapse == n0.collapse && r0->ore == n0.ore &&
             r0->kind == static_cast<uint8_t>(ExcavationKind::Tunnel),
         "a loaded tunnel node keeps its double anchor, radius, collapse and kind");
   const SupportBeam* lb =
-      loaded.findSupportBeamNear(world, PlanetAnchor{ n0->nx, n0->ny, n0->nz, 0.5 * (endA + endB) }, 0.05);
+      loaded.findSupportBeamNear(world, PlanetAnchor{ n0.nx, n0.ny, n0.nz, 0.5 * (endA + endB) }, 0.05);
   check(lb != nullptr && lb->a.height == endA && lb->b.height == endB && lb->radius == beamRadius,
         "the loaded support beam keeps its double endpoints and radius");
-  check(lb != nullptr && lb->a.nx == n0->nx && lb->b.nx == n0->nx, "the loaded beam keeps its planet anchor");
+  check(lb != nullptr && lb->a.nx == n0.nx && lb->b.nx == n0.nx, "the loaded beam keeps its planet anchor");
 
   // A file without TUNN or SUPP (an older sandbox file with an unknown section) loads with zero tunnels.
   const std::string oldPath = "sandbox_tunnels_old.bin";
@@ -8810,6 +8812,106 @@ void testPlateEvolution() {
   check(still, "with evolution interval 0 the plate mosaic and fault layout stay fixed");
 }
 
+void testSwimming() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  const SwimParams sp;
+  // 1. smooth submergence, buoyancy along the local planet normal and anisotropic limb drag
+  check(segmentSubmergence(-0.05, 0.05) == 0.0 && segmentSubmergence(0.05, 0.05) == 1.0 &&
+            near(segmentSubmergence(0.0, 0.05), 0.5, 1e-12),
+        "limb submergence is smooth from 0 to 1 across the waterline");
+  check(segmentSubmergence(1.0, 0.0) == 1.0 && segmentSubmergence(-1.0, 0.0) == 0.0,
+        "a zero-radius capsule still switches at the surface without dividing by zero");
+  const D3 up = normalized(D3{ 1, 2, 3 });
+  const D3 fb = limbBuoyancyN(1000, 3.7, 0.01, 0.5, up);
+  check(near(dot3(fb, up), 18.5, 1e-9) && near(dot3(fb, normalized(D3{ 2, -1, 0 })), 0.0, 1e-9),
+        "buoyancy is rho g V submergence along the local up normal");
+  check(dot3(limbBuoyancyN(1000, 3.7, 0.01, 0.0, up), up) == 0.0, "a dry limb has no buoyancy");
+  const D3 blade = normalized(D3{ 0, 1, 0 });
+  const D3 broad = anisotropicDragForceN(D3{ 0, 2, 0 }, blade, 1000, 1.0, 0.01, 1.25, 0.2);
+  const D3 edge = anisotropicDragForceN(D3{ 2, 0, 0 }, blade, 1000, 1.0, 0.01, 1.25, 0.2);
+  check(near(broad.y, -25.0, 1e-9) && near(broad.x, 0.0, 1e-12), "broadside drag opposes the blade-normal velocity");
+  check(near(edge.x, -4.0, 1e-9) && near(edge.y, 0.0, 1e-12), "edge-on drag is much smaller than broadside drag");
+  check(std::fabs(broad.y) > 5.0 * std::fabs(edge.x), "a cupped hand pushes water far harder than its edge");
+  const D3 half = anisotropicDragForceN(D3{ 0, 2, 0 }, blade, 1000, 0.5, 0.01, 1.25, 0.2);
+  check(near(half.y, -12.5, 1e-9), "partial submergence scales drag smoothly");
+
+  // 2. one stroke phase drives four strokes
+  check(swimStrokeFor(0.05, 0.0, sp) == SwimStroke::Treading && swimStrokeFor(0.30, 0.0, sp) == SwimStroke::Breaststroke &&
+            swimStrokeFor(0.80, 0.0, sp) == SwimStroke::Crawl,
+        "speedCmd picks treading, breaststroke or front crawl");
+  check(swimStrokeFor(0.05, 0.50, sp) == SwimStroke::Dive &&
+            swimStrokeFor(0.80, sp.diveHeadDepthM + 0.01, sp) == SwimStroke::Dive,
+        "a submerged head switches any speed to the underwater dive");
+  check(swimArmPhaseOffset(SwimStroke::Treading, false) == 0.0 && near(swimArmPhaseOffset(SwimStroke::Treading, true), Pi, 1e-12),
+        "treading arms scull in opposite phase");
+  check(swimArmPhaseOffset(SwimStroke::Breaststroke, false) == 0.0 && swimArmPhaseOffset(SwimStroke::Breaststroke, true) == 0.0 &&
+            swimArmPhaseOffset(SwimStroke::Dive, false) == 0.0 && swimArmPhaseOffset(SwimStroke::Dive, true) == 0.0,
+        "breaststroke and dive pull with both arms together");
+  check(swimArmPhaseOffset(SwimStroke::Crawl, false) == 0.0 && near(swimArmPhaseOffset(SwimStroke::Crawl, true), Pi, 1e-12),
+        "front crawl arms alternate by half a cycle");
+  double phi = 0.0;
+  for (int i = 0; i < 100; i++) phi = advanceSwimPhase(phi, 1.25, 0.1);
+  check(phi >= 0.0 && phi < 2.0 * Pi && near(phi, std::fmod(2.0 * Pi * 12.5, 2.0 * Pi), 1e-9),
+        "stroke phase advances and wraps to [0, 2 pi)");
+  double maxCrawlRoll = 0.0, maxTreadRoll = 0.0, maxDiveRoll = 0.0;
+  for (int i = 0; i < 360; i++) {
+    const double a = i * Pi / 180.0;
+    maxCrawlRoll = std::max(maxCrawlRoll, std::fabs(swimTorsoRollRad(SwimStroke::Crawl, a, sp)));
+    maxTreadRoll = std::max(maxTreadRoll, std::fabs(swimTorsoRollRad(SwimStroke::Treading, a, sp)));
+    maxDiveRoll = std::max(maxDiveRoll, std::fabs(swimTorsoRollRad(SwimStroke::Dive, a, sp)));
+  }
+  check(near(maxCrawlRoll, sp.crawlRollRad, 1e-6) && maxCrawlRoll > 0.4 && maxTreadRoll < 0.05 && maxDiveRoll == 0.0,
+        "torso rolls about 25-30 degrees in front crawl, stays upright in tread and dive");
+  check(std::fabs(swimSpineWaveRad(1.0, 0) - swimSpineWaveRad(1.0, 1)) > 1e-3 &&
+            near(swimSpineWaveRad(1.0, 0), 0.05 * std::sin(1.0), 1e-12),
+        "the spine wave is delayed from pelvis to head");
+  double crawlMax = 0.0, crawlMin = 1.0, breastMax = 0.0;
+  for (int i = 0; i < 360; i++) {
+    const double a = i * Pi / 180.0;
+    const double c = swimStrokeSurge(SwimStroke::Crawl, a), b = swimStrokeSurge(SwimStroke::Breaststroke, a);
+    crawlMax = std::max(crawlMax, c);
+    crawlMin = std::min(crawlMin, c);
+    breastMax = std::max(breastMax, b);
+    check(c >= 0.0 && c <= 1.0 && b >= 0.0 && b <= 1.0, "stroke surge stays in [0, 1]");
+  }
+  check(crawlMax > 0.95 && crawlMin > 0.15 && breastMax > 0.95, "pull pulses rise above the glide around the cycle");
+  check(swimEyeTargetM(SwimStroke::Treading, sp) > swimEyeTargetM(SwimStroke::Crawl, sp) &&
+            swimEyeTargetM(SwimStroke::Crawl, sp) > swimEyeTargetM(SwimStroke::Dive, sp),
+        "eye height goes from upright treading to low crawl to deep dive");
+  check(std::fabs(swimStrokeBobM(SwimStroke::Crawl, 0.0)) <= 0.036 && std::fabs(swimStrokeBobM(SwimStroke::Treading, 0.0)) < 0.02,
+        "stroke bob stays small and smooth");
+
+  // 3. breath stamina and drowning
+  SwimBreathState st;
+  for (int i = 0; i < 1000; i++) stepSwimBreath(st, sp, 0.01, 0.5, 0.5);
+  const double expectBreath = 1.0 - 10.0 / sp.breathHoldSeconds * (1.0 + sp.exertionBreathFactor * 0.5);
+  check(near(st.breath, expectBreath, 0.002) && st.stamina < 1.0 && st.stamina > 0.8,
+        "ten seconds under water at steady effort use the expected breath and some stamina");
+  SwimBreathState calm, hard;
+  for (int i = 0; i < 1000; i++) {
+    stepSwimBreath(calm, sp, 0.01, 0.5, 0.2);
+    stepSwimBreath(hard, sp, 0.01, 0.5, 1.3);
+  }
+  check(hard.breath < calm.breath && hard.stamina < calm.stamina, "hard swimming uses breath and stamina faster than calm swimming");
+  SwimBreathState rec;
+  rec.breath = 0.3;
+  rec.stamina = 0.3;
+  for (int i = 0; i < 600; i++) stepSwimBreath(rec, sp, 0.01, -0.2, 0.0);
+  check(near(rec.breath, 1.0, 1e-6) && near(rec.stamina, 1.0, 1e-6), "at the surface with rest, breath and stamina refill");
+  SwimBreathState dr;
+  dr.breath = 0.005;
+  const SwimBreathResult rr = stepSwimBreath(dr, sp, 1.0, 0.5, 1.0);
+  check(dr.breath == 0.0 && rr.outOfBreath && near(rr.drowningDamage, sp.drowningDamagePerS, 1e-9),
+        "an empty breath under water drowns and deals health damage");
+  const SwimBreathResult rs = stepSwimBreath(dr, sp, 1.0, -0.1, 0.0);
+  check(!rs.outOfBreath && rs.drowningDamage == 0.0 && dr.breath > 0.0, "breathing air clears drowning and refills the lungs");
+  SwimBreathState ex;
+  ex.stamina = 0.0;
+  const SwimBreathResult re = stepSwimBreath(ex, sp, 0.001, -0.1, 0.0);
+  check(near(re.speedFactor, sp.lowStaminaSpeedFactor, 1e-3), "exhausted stamina cuts swim speed to the low-stamina floor");
+}
+
 }  // namespace
 
 int main() {
@@ -8885,6 +8987,7 @@ int main() {
   testVortexRings();
   testLandslides();
   testLiquefaction();
+  testSwimming();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -35,11 +35,11 @@ struct Pictures : Flight {
   float frameMs = 16;
 
   void startDlss() {
-    wchar_t t[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH - 16, t);
-    wcscat(t, L"AtomicsDLSS");
-    CreateDirectoryW(t, nullptr);
-    dlss.start(inst, gpu, dev, t);
+#ifdef ATOMICS_DLSS
+    const platform::Path t = platform::tempDirectory() / "AtomicsDLSS";
+    platform::createDirectory(t);
+    dlss.start(inst, gpu, dev, t.c_str());
+#endif
   }
 
   // before a frame's globals are written: how big the scene is drawn. Sizes are even, and never over the window's

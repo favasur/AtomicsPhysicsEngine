@@ -5,6 +5,7 @@
 // worked out, almost nothing is loaded. The start menu draws with OpenGL, so the planet gets a child window that covers the
 // program's window while it is played. Leaving to the menu hides it and stops its clock; coming back goes on where it was.
 
+#ifdef _WIN32
 #include <windows.h>
 #include <windowsx.h>
 #include <mmsystem.h>
@@ -12,6 +13,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <shlobj.h>
+#endif
 #include <condition_variable>
 #include <mutex>
 #include <algorithm>
@@ -28,25 +30,49 @@
 #include <map>
 #include <memory>
 #include <semaphore>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#include "../platform/platform.h"
+#ifndef _WIN32
+#include "../platform/platform_sdl.h"
+#endif
 #include "../src/data_dir.h"
 #include <vulkan/vulkan.h>
+#include "../platform/platform_vulkan.h"
 #include "app.h"
 #include "dx12.h"
 #include "gl.h"
 #include "../src/graphics_api.h"
 #include "../src/shader_pack.h"
+#ifdef _WIN32
 #include "pack/pack.h"
+#else
+// Shader packs use Windows shader compilation; keep the engine's pack type complete for code paths that are never used.
+namespace pack {
+struct Running {
+  int state = 2;
+  std::string why = "Shader packs are available on Windows only.";
+  struct { std::vector<std::string> profiles; } pack;
+  void begin(VkCommandBuffer) {}
+  template <class G>
+  void run(VkCommandBuffer, const G&, double, double, int) {}
+};
+}  // namespace pack
+#endif
 #include <functional>
 #include <deque>
+#ifdef _WIN32
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "vulkan-1.lib")
 #pragma comment(lib, "delayimp.lib")
+#endif
 
 // The headless sandbox module (native/sandbox) and the live sink header. The sandbox headers are included here, in
 // the global namespace, so their types match the separately compiled sandbox .cpp files.
@@ -61,6 +87,7 @@
 #include "../sandbox/tectonics.h"
 #include "../sandbox/volcanoes.h"
 #include "../sandbox/vortex_rings.h"
+#include "../sandbox/swimming.h"
 #include "../sandbox/inventory.h"
 #include "../sandbox/material_physics.h"
 #include "../sandbox/power_grid.h"
@@ -128,6 +155,7 @@ namespace beachgame {
 static Game *game = nullptr, *made = nullptr;
 static bool started = false;
 
+#ifdef _WIN32
 static void mouseTo(HWND h) {
   RAWINPUTDEVICE rd{ 1, 2, 0, h };
   RegisterRawInputDevices(&rd, 1, sizeof rd);
@@ -138,6 +166,10 @@ static void fit() {
   GetClientRect(parent, &r);
   if (r.right > 0 && r.bottom > 0) MoveWindow(hwnd, 0, 0, r.right, r.bottom, FALSE);
 }
+#else
+static void mouseTo(platform::NativeWindow) {}
+static void fit() {}  // the SDL window and the Metal overlay fill the same view on non-Windows
+#endif
 }  // namespace beachgame
 
 namespace app {
@@ -152,10 +184,10 @@ double worldRadiusKm() { return planet::worldRadius / 1000.0; }
 void setWorldRadiusKm(double km) { planet::setWorldRadius(km * 1000.0); }
 
 // at the start: what is in this PC, and the quality that goes with it. Settings you made yourself are never touched
-static void scanPc(const std::wstring& saves) {
+static void scanPc(const platform::Path& saves) {
   using S = Settings;
   scan.look(ctx);
-  const bool known = scan.load(saves + L"\\system.txt");
+  const bool known = scan.load(saves / "system.txt");
   if (set_.old) {
     set_.v[S::AUTOPICK] = 0;
     set_.dirty = true;
@@ -181,28 +213,31 @@ static void scanPc(const std::wstring& saves) {
 
 // after a graphics API failed: the functions of Vulkan are bound for good, so the next one needs a new process. Twice at most
 static void startAnew() {
-  const std::wstring c = GetCommandLineW();
+#ifdef _WIN32
+  const std::wstring c = platform::commandLine();
   if (c.find(L"--again2") != std::wstring::npos) return;
-  wchar_t exe[MAX_PATH];
-  GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  std::wstring line = L"\"" + std::wstring(exe) + (c.find(L"--again") != std::wstring::npos ? L"\" --again2" : L"\" --again");
+  const std::wstring exe = platform::executablePath().wstring();
+  std::wstring line = L"\"" + exe + (c.find(L"--again") != std::wstring::npos ? L"\" --again2" : L"\" --again");
   STARTUPINFOW s{ sizeof s };
   PROCESS_INFORMATION p{};
-  if (CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) ExitProcess(0);
+  if (CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) ExitProcess(0);
+#endif
 }
 
-static bool startContext(HWND engineWindow, const std::wstring& docsDir, bool test, std::string& err) {
+static bool startContext(platform::NativeWindow engineWindow, const platform::Path& docsDir, bool test, std::string& err) {
   parent = engineWindow;
-  docs = docsDir;
+  docs = platform::toWide(docsDir);
   testing = test;
   wantMenu = false;
   if (!started) {
     // Vulkan, DirectX 12 or OpenGL. Tests take Vulkan unless they are told otherwise, and leave no note
     auto& api = graphics::choice;
+    const platform::Path savesDir = docsDir / ".." / "saves";
     if (!test) {
-      api.load(docsDir + L"\\..\\saves");
-      if (shaderpack::choice.file.empty()) shaderpack::choice.load(docsDir + L"\\..\\saves");
+      api.load(savesDir);
+      if (shaderpack::choice.file.empty()) shaderpack::choice.load(savesDir);
     }
+#ifdef _WIN32
     static const dx12::Name NAMES[] = {
 #include "shader_names.inc"
       {}
@@ -211,19 +246,28 @@ static bool startContext(HWND engineWindow, const std::wstring& docsDir, bool te
     dx12::planetAt = offsetof(Globals, PLN);
     opengl::at = { offsetof(Globals, PLN),  offsetof(Globals, UIV),  offsetof(Globals, ST),
                    offsetof(Globals, GEAR), offsetof(Globals, OUTP), offsetof(Globals, INP) };
+#endif
     const int with = api.decide(graphics::fromCommandLine());
+#ifdef _WIN32
     dx12::on = with == graphics::DX12;
     opengl::on = with == graphics::OPENGL;
-    if (realVulkan() && !LoadLibraryW(L"vulkan-1.dll")) {
+#endif
+    if (realVulkan() && !platform::loadVulkanRuntime()) {
+#ifdef _WIN32
       if (api.want == graphics::VULKAN) {
         err = "There is no Vulkan on this PC. Settings, Picture: choose DirectX 12 or OpenGL, or install a current graphics driver.";
         return false;
       }
       api.found = api.now = graphics::DX12;
       dx12::on = true;
+#else
+      err = "There is no Vulkan on this PC. Install a current graphics driver.";
+      return false;
+#endif
     }
     api.begin(api.now);
-    HINSTANCE hi = GetModuleHandleW(nullptr);
+    platform::NativeInstance hi = platform::currentInstance();
+#ifdef _WIN32
     static bool reg = false;
     if (!reg) {
       WNDCLASSW wc{};
@@ -242,29 +286,39 @@ static bool startContext(HWND engineWindow, const std::wstring& docsDir, bool te
       err = "Could not create the shared terrain window";
       return false;
     }
+#else
+    hwnd = platform::sdl::nativeWindow();
+    if (!hwnd.display && !hwnd.window) {
+      err = "Could not create the Vulkan window surface";
+      return false;
+    }
+#endif
     try {
       ctx.init(hi, hwnd, getenv("ATOMICS_CHECK") != nullptr, false);
     } catch (const std::exception& e) {
       err = std::string(graphics::NAME[api.now]) + " could not start: " + e.what();
       api.failed(api.now);
       if (!test && !api.want) startAnew();
+#ifdef _WIN32
       DestroyWindow(hwnd);
       hwnd = nullptr;
+#endif
       return false;
     }
     started = true;
-    filmPlace.load(docsDir + L"\\..", docsDir + L"\\..\\saves");
+#ifndef _WIN32
+    platform::sdl::engineEvent = handleEngineEvent;
+#endif
+    filmPlace.load(platform::toWide(docsDir / ".."), platform::toWide(docsDir / ".." / "saves"));
     if (test) picture.mode = 3;
     else {
-      const std::wstring saves = docsDir + L"\\..\\saves";
-      CreateDirectoryW(saves.c_str(), nullptr);
-      picture.load(saves + L"\\picture.txt");
-      HDC dc = GetDC(hwnd);
-      set_.v[Settings::TARGET] = (float)std::clamp(GetDeviceCaps(dc, VREFRESH), 60, 165);
-      ReleaseDC(hwnd, dc);
+      const platform::Path saves = savesDir;
+      platform::createDirectory(saves);
+      picture.load(saves / "picture.txt");
+      set_.v[Settings::TARGET] = (float)std::clamp(platform::refreshRate(), 60, 165);
       set_.v[Settings::AUTO] = picture.mode == 0;
       if (picture.mode) set_.v[Settings::SCALE] = Picture::SIZE[picture.mode];
-      set_.load(saves + L"\\settings.txt");
+      set_.load(saves / "settings.txt");
       scanPc(saves);
       if (!api.news.empty()) scan.say(api.news, 14);
     }
@@ -278,8 +332,8 @@ static void showGame(Game* g) {
   editing = menuOpen = false;
   ready = true;
   fit();
-  ShowWindow(hwnd, SW_SHOW);
-  SetFocus(hwnd);
+  platform::showEngineView(hwnd, true);
+  platform::focusWindow(hwnd);
   in = {};
   ui.mDown = ui.mPressed = ui.mReleased = false;
   if (!testing) {
@@ -299,22 +353,29 @@ void end() {
   if (started) ctx.saveMade();
   graphics::choice.good();
   fflush(nullptr);
-  TerminateProcess(GetCurrentProcess(), 0);
+  platform::exitProcess(0);
 }
 
 static void loading(int done, int all) {
-  static ULONGLONG shown = 0;
+  static uint64_t shown = 0;
+#ifdef _WIN32
   MSG m;
   while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
     if (m.message == WM_QUIT) quit = true;
     TranslateMessage(&m);
     DispatchMessageW(&m);
   }
+#else
+  SDL_Event e;
+  while (SDL_PollEvent(&e))
+    if (e.type == SDL_QUIT) quit = true;
+#endif
   if (quit) end();
-  if (GetTickCount64() - shown < 250) return;
-  shown = GetTickCount64();
+  if (platform::monotonicMilliseconds() - shown < 250) return;
+  shown = platform::monotonicMilliseconds();
   wchar_t s[120];
   swprintf(s, 120, L"Preparing the world: %d of %d", done, all);
+#ifdef _WIN32
   SetWindowTextW(parent, s);
   RECT r;
   GetClientRect(hwnd, &r);
@@ -343,18 +404,22 @@ static void loading(int done, int all) {
   DeleteObject(bar);
   DeleteObject(slot);
   ReleaseDC(hwnd, dc);
+#else
+  platform::setWindowTitleW(parent, s);
+#endif
 }
 
 bool wild() { return planet::wild; }
 
 int window() { return (int)set_[Settings::WINDOW]; }
 
-bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool changed, bool survival, std::string& err) {
+bool enter(platform::NativeWindow engineWindow, const platform::Path& docsDir, bool test, bool changed, bool survival,
+           std::string& err) {
   if (!startContext(engineWindow, docsDir, test, err)) return false;
   Game* g = made;
   if (g && changed && !test) {
     const Settings was = set_;
-    set_.load(std::wstring(set_.file));
+    set_.load(set_.file);
     follow(was);
   }
   if (!g) {
@@ -362,23 +427,23 @@ bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool chang
       g = new Game;
       g->startPlanet();
       g->beach.world = &g->W;
-      const std::wstring saves = docs + L"\\..\\saves";
-      CreateDirectoryW(saves.c_str(), nullptr);
+      const platform::Path saves = docsDir / ".." / "saves";
+      platform::createDirectory(saves);
       if (!test)
-        g->W.load(saves + L"\\" + planet::saveFile() /* the version and radius go into the name: old digs do not fit changed land */);
+        g->W.load(saves / platform::pathOf(planet::saveFile()) /* the version and radius go into the name: old digs do not fit changed land */);
+      const std::wstring cmdLine = platform::commandLine();
       if (!test)
         g->beach.cells = dx12::on ? 768 : Settings::cellsFor(set_[Settings::AREA]); /* the other shaders are made for 768 */
-      else if (wcsstr(GetCommandLineW(), L" tour") &&
-               (!wcsstr(GetCommandLineW(), L" draft") || wcsstr(GetCommandLineW(), L" wide")))
+      else if (wcsstr(cmdLine.c_str(), L" tour") && (!wcsstr(cmdLine.c_str(), L" draft") || wcsstr(cmdLine.c_str(), L" wide")))
         g->beach.cells = 1536; /* the widest piece of ground there is */
       fit();
       g->beach.waiting = loading;
-      g->beach.allAtOnce = test && !wcsstr(GetCommandLineW(), L" begin");
+      g->beach.allAtOnce = test && !wcsstr(cmdLine.c_str(), L" begin");
       g->beach.init(ctx); /* the tests keep 768 */
-      HDC dc = GetDC(hwnd);
+      platform::DeviceContext dc = platform::windowDC(hwnd);
       ui.scale = UI::scaleFor(ctx.box.width, ctx.box.height, set_[Settings::UISIZE]);
       g->beach.letters(ui.raster(dc));
-      ReleaseDC(hwnd, dc);
+      platform::releaseDC(hwnd, dc);
       g->beach.makePlants();
       made = g;
     } catch (const std::exception& e) {
@@ -425,15 +490,15 @@ void leave() {
   game->sandboxSave();
   game->sound.stop();
   vkDeviceWaitIdle(ctx.dev);
-  ShowWindow(hwnd, SW_HIDE);
-  SetFocus(parent);
+  platform::showEngineView(hwnd, false);
+  platform::focusWindow(parent);
   mouseTo(parent);
   ready = false;
   game = nullptr;
 }
 
 void resize() {
-  if (ready && IsWindowVisible(hwnd) && !game->cine) fit();
+  if (ready && platform::windowVisible(hwnd) && !game->cine) fit();
 }
 
 // ---- the Record button and F9. What you set yourself comes back when the film ends
@@ -492,8 +557,8 @@ static void record(bool on) {
 
 // one picture of the film: the world moves on by exactly 1/rate s
 static void filmFrame() {
-  if (IsIconic(parent)) {
-    Sleep(20);
+  if (platform::windowMinimized(parent)) {
+    platform::sleepMilliseconds(20);
     return;
   }
   const double dt = 1.0 / filmer.rate;
@@ -513,13 +578,13 @@ static void filmFrame() {
     return;
   }
   filmNext = std::max(filmNext + dt, now() - dt);
-  while (filmNext - now() > 0.001) Sleep(1);
+  while (filmNext - now() > 0.001) platform::sleepMilliseconds(1);
   static double shown = 0;
   if (now() - shown > 0.5) {
     shown = now();
     char b[160];
-    snprintf(b, sizeof b, "AtomicsColumnEngine - recording, %.1f s of film", filmer.seconds());
-    SetWindowTextA(parent, b);
+    snprintf(b, sizeof b, "Atomics Physics Engine - recording, %.1f s of film", filmer.seconds());
+    platform::setWindowTitle(parent, b);
   }
 }
 
@@ -533,13 +598,11 @@ static float framesWanted() {
   static double asked = -9;
   if (now() - asked > 5) {
     asked = now();
-    HDC dc = GetDC(parent);
-    screen = (float)GetDeviceCaps(dc, VREFRESH);
-    ReleaseDC(parent, dc);
+    screen = (float)platform::refreshRate();
   }
   least(screen >= 50 ? screen : 60);
-  if (IsIconic(parent)) least(5);
-  else if (GetForegroundWindow() != parent) least(12);
+  if (platform::windowMinimized(parent)) least(5);
+  else if (!platform::windowActive(parent)) least(12);
   else if (menuOpen) least(30);
   return cap;
 }
@@ -579,16 +642,16 @@ bool frame() {
     while (true) {
       const double left = till - now();
       if (left <= 0) break;
-      if (left > 0.0025) Sleep(1);
-      else YieldProcessor();
+      if (left > 0.0025) platform::sleepMilliseconds(1);
+      else platform::yieldProcessor();
     }
   }
   if (t - shown > 0.5) {
     char b[160];
     game->fps = n / (t - shown);
-    snprintf(b, sizeof b, "AtomicsColumnEngine - %s   %.0f fps   simulation %.1f ms   drawing %.1f ms",
+    snprintf(b, sizeof b, "Atomics Physics Engine - %s   %.0f fps   simulation %.1f ms   drawing %.1f ms",
              graphics::NAME[graphics::choice.now], n / (t - shown), ctx.ms[1], ctx.ms[3]);
-    SetWindowTextA(parent, b);
+    platform::setWindowTitle(parent, b);
     shown = t;
     n = 0;
   }

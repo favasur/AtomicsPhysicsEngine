@@ -14,8 +14,8 @@ struct Flight : Pipelines {
 
   std::unordered_map<VkPipeline, const char*> called;  // the names of the pipelines, for the thread that records
 
-  static std::wstring crashFile() {
-    return DataDir::get().root + L"\\saves\\crash.txt";
+  static platform::Path crashFile() {
+    return DataDir::get().root / "saves" / "crash.txt";
   }
 
   static std::string builtAt() { return std::string("built ") + __DATE__ + " " + __TIME__; }
@@ -24,15 +24,15 @@ struct Flight : Pipelines {
 
   // what the crash of an earlier start asks for: careful, simple
   void lookBack() {
-    FILE* f = _wfopen(crashFile().c_str(), L"rb");
+    FILE* f = platform::fopen(crashFile(), "rb");
     if (!f) return;
     char b[600] = {};
     fread(b, 1, sizeof b - 1, f);
     fclose(f);
     if (!strstr(b, apiName())) return;  // it was the other one
     if (b[0] && !strstr(b, builtAt().c_str())) {  // an older version's: kept, but no longer heeded
-      const std::wstring old = crashFile().substr(0, crashFile().size() - 4) + L"_old.txt";
-      if (MoveFileExW(crashFile().c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+      const platform::Path old = platform::withSuffix(crashFile().replace_extension(), "_old.txt");
+      if (platform::replaceFile(crashFile(), old)) return;
     }
     careful = true;
     simple = strstr(b, "one queue") != nullptr;
@@ -89,7 +89,7 @@ private:
 
   std::string report() {
     whenLost = nullptr;
-    FILE* f = _wfopen(crashFile().c_str(), L"w");
+    FILE* f = platform::fopen(crashFile(), "w");
     if (!f) return "";
     fprintf(f, "The graphics card stopped answering %s device lost).\n%s, driver %u.%u.%u (%u), Vulkan %u.%u.%u\n", apiName(),
             props.deviceName, props.driverVersion >> 22, props.driverVersion >> 12 & 1023, props.driverVersion & 4095,

@@ -43,7 +43,7 @@ std::string testSurvival(void (*pump)()) {
       { B.tiles, "tiles" }, { B.treeC, "trees" }, { B.lit, "land light" }, { B.shadow, "shadow" }, { B.water, "water" },
       { B.sand, "sand" },   { B.foam, "foam" },   { B.derive, "derive" },  { B.grass, "grass" },   { B.sky_, "sky" },
       { B.body, "body" },   { B.splat, "splat" }, { B.splash, "splash" },  { B.part, "part" },     { B.fire, "fire" },
-      { B.page, "page" },   { B.cover, "cover" }, { B.rings, "rings" },    { B.voxC, "columns" }
+      { B.page, "page" },   { B.cover, "cover" }, { B.rings, "rings" },    { B.blockC, "columns" }
     };
     std::map<std::string, double> sum;
     for (size_t i = 0; i < B.names.size(); i++) {
@@ -69,7 +69,7 @@ std::string testSurvival(void (*pump)()) {
   say("on the small planet", planet::wild && planet::R == planet::RWILD);
 
   // gallery KIND[:pose[:glow]] ...: each thing from the front, the side and close by: docs\survival_g<kind>_<a|b|c>.png
-  if (const wchar_t* w = wcsstr(GetCommandLineW(), L" gallery")) {
+  if (const wchar_t* w = wcsstr(platform::commandLineC(), L" gallery")) {
     G.surv->hand = -1;
     G.fly = true;
     G.vel = {};
@@ -99,7 +99,7 @@ std::string testSurvival(void (*pump)()) {
   }
   // sheet KIND:far[:pose[:glow]] ...: one picture of each thing, a little from the side and above, its middle in the middle:
   // docs\survival_s<number>.png
-  if (const wchar_t* w = wcsstr(GetCommandLineW(), L" sheet")) {
+  if (const wchar_t* w = wcsstr(platform::commandLineC(), L" sheet")) {
     G.surv->hand = -1;
     G.fly = true;
     G.vel = {};
@@ -124,7 +124,7 @@ std::string testSurvival(void (*pump)()) {
     return log;
   }
   // tools: each in the hand, at rest, drawn back and at the hit: docs\survival_t<item>_<a|b|c>.png
-  if (wcsstr(GetCommandLineW(), L" tools")) {
+  if (wcsstr(platform::commandLineC(), L" tools")) {
     Survival& s = *G.surv;
     G.placeOn(G.home[1], G.home[0], 1.7);
     G.pitch = -0.12f;
@@ -149,7 +149,7 @@ std::string testSurvival(void (*pump)()) {
   }
   // closeup KIND:pose:glow:far:up ...: a thing side on and three quarters, its height `up` in the middle of the picture:
   // docs\survival_l<kind>_<a|b>.png
-  if (const wchar_t* w = wcsstr(GetCommandLineW(), L" closeup")) {
+  if (const wchar_t* w = wcsstr(platform::commandLineC(), L" closeup")) {
     G.surv->hand = -1;
     G.fly = true;
     G.vel = {};
@@ -176,7 +176,7 @@ std::string testSurvival(void (*pump)()) {
   }
   // outcrops: the three forms of the way into a cave, six seeds of each, from 3, 8 and 20 m, with no trees round them: by turns
   // from straight before and from a side: docs\survival_o<form>_<seed>_<how far>.png
-  if (wcsstr(GetCommandLineW(), L" outcrops")) {
+  if (wcsstr(platform::commandLineC(), L" outcrops")) {
     G.surv->hand = -1;
     G.fly = true;
     G.vel = {};
@@ -202,9 +202,9 @@ std::string testSurvival(void (*pump)()) {
     return log;
   }
   // a save written by the game before the caves changed (saves\old_survival.txt): all is read but what was dug in them
-  if (wcsstr(GetCommandLineW(), L" oldsave")) {
+  if (wcsstr(platform::commandLineC(), L" oldsave")) {
     Survival old;
-    const bool read = old.load(docs + L"\\..\\saves\\old_survival.txt");
+    const bool read = old.load(platform::pathOf(docs + L"\\..\\saves\\old_survival.txt"));
     int things = 0;
     for (int i = 0; i < Survival::ITEMS; i++) things += old.have[i];
     note("  read: %d things, %d houses, %d pieces, %d taken, %d caves dug\n", things, (int)old.houses.size(), (int)old.pieces.size(),
@@ -213,7 +213,7 @@ std::string testSurvival(void (*pump)()) {
                                                       old.taken.size() == 1 && old.digs.empty());
     return log;
   }
-  if (wcsstr(GetCommandLineW(), L" creative")) {
+  if (wcsstr(platform::commandLineC(), L" creative")) {
     Survival& s = *G.surv;
     const std::wstring file = docs + L"\\..\\saves\\creative_test.txt";
     auto tap = [&](int key) {
@@ -237,11 +237,11 @@ std::string testSurvival(void (*pump)()) {
     say("nothing hurts, and you are not hungry", s.health == 1 && s.food > 0.99f);
     run(60);
     pic(L"cr1_ground");
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival back;
-    back.load(file);
+    back.load(platform::pathOf(file));
     say("the save keeps your own things", back.have[Survival::STICK] == 3 && back.have[Survival::KNIFE] == 1 && !back.have[Survival::IRON_AXE]);
-    _wremove(file.c_str());
+    platform::removeFile(file);
     G.fly = false;
     testing = false;  // as it is played
     tap(VK_SPACE), run(4), tap(VK_SPACE);
@@ -279,7 +279,7 @@ std::string testSurvival(void (*pump)()) {
     say("and cannot fly", wasOff && !G.fly);
     return log;
   }
-  if (wcsstr(GetCommandLineW(), L" land")) {
+  if (wcsstr(platform::commandLineC(), L" land")) {
     // the processor's ground against the card's, in the window
     const auto S = ctx.read(G.beach.S[G.beach.s]);
     const auto& p = G.beach.pg;
@@ -360,7 +360,7 @@ std::string testSurvival(void (*pump)()) {
         1.7, -0.06f);
   }
 
-  if (wcsstr(GetCommandLineW(), L" owner")) {  // everything at the end of its scale, as somebody may well have it
+  if (wcsstr(platform::commandLineC(), L" owner")) {  // everything at the end of its scale, as somebody may well have it
     set_.preset(5);
     set_.v[Settings::FOV] = 90;
     G.give();
@@ -369,14 +369,14 @@ std::string testSurvival(void (*pump)()) {
       run(60);
       speed(on ? "Max, kept light" : "Max as in the sandbox");
       pic(on ? L"o2" : L"o1");
-      if (wcsstr(GetCommandLineW(), L" auto")) note("  render scale %.2f\n", wildPicture.now);
+      if (wcsstr(platform::commandLineC(), L" auto")) note("  render scale %.2f\n", wildPicture.now);
     }
     G.yaw += 1.6f;
     run(200);
     speed("the same, another way");
-    if (wcsstr(GetCommandLineW(), L" auto")) note("  render scale %.2f\n", wildPicture.now);
+    if (wcsstr(platform::commandLineC(), L" auto")) note("  render scale %.2f\n", wildPicture.now);
   }
-  if (wcsstr(GetCommandLineW(), L" cost")) {
+  if (wcsstr(platform::commandLineC(), L" cost")) {
     // what the plants and the things cost, here and at the nearest camp
     run(60);
     for (float turn : { 0.f, 1.6f, 1.6f }) {
@@ -408,7 +408,7 @@ std::string testSurvival(void (*pump)()) {
       note("\n  %.2f million triangles\n", tri / 1e6);
     }
   }
-  if (wcsstr(GetCommandLineW(), L" play")) {
+  if (wcsstr(platform::commandLineC(), L" play")) {
     Survival& s = *G.surv;
     using Sv = Survival;
     auto press = [&](int k) {
@@ -444,7 +444,7 @@ std::string testSurvival(void (*pump)()) {
       press('E');
       say("E takes the stick", s.have[Sv::STICK] == had + 1);
     }
-    const bool short_ = wcsstr(GetCommandLineW(), L" quick");  // the tools are given
+    const bool short_ = wcsstr(platform::commandLineC(), L" quick");  // the tools are given
     // carving
     for (int i = 0; i < Sv::KNIFE; i++) s.have[i] = 60;
     auto make = [&](int item) {
@@ -482,7 +482,7 @@ std::string testSurvival(void (*pump)()) {
     };
     say("no spear without a knife", !make(Sv::SPEAR));
     say("a knife", make(Sv::KNIFE));
-    if (wcsstr(GetCommandLineW(), L" carve")) {
+    if (wcsstr(platform::commandLineC(), L" carve")) {
       make(Sv::SPEAR);
       return log;
     }
@@ -616,13 +616,13 @@ std::string testSurvival(void (*pump)()) {
     }
     // saved and read again
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    say("it can be saved and read", again.load(file) && !memcmp(again.have, s.have, sizeof s.have) &&
+    say("it can be saved and read", again.load(platform::pathOf(file)) && !memcmp(again.have, s.have, sizeof s.have) &&
                                         again.pieces.size() == s.pieces.size() && again.taken.size() == s.taken.size());
-    DeleteFileW(file.c_str());
+    platform::removeFile(file);
   }
-  if (wcsstr(GetCommandLineW(), L" beasts")) {
+  if (wcsstr(platform::commandLineC(), L" beasts")) {
     // beasts [posing]: the animals of the land. Each kind at a place it lives, what it does, how it is hunted
     Survival& s = *G.surv;
     using Sv = Survival;
@@ -642,7 +642,7 @@ std::string testSurvival(void (*pump)()) {
         }
       }
     };
-    const bool pictures = wcsstr(GetCommandLineW(), L" posing");
+    const bool pictures = wcsstr(platform::commandLineC(), L" posing");
     // ---- homes: how many of each, and the nearest to where you start
     Herds::Home best[5];
     double near_[5] = { -2, -2, -2, -2, -2 };
@@ -687,7 +687,7 @@ std::string testSurvival(void (*pump)()) {
       for (const auto& a : G.herds->all) n += a.kind == kind;
       return n;
     };
-    if (wcsstr(GetCommandLineW(), L" chase")) {  // run at each kind five times, from another side each time
+    if (wcsstr(platform::commandLineC(), L" chase")) {  // run at each kind five times, from another side each time
       static constexpr const char* WHAT[] = { "grazes", "stands", "walks", "flees", "charges", "dies", "is dead" };
       for (int k : { 4, 1, 0, 2, 3 }) {
         int far5 = 0, tries = 0;
@@ -1057,7 +1057,7 @@ std::string testSurvival(void (*pump)()) {
     G.gallery.clear();
   }
   // the crafting screen, worked with the mouse as a player does: docs\survival_k<n>.png
-  if (wcsstr(GetCommandLineW(), L" craftui")) {
+  if (wcsstr(platform::commandLineC(), L" craftui")) {
     Survival& s = *G.surv;
     using Sv = Survival;
     auto& o = G.craft_;
@@ -1101,15 +1101,13 @@ std::string testSurvival(void (*pump)()) {
       return done();
     };
     // the window: so many dots inside its frame
-    HWND parent = GetAncestor(hwnd, GA_ROOT);
-    RECT full, in_;
-    GetWindowRect(parent, &full);
+    platform::NativeWindow parent = platform::rootWindow(hwnd);
+    int fullW = 0, fullH = 0, frameW = 0, frameH = 0, clientW = 0, clientH = 0;
+    platform::windowFrameSize(parent, fullW, fullH);
     auto size = [&](int w, int h) {
-      RECT o_;
-      GetWindowRect(parent, &o_);
-      GetClientRect(parent, &in_);
-      SetWindowPos(parent, nullptr, 0, 0, w + (o_.right - o_.left) - in_.right, h + (o_.bottom - o_.top) - in_.bottom,
-                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      platform::windowFrameSize(parent, frameW, frameH);
+      platform::windowClientSize(parent, clientW, clientH);
+      platform::setWindowFrameSize(parent, w + frameW - clientW, h + frameH - clientH);
       run(20);
     };
     size(1920, 1080);
@@ -1362,11 +1360,11 @@ std::string testSurvival(void (*pump)()) {
     set_.v[Settings::CREATIVE] = 0;
     run(5);
     say("and your own things come back", s.have[Sv::STONE] < 900);
-    SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    platform::setWindowFrameSize(parent, fullW, fullH);
     run(5);
     return log;
   }
-  if (wcsstr(GetCommandLineW(), L" forge")) {
+  if (wcsstr(platform::commandLineC(), L" forge")) {
     Survival& s = *G.surv;
     using Sv = Survival;
     auto press = [&](int k) {
@@ -1672,22 +1670,22 @@ std::string testSurvival(void (*pump)()) {
     s.furnaces.begin()->second.ores = 2;
     s.furnaces.begin()->second.ore = Sv::IRON;
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    say("it can be saved and read", again.load(file) && !memcmp(again.have, s.have, sizeof s.have) &&
+    say("it can be saved and read", again.load(platform::pathOf(file)) && !memcmp(again.have, s.have, sizeof s.have) &&
                                         again.pieces.size() == s.pieces.size() && again.furnaces.size() == s.furnaces.size() &&
                                         again.chests.size() == s.chests.size() && again.pages == s.pages &&
                                         again.work.shape == 3 && again.notch[Sv::SWORD] == 1 && again.fires.size() == s.fires.size());
-    DeleteFileW(file.c_str());
+    platform::removeFile(file);
     // an old save, without any of the new keys
-    FILE* o = _wfopen(file.c_str(), L"w");
+    FILE* o = platform::fopen(file, "w");
     fprintf(o, "survival 1\nbody 0.5 0.5 0.5 100 10\nhand -1\nhave 0 3\nfire 1 0 0 2 100\n");
     fclose(o);
     Survival old;
-    say("an old save still loads", old.load(file) && old.have[0] == 3 && old.fires.size() == 1 && !old.pages);
-    DeleteFileW(file.c_str());
+    say("an old save still loads", old.load(platform::pathOf(file)) && old.have[0] == 3 && old.fires.size() == 1 && !old.pages);
+    platform::removeFile(file);
   }
-  if (wcsstr(GetCommandLineW(), L" fish")) {
+  if (wcsstr(platform::commandLineC(), L" fish")) {
     Survival& s = *G.surv;
     using Sv = Survival;
     run(30);
@@ -1746,7 +1744,7 @@ std::string testSurvival(void (*pump)()) {
       say("you can drink", s.drink > thirst);
     }
   }
-  if (wcsstr(GetCommandLineW(), L" sites") || wcsstr(GetCommandLineW(), L" cave")) {
+  if (wcsstr(platform::commandLineC(), L" sites") || wcsstr(platform::commandLineC(), L" cave")) {
     // the nearest place of each kind
     Survival& s = *G.surv;
     using Sv = Survival;
@@ -1781,11 +1779,11 @@ std::string testSurvival(void (*pump)()) {
       speed("there");
       passes();
     };
-    if (wcsstr(GetCommandLineW(), L" sites")) {
+    if (wcsstr(platform::commandLineC(), L" sites")) {
       if (best[Sv::RUIN]) visit(*best[Sv::RUIN], 7, L"s1_ruin");
       if (best[Sv::CAMP]) visit(*best[Sv::CAMP], 6, L"s2_camp");
     }
-    if (wcsstr(GetCommandLineW(), L" mouths")) {
+    if (wcsstr(platform::commandLineC(), L" mouths")) {
       // the nearest way into a cave of each of the three forms, from far and near, and what it costs to draw
       const Sv::Site* of[3] = {};
       for (int f = 0; f < 6; f++)
@@ -1854,7 +1852,7 @@ std::string testSurvival(void (*pump)()) {
         }
       }
     }
-    if (best[Sv::CAVE] && wcsstr(GetCommandLineW(), L" cave")) {
+    if (best[Sv::CAVE] && wcsstr(platform::commandLineC(), L" cave")) {
       const Sv::Site& q = *best[Sv::CAVE];
       visit(q, 7, L"c1_mouth");
       const double t0 = now();
@@ -2041,7 +2039,7 @@ std::string testSurvival(void (*pump)()) {
     }
   }
   // village: what 64 of each thing one builds costs a frame, near and far, and 64 mixed
-  if (wcsstr(GetCommandLineW(), L" village")) {
+  if (wcsstr(platform::commandLineC(), L" village")) {
     Survival& s = *G.surv;
     using Sv = Survival;
     run(60);
@@ -2126,7 +2124,7 @@ std::string testSurvival(void (*pump)()) {
     return log;
   }
 
-  if (wcsstr(GetCommandLineW(), L" home")) {
+  if (wcsstr(platform::commandLineC(), L" home")) {
     // a room of 9 x 6 m, furnished with one of everything through the keys and the mouse, then used, saved and taken apart
     Survival& s = *G.surv;
     using Sv = Survival;
@@ -2307,7 +2305,7 @@ std::string testSurvival(void (*pump)()) {
     put(Sv::H_HANGLAMP, 0.6f, 0.6f, W_(0, 2.7f, 0.2f));
     put(Sv::H_CURTAIN, 2.4f, 2.6f, W_(1.5f, 1.2f, 3));
     say("beams, lanterns and the curtain", missed == 0);
-    if (wcsstr(GetCommandLineW(), L" quick")) {  // only what a furnished room costs
+    if (wcsstr(platform::commandLineC(), L" quick")) {  // only what a furnished room costs
       look(2.0f, -0.6f, W_(6.4f, 1.1f, 3.6f));
       run(30);
       speed("furnished, by day");
@@ -2477,9 +2475,9 @@ std::string testSurvival(void (*pump)()) {
 
     // saved and read again
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    bool same = again.load(file) && again.things.size() == s.things.size() && again.pieces.size() == s.pieces.size() &&
+    bool same = again.load(platform::pathOf(file)) && again.things.size() == s.things.size() && again.pieces.size() == s.pieces.size() &&
                 std::fabs(again.rested - s.rested) < 1 && again.chests == s.chests;
     for (size_t i = 0; same && i < s.things.size(); i++) {
       const Sv::Thing &a = s.things[i], &b = again.things[i];
@@ -2488,7 +2486,7 @@ std::string testSurvival(void (*pump)()) {
       if (!same) note("  differs: %s\n", Game::nameOfPiece(a.shape));
     }
     say("the house is saved and read", same);
-    DeleteFileW(file.c_str());
+    platform::removeFile(file);
 
     // the hammer: what stood on a table comes along, what hung on a wall falls with it
     auto down = [&](Vec3 to, float u, float v) {
@@ -2580,7 +2578,7 @@ std::string testSurvival(void (*pump)()) {
     G.setMenu(false);
     return log;
   }
-  if (wcsstr(GetCommandLineW(), L" build")) {
+  if (wcsstr(platform::commandLineC(), L" build")) {
     // shelters, a house on a slope, the hammer and what falls without its support: all through the keys and the mouse
     Survival& s = *G.surv;
     using Sv = Survival;
@@ -3044,9 +3042,9 @@ std::string testSurvival(void (*pump)()) {
     int halves = 0, opened = 0;
     for (const P& p : s.pieces) halves += p.half != 0, opened += p.open;
     const std::wstring file = docs + L"\\survival_test.txt";
-    s.save(file);
+    s.save(platform::pathOf(file));
     Survival again;
-    bool same = again.load(file) && again.pieces.size() == s.pieces.size() && again.things.size() == s.things.size();
+    bool same = again.load(platform::pathOf(file)) && again.pieces.size() == s.pieces.size() && again.things.size() == s.things.size();
     for (size_t i = 0; same && i < s.pieces.size(); i++) {
       const P &p = s.pieces[i], &q = again.pieces[i];
       same = p == q && p.shape == q.shape && p.side == q.side && p.half == q.half && p.open == q.open;
@@ -3055,7 +3053,7 @@ std::string testSurvival(void (*pump)()) {
     note("  saved: %d pieces (%d stepped, %d open doors), %d things, %d fires\n", (int)s.pieces.size(), halves, opened,
          (int)s.things.size(), (int)s.fires.size());
     say("buildings are saved and read", same && halves > 0 && opened > 0);
-    DeleteFileW(file.c_str());
+    platform::removeFile(file);
 
     // ---- (d) the stations, built from the strip and used with E; after a reload; and broken with things in them
     {
@@ -3202,11 +3200,11 @@ std::string testSurvival(void (*pump)()) {
       s.furnaces[fk].ore = Sv::IRON;
       s.furnaces[fk].ores = 2;
       const std::wstring yardFile = docs + L"\\survival_test2.txt";
-      s.save(yardFile);
+      s.save(platform::pathOf(yardFile));
       s.houses.clear(), s.pieces.clear(), s.things.clear(), s.fires.clear(), s.chests.clear(), s.racks.clear(),
           s.furnaces.clear();
-      const bool read = s.load(yardFile);
-      DeleteFileW(yardFile.c_str());
+      const bool read = s.load(platform::pathOf(yardFile));
+      platform::removeFile(yardFile);
       run(3);
       say("after loading, the contents are still in their stations",
           read && at(Sv::B_FURNACE).key == fk && s.furnaces[fk].ores == 2 && at(Sv::B_CHEST).key == ck && s.chests[ck][Sv::STONE] == 7 &&
@@ -3265,7 +3263,7 @@ std::string testSurvival(void (*pump)()) {
       say("a broken bed is no place to wake any more", got && planet::dot(s.bed, s.bed) < 0.5);
     }
   }
-  if (wcsstr(GetCommandLineW(), L" hazards")) {
+  if (wcsstr(platform::commandLineC(), L" hazards")) {
     // ---- earthquakes crack and bring down what you built, and deep water can be swum and drowned in
     Survival& s = *G.surv;
     using Sv = Survival;
@@ -3318,10 +3316,10 @@ std::string testSurvival(void (*pump)()) {
     s.pieces.back().integrity = 0.42f;
     s.breath = 0.37f;
     const std::wstring hzFile = docs + L"\\survival_hazard_test.txt";
-    s.save(hzFile);
+    s.save(platform::pathOf(hzFile));
     Survival again;
-    const bool readAgain = again.load(hzFile);
-    DeleteFileW(hzFile.c_str());
+    const bool readAgain = again.load(platform::pathOf(hzFile));
+    platform::removeFile(hzFile);
     say("structure damage and breath are saved and read",
         readAgain && !again.pieces.empty() && std::fabs(again.pieces.back().integrity - 0.42f) < 1e-4f &&
             std::fabs(again.breath - 0.37f) < 1e-4f);

@@ -3,6 +3,8 @@
 // Pictures go to ffmpeg through a pipe, from a thread of their own; the sound is worked out for the same time and joined to them
 // at the end. Included by app.cpp. where films are kept: a drop-down box on the Record page, remembered as a path in
 // saves/recordings.txt
+#include "../platform/platform.h"
+#ifdef _WIN32
 struct FilmPlace {
   // own: the folder in the game's
   std::wstring own, at, file;
@@ -27,11 +29,10 @@ struct FilmPlace {
   }
 
   void load(const std::wstring& game, const std::wstring& saves) {
-    wchar_t full[MAX_PATH];
-    own = GetFullPathNameW((game + L"\\recordings").c_str(), MAX_PATH, full, nullptr) ? full : game + L"\\recordings";
+    own = platform::absolute(game + L"\\recordings").wstring();
     file = saves + L"\\recordings.txt";
     at = own;
-    if (FILE* f = _wfopen(file.c_str(), L"rb")) {
+    if (FILE* f = platform::fopen(file, "rb")) {
       char b[1024];
       const size_t n = fread(b, 1, sizeof b, f);
       fclose(f);
@@ -74,7 +75,7 @@ struct FilmPlace {
     at = p;
     char b[2048];
     const int n = WideCharToMultiByte(CP_UTF8, 0, p.c_str(), (int)p.size(), b, sizeof b, nullptr, nullptr);
-    if (FILE* f = _wfopen(file.c_str(), L"wb")) {
+    if (FILE* f = platform::fopen(file, "wb")) {
       fwrite(b, 1, n, f);
       fclose(f);
     }
@@ -166,10 +167,8 @@ struct Recorder {
   }
 
   static bool find(wchar_t* exe) {  // beside the game, or where Windows looks for programs
-    wchar_t dir[MAX_PATH];
-    GetModuleFileNameW(nullptr, dir, MAX_PATH);
-    if (wchar_t* s = wcsrchr(dir, L'\\')) *s = 0;
-    return SearchPathW(dir, L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr) ||
+    const std::wstring dir = platform::executableDirectory().wstring();
+    return SearchPathW(dir.c_str(), L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr) ||
            SearchPathW(nullptr, L"ffmpeg.exe", nullptr, MAX_PATH, exe, nullptr);
   }
 
@@ -204,7 +203,7 @@ struct Recorder {
     ending = false;
     fade = 1;
     head = tail = 0;
-    CreateDirectoryW(dir.c_str(), nullptr);
+    platform::createDirectory(dir);
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t b[1200];
@@ -237,7 +236,7 @@ struct Recorder {
       say("ffmpeg did not start.");
       return false;
     }
-    if (!(pcm = _wfopen((part + L".part.pcm").c_str(), L"wb"))) {
+    if (!(pcm = platform::fopen(part + L".part.pcm", "wb"))) {
       wait(film);
       say("Cannot write to the folder for recordings. Choose another one.");
       return false;
@@ -304,7 +303,7 @@ struct Recorder {
       }
       char t[200];
       if (good) {
-        for (const wchar_t* x : { L".part.mkv", L".part.pcm", L".log" }) DeleteFileW((part + x).c_str());
+        for (const wchar_t* x : { L".part.mkv", L".part.pcm", L".log" }) platform::removeFile(part + x);
         snprintf(t, sizeof t, "Saved %ls.mp4, %.1f s, in %s", file.c_str(), long_, FilmPlace::shown(folder).c_str());
       } else
         snprintf(t, sizeof t, "The film could not be finished: see %ls.log in %s", file.c_str(),
@@ -371,6 +370,144 @@ private:
     }
   }
 };
+
+#else
+// POSIX: recording stays a safe disabled feature for now; film folders use the platform filesystem.
+struct FilmPlace {
+  std::wstring own, at, file;
+  std::vector<std::wstring> paths;
+  std::vector<std::string> names;
+  bool open = false;
+  double freeGB = 0;
+
+  static std::string shown(std::wstring p) {
+    if (p.size() > 44) p = p.substr(0, 3) + L"..." + p.substr(p.size() - 38);
+    std::string s;
+    for (wchar_t c : p) s += c >= 32 && c < 127 ? (char)c : '?';
+    return s;
+  }
+
+  void load(const std::wstring& game, const std::wstring& saves) {
+    own = platform::toWide(platform::absolute(platform::pathOf(game) / "recordings"));
+    file = saves + L"\\recordings.txt";
+    at = own;
+    if (FILE* f = platform::fopen(file, "rb")) {
+      char b[1024];
+      const size_t n = std::fread(b, 1, sizeof b, f);
+      std::fclose(f);
+      if (n) at = platform::widen(std::string(b, n));
+    }
+    list();
+  }
+
+  void list() {
+    paths = { own };
+    names = { "Game folder: recordings" };
+    auto add = [&](const platform::Path& base, const char* n) {
+      if (!base.empty()) {
+        paths.push_back(platform::toWide(base / "Atomics recordings"));
+        names.push_back(n);
+      }
+    };
+    const platform::Path home = platform::environmentPath("HOME");
+#ifdef __APPLE__
+    add(home.empty() ? platform::Path() : home / "Movies", "Videos");
+#else
+    add(home.empty() ? platform::Path() : home / "Videos", "Videos");
+#endif
+    add(home.empty() ? platform::Path() : home / "Desktop", "Desktop");
+    if (std::find(paths.begin(), paths.end(), at) == paths.end()) {
+      paths.push_back(at);
+      names.push_back(shown(at));
+    }
+    names.push_back("Choose a folder...");
+    room();
+  }
+
+  void room() {
+    freeGB = 0;
+#ifndef __APPLE__
+    struct statvfs st{};
+    if (statvfs(platform::pathOf(at).c_str(), &st) == 0) freeGB = double(st.f_bavail) * double(st.f_frsize) / 1e9;
+#endif
+  }
+
+  int now_() const { return int(std::find(paths.begin(), paths.end(), at) - paths.begin()); }
+
+  void set(const std::wstring& p) {
+    at = p;
+    const std::string b = platform::narrow(p);
+    if (FILE* f = platform::fopen(file, "wb")) {
+      std::fwrite(b.data(), 1, b.size(), f);
+      std::fclose(f);
+    }
+    list();
+  }
+
+  void pick(platform::NativeWindow, int i) {
+    if (i >= 0 && i < (int)paths.size()) set(paths[i]);
+  }
+};
+
+struct Recorder {
+  static constexpr int SIZES = 4;
+  static constexpr const char* SIZE[SIZES] = { "As the window", "1080p", "1440p", "4K" };
+  static constexpr uint32_t HIGH[SIZES] = { 0, 1080, 1440, 2160 };
+  static constexpr int RATES = 4;
+  static constexpr int RATE[RATES] = { 24, 30, 60, 120 };
+  static constexpr int HELD = 4;
+
+  bool on = false;
+  int rate = 60;
+  uint32_t W = 0, H = 0;
+  long long frames = 0;
+  std::atomic<bool> busy{ false };
+  float fade = 1;
+  std::wstring folder, name;
+
+  double seconds() const { return double(frames) / rate; }
+
+  std::string said() {
+    std::lock_guard<std::mutex> l(m);
+    return note;
+  }
+
+  bool start(vk::Context&, const std::wstring& dir, uint32_t w, uint32_t h, int fps) {
+    finish();
+    folder = dir;
+    W = w;
+    H = h;
+    rate = fps;
+    frames = 0;
+    on = false;
+#ifdef __APPLE__
+    say("Recording is not available on macOS in this build yet.");
+#else
+    say("Recording is not available on Linux in this build yet.");
+#endif
+    return false;
+  }
+
+  vk::Buffer* next() { return nullptr; }
+  bool push(Sound&) { return false; }
+
+  void finish() {
+    on = false;
+    busy = false;
+  }
+
+  void close() { finish(); }
+
+private:
+  std::mutex m;
+  std::string note;
+
+  void say(const char* s) {
+    std::lock_guard<std::mutex> l(m);
+    note = s;
+  }
+};
+#endif
 
 static Recorder filmer;
 static FilmPlace filmPlace;
