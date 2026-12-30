@@ -48,7 +48,7 @@ void Game::packPart(Globals& g) {
   const bool wet = beach.live() && !planet::voxel() && beach.liveFrames > 4 && eye.y < beach.stateAt(1)[1];
   beach.packAt.height = up;
   beach.packAt.cold = planet::body == 2 || (planet::body == 0 && planet::clime(n).cold > 0.5);
-  beach.packed = !wet && !inSpace && !dive.on && !(surv && surv->inCave) && planet::body != 1 && up < 3000;
+  beach.packed = !wet && !inSpace && !dive.on && !(surv && surv->inCave) && planet::body != 1 && planet::body != planet::ROCK && up < 3000;
   if (!beach.packed) return;
   // what it does itself, or does not know: our mirrors, contact shade, rays, mist and clouds
   g.opt[1][2] = g.opt[2][0] = g.opt[2][2] = g.opt[3][0] = g.opt[9][0] = 0;
@@ -273,7 +273,7 @@ void Game::frame(double dt) {
   }
   if (reset) {
     beach.forget(beach.pg.win, nullptr);
-    beach.toolsNew = !planet::wild;
+    beach.toolsNew = !plays();
     reset = false;
     beach.fresh = true;
     bigWave = -100;
@@ -454,7 +454,7 @@ void Game::frame(double dt) {
   diveNumbers(g);
   beach.things = 0;
   beach.inCave = false;
-  if (surv) stage(g);
+  if (surv && !planet::body && !bubble && eye.y + W.datum < 1500) stage(g);
   yaw = yaw0;
   pitch = pitch0;
   beach.record(c, g, dive.on ? 0 : dt * timeRate());

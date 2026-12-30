@@ -143,7 +143,7 @@ void page(U& ui, bool vulkan) {
   auto entry = [&](const char* name, bool on) {
     const float x = (float)ui.cx, y = (float)ui.cy, w = (float)ui.cw, h = 42;
     const bool here = ui.over(x, y, w, h);
-    ui.round(x, y, w, h, on ? U::ACCENT : here ? U::RAISED : U::SHELF, on ? 1.f : 0.85f);
+    ui.matter(x, y, w, h, on ? U::SAND : U::KEY, here ? 1.f : 0.f, 1, (int)strlen(name));
     ui.sign(on ? U::TICK : U::SPARK, x + 12, y + 9, on ? U::INK : U::SOFT);
     ui.text(x + 48, y + (h - ui.lineH + 3) / 2, name, on ? U::INK : U::WHITE);
     ui.cy += 48;

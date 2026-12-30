@@ -31,6 +31,18 @@ void main() {
     discard;
     return;
   }
+  // The laser went through it: up to two planes n * x = d in its own axes, kept in one of the last places of the list. 1: only
+  // what lies below the plane is left, 2: a slit. How long the quaternion is says which place
+  vec4 cutA = vec4(0.0), cutB = vec4(0.0);
+  float cutHow = 0.0, cutHow2 = 0.0, cutHot = 0.0, slot = length(is.turn);
+  if (slot > 1.5) {
+    Thing c = pc.g.GEAR.d[639 - int(slot - 1.5)];
+    cutA = vec4(c.at, c.size);
+    cutB = c.turn;
+    cutHow = c.seed;
+    cutHow2 = c.pose;
+    cutHot = c.glow;
+  }
   bool centred = kindCentred(kind);
   kindBegin(kind, is.glow);
   mat3 R = rot(normalize(is.turn));
@@ -65,7 +77,7 @@ void main() {
   bool mouth = false;
 #if FAMILY == 0
   mouth = kind == LIFE_MOUTH;
-  if (mouth) thin = 1.0, steps = min(steps, 56);
+  if (mouth) thin = 1.0, steps = near_ ? min(steps, 56) : 48;
 #endif
   float reach = min(1.0, 2.0 * length(h));  // how far round a place its openness is asked
 
@@ -97,8 +109,18 @@ void main() {
     }
 #endif
     float far = kindDist(kind, q, is.seed, is.pose);
+    if (cutHow > 0.5) {
+      float w = dot(q, cutA.xyz) - cutA.w;
+      far = max(far, cutHow < 1.5 ? w : max(0.011, 0.8 * px) - abs(w));
+      if (cutHow2 > 0.5) {
+        w = dot(q, cutB.xyz) - cutB.w;
+        far = max(far, cutHow2 < 1.5 ? w : max(0.011, 0.8 * px) - abs(w));
+      }
+    }
     if (phase == WALK) {
-      bool close = far < 0.0002 + thin * px;
+      // (the outcrop's formula slows down within 0.1 of parts it has not looked at: a pixel wider than that, seen from far off,
+      // must not take one of them for rock, or its whole box shows as a dark square on the land)
+      bool close = far < 0.0002 + thin * (mouth ? min(px, 0.05) : px);
       // a step that went into the outcrop is taken back, else a thin fold is met from inside and looks like a black slit
       bool deep_ = mouth && far < -px && k < steps - 1;
       k++;
@@ -107,7 +129,7 @@ void main() {
         if (t >= end) phase = DONE;
       } else {
         // (out of steps along the outcrop: what is so near is taken for met, never seen through)
-        if (close || far < (mouth ? 0.12 : 0.002 + 2.0 * px)) {
+        if (close || far < (mouth ? 0.10 : 0.002 + 2.0 * px)) {
           hit = true;
           x = q;
           e = max(0.0004, 0.6 * px);
@@ -213,6 +235,13 @@ void main() {
   }
   if (flat_) g.alb = kindFlat(made, kind, is.seed);
   kindGlow(kind, is.glow, g);
+  if (cutHow > 0.5) {  // charred along the cut, and it glows until it has cooled
+    float w = abs(dot(x, cutA.xyz) - cutA.w);
+    if (cutHow2 > 0.5) w = min(w, abs(dot(x, cutB.xyz) - cutB.w));
+    float wide = max(0.012, px);
+    g.alb *= mix(0.22, 1.0, smoothstep(wide, wide + 0.05, w));
+    g.glow += hotColour(cutHot * smoothstep(3.0 * wide, wide, w));
+  }
   if (near_) n = normalize(n + g.bump);
   open = clamp(open, 0.15, 1.0);
   if (!centred) open *= 0.55 + 0.45 * smoothstep(0.0, 0.5 * reach, x.y);

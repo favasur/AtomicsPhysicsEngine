@@ -54,6 +54,23 @@ vec4 palmLit() {
   } else {
     barkLook(normalize(vN), V, vec3(0, 1, 0), vT.x, vT.y, vH.x, alb, N, open);
     shine = 0.02;
+    // moss round the foot, and in wet woods up the side away from the sun
+    float high = vP.y - vH.w, damp = (1.0 - PL.clime.x) * (0.45 + 0.55 * PL.clime.y) * step(vW.w, 0.002);
+    if (damp > 0.05 && px < 0.06 && high < 6.0) {
+      vec3 x = vec3(vP.x, high, vP.z);
+      float own = fract(vH.x * 13.7), side = smoothstep(0.0, 0.8, dot(normalize(vN), vec3(0.48, 0.12, 0.87))) * smoothstep(6.0, 1.5, high),
+            want = clamp(damp * (0.80 * smoothstep(0.5 + 1.4 * own, 0.05, high) + (0.25 + 0.35 * own) * side) +
+                             (0.55 * (n3(x * 2.6) - 0.5) + 0.35 * (n3(x * 9.0) - 0.5)) * damp, 0.0, 1.0) * smoothstep(0.06, 0.04, px);
+      if (want > 0.01) {
+        gritSun = S;
+        float bark = reliefSun;
+        Moss g = mossAt(x, V, normalize(vN), want, 0.5 * pc.g.weather.z);
+        alb = mix(alb, g.alb, g.cover);
+        N = normalize(mix(N, g.n, g.cover));
+        open *= mix(1.0, g.open, g.cover);
+        reliefSun = mix(bark, g.sun, g.cover);
+      }
+    }
     float cut = smoothstep(0.002, 0.010, vW.w);
     if (cut > 0.0) {
       vec3 n = normalize(vN);

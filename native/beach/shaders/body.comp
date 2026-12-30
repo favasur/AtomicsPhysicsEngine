@@ -111,6 +111,9 @@ void rub(vec3 r, vec3 rel, vec3 n, float jn, float mu) {
   push(r, -t * min(mu * jn, l / give(r, t)));
 }
 
+// how well a pair of bodies springs apart: the livelier of the two decides, the same for both
+float spring(int type) { return type == BALL ? 0.55 : type == CRATE ? 0.15 : type == CAN ? 0.2 : 0.05; }
+
 vec3 bodyInertia(Body b) {
   vec3 r2 = b.r * b.r;
   // the crown's weight is spread over its leaves
@@ -490,7 +493,7 @@ void trunks(int self, float h, float bounce) {
           p = palmOf(t.kind, t.h, t.size);
           H = p.H;
           if (t.cut >= 0 && PL.cuts[t.cut].z >= 1.0) top = PL.cuts[t.cut].y;
-        }
+        } else if (t.cut >= 0 && PL.cuts[t.cut].z >= 1.0) top = min(PL.cuts[t.cut].y / H, 0.99);
         if (a.p.y - rb > t.p.y + H * top || length(d0) > rb + (pm ? p.lean + 0.5 : rad)) continue;
         for (int k = 0; k < NP_; k++) {
           vec3 r = R * pts[k], w = a.p + r - t.p;
@@ -755,8 +758,7 @@ void step_(int self, float h) {
     if (pc.g.tool.y > 0.0) a.seed = 1.0;
     return;
   }  // your hands move it
-  float rb = reach(a), vol = volume(a), bounce = a.type == BALL ? 0.55 : a.type == CRATE ? 0.15 : a.type == CAN ? 0.2 : 0.05;
-  bounce = min(bounce * pc.g.opt[5].z, 0.92);
+  float rb = reach(a), vol = volume(a), bounce = min(spring(a.type) * pc.g.opt[5].z, 0.92);
   // the water round the body: a plane through the surface at eight points just outside it, so it never feels its own displacement
   float sub = 0.0, level = 0.0, n = 0.0;
   vec2 slope = vec2(0.0), flow = vec2(0.0);
@@ -801,6 +803,7 @@ void step_(int self, float h) {
     if (sub > 0.24) pc.g.ST.d[8].xy = vec2(3.0, 0.0);
   }
 
+  float fall = 1.0;
   if (held) {
     vec3 to = pc.g.ctl.w > 0.5 ? pc.g.cam + pc.g.aim.xyz * pc.g.ST.d[2].y + pc.g.ST.d[7].xyz
                                : pc.g.cam + pc.g.fwd * (1.1 + rb) - pc.g.up * 0.25,
@@ -808,7 +811,6 @@ void step_(int self, float h) {
     a.v = d * min(14.0, 8.0 / max(length(d), 1e-3));
     if (!isBin(a.type)) a.w *= exp(-6.0 * h);
   } else {
-    float fall = 1.0;
     if (anyPower()) {
       a.v += powers(a.p, a.v, clamp(60.0 * raised(vol, 2.0 / 3.0) / a.m, 0.03, 0.8), fall) * h;
       if (swallowed(a.p)) {
@@ -829,7 +831,7 @@ void step_(int self, float h) {
     if (!held)
       for (int k = 0; k < 26; k++)
         if (wetPart[k] > 0.0)
-          push(R * pts[k] * 0.7, vec3(-slope.x, 1.0, -slope.y) * (1000.0 * GRAV * vol / 26.0 * wetPart[k] * h));
+          push(R * pts[k] * 0.7, vec3(-slope.x, 1.0, -slope.y) * (1000.0 * GRAV * fall * vol / 26.0 * wetPart[k] * h));
     vec3 rel = vec3(flow.x, 0.0, flow.y) - a.v;
     float area = PI * raised(a.r.x * a.r.y * a.r.z, 2.0 / 3.0), c = (450.0 * area * length(rel) + 60.0 * rb) * sub * h * invM;
     a.v += rel * c / (1.0 + c);
@@ -895,7 +897,8 @@ void step_(int self, float h) {
       for (int k = 0; k < 12; k++) otherF[k] = pc.g.RK.d[i * 12 + k].xyz;
     float rOther = reach(b);
     mat3 Q = rot(b.q);
-    vec3 bi = b.type == DISC ? 1.0 / bodyInertia(b) : 1.0 / (b.m * (b.r.yzx * b.r.yzx + b.r.zxy * b.r.zxy) / 5.0);
+    vec3 bi = 1.0 / bodyInertia(b);
+    float pair = max(bounce, min(spring(b.type) * pc.g.opt[5].z, 0.92));
     for (int k = 0; k < NP_ * 2; k++) {
       bool mine = k < NP_;
       vec3 r, N;
@@ -926,7 +929,7 @@ void step_(int self, float h) {
       }
       vec3 rb2 = r - d, rel = a.v + cross(a.w, r) - b.v - cross(b.w, rb2), q = cross(rb2, N);
       float vn = dot(rel, N), w = give(r, N) + 1.0 / b.m + dot(N, cross(Q * (bi * (q * Q)), rb2));
-      float want = max(min(0.15 * max(pen - 0.003, 0.0) / h, 1.0), vn < -0.6 ? -bounce * vn : 0.0), j = (want - vn) / w;
+      float want = max(min(0.15 * max(pen - 0.003, 0.0) / h, 1.0), vn < -0.6 ? -pair * vn : 0.0), j = (want - vn) / w;
       if (j <= 0.0) continue;
       if (vn < -3.0 && b.type != BALL && b.type != CLUMP && b.type != DISC && a.type != BALL && a.type != DISC) {
         float e = 0.5 * vn * vn;
@@ -938,7 +941,15 @@ void step_(int self, float h) {
       }
       hard = max(hard, -vn * 1.5);
       push(r, N * j);
-      rub(r, rel, N, j, 0.55);
+      {  // friction, against the give of both bodies: with that of one alone two equal ones swap their slip and creep
+        vec3 t = rel - N * vn;
+        float l = length(t);
+        if (l > 1e-5) {
+          t /= l;
+          vec3 qt = cross(rb2, t);
+          push(r, -t * min(0.55 * j, l / (give(r, t) + 1.0 / b.m + dot(t, cross(Q * (bi * (qt * Q)), rb2)))));
+        }
+      }
       touch += 1.0;
     }
   }
@@ -972,6 +983,17 @@ void step_(int self, float h) {
   else if (isBin(a.type) && dot(a.v, a.v) < 2.5) {
     vec3 up = rot(a.q) * vec3(0, 1, 0);
     if (up.y > 0.35) a.w = a.w * exp(-5.0 * h) + cross(up, vec3(0, 1, 0)) * 40.0 * h;
+  }
+  // what spins keeps its momentum, not its axis: I w' = -w x I w, seen from the body, one step of Newton at the end of the time
+  // step, so that it never gains energy. This is what makes a thrown stick or crate tumble
+  if (!held && a.type != DISC) {
+    vec3 I = 1.0 / invI, o = a.w * R, L = I * o, f = h * cross(o, L);
+    mat3 J = mat3(I.x, 0.0, 0.0, 0.0, I.y, 0.0, 0.0, 0.0, I.z) +
+             h * (mat3(0.0, o.z, -o.y, -o.z, 0.0, o.x, o.y, -o.x, 0.0) * mat3(I.x, 0.0, 0.0, 0.0, I.y, 0.0, 0.0, 0.0, I.z) -
+                  mat3(0.0, L.z, -L.y, -L.z, 0.0, L.x, L.y, -L.x, 0.0));
+    vec3 c0 = cross(J[1], J[2]), c1 = cross(J[2], J[0]), c2 = cross(J[0], J[1]);
+    float det = dot(J[0], c0);
+    if (abs(det) > 1e-30) a.w = R * (o - vec3(dot(c0, f), dot(c1, f), dot(c2, f)) / det);
   }
   a.p += a.v * h;
   a.q = turn(a.q, a.w * h);

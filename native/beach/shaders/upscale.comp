@@ -622,6 +622,15 @@ void main() {
       float had = unpacked(imageLoad(after, o).a).x;
       if (pc.g.res2.y > 0.5 && had < 5.0) q = alongEdge(o, q, smoothstep(5.0, 3.2, had), e);
     }
+    // Fine local contrast only on close ground that the lens holds sharp, so out-of-focus and distant views stay soft.
+    if (pc.g.lens.z > 0.0) {
+      ivec2 at = clamp(ivec2(floor((vec2(o) + 0.5) / full * low + pc.g.jit.xy)), ivec2(0), ivec2(low) - 1);
+      float z = texelFetch(smallZ, at, 0).x;
+      float near = z > 0.0 ? smoothstep(9.0, 2.0, 0.015 / z) : 0.0;
+      float sharp = pc.g.lens.x > 0.0 ? 1.0 - smoothstep(0.6, 1.5, spreadOf(at)) : 1.0;
+      float kd = 0.11 * clamp(pc.g.lens.z, 0.0, 2.0) * near * sharp;
+      if (kd > 0.001) q = clamp(q + kd * (q - 0.25 * (n + s + w + r)), 0.0, 1.0);
+    }
     if (pc.g.lens.x > 0.0) q = throughLens(o, q);
     vec2 y = (vec2(o) + 0.5) / full;
     if (pc.g.opt[9].x > 0.0) {
@@ -634,6 +643,19 @@ void main() {
     if (ray > 0.001) {
       vec3 tint = sunlightOf();
       q += (1.0 - q) * tint * min(ray * 0.55, 0.6);
+    }
+    if (pc.g.gone.w > 0.001) {  // falling through the air faster than it can get out of the way: it glows in front of you
+      float hot = pc.g.gone.w, t = pc.g.time;
+      vec2 v = (y - 0.5) * vec2(full.x / full.y, 1.0);
+      float r = length(v), a = bearing(v.y, v.x), run = 7.0 * t;
+      vec2 e = vec2(cos(a), sin(a));
+      // the gas streams from the middle of the picture past you, in threads
+      float thread = 0.6 * vnoise(vec2(e.x * 9.0 + e.y * 5.0 + 20.0, 2.2 * log(r + 0.03) - run)) +
+                     0.4 * vnoise(vec2(e.y * 21.0 - e.x * 13.0 + 50.0, 4.5 * log(r + 0.03) - 1.9 * run)),
+            sheet = smoothstep(0.62 - 0.52 * hot, 1.05, r + 0.55 * (thread - 0.45)), k = clamp(sheet * (0.35 + 1.3 * thread) * (0.35 + 1.1 * hot), 0.0, 1.0);
+      vec3 c = mix(vec3(0.80, 0.16, 0.03), mix(vec3(1.0, 0.55, 0.18), vec3(0.92, 0.80, 1.0), smoothstep(0.55, 1.0, hot * (0.6 + 0.6 * thread))),
+                   smoothstep(0.15, 0.75, k));
+      q = 1.0 - (1.0 - q) * (1.0 - c * k) * (1.0 - vec3(0.30, 0.10, 0.04) * hot);
     }
     imageStore(shown, o, vec4(q, 1.0));
     return;

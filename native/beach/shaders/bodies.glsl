@@ -81,6 +81,21 @@ float sameStone(float seed, int kind) {
   return seed;
 }
 
+// The laser cuts a rock along a plane (power.comp). Each half keeps the faces of the whole and gets the plane as one more.
+// RK[8].w: which of its faces are such cuts, a bit for each. RK[9..11].w: where its middle was in the whole rock, metres, and
+// RK[0].w how large that was, so that skin and veins stay as they were
+int slicesOf(int id) { return int(pc.g.RK.d[id * 12 + 8].w); }
+
+vec3 sliceFrom(int id) { return vec3(pc.g.RK.d[id * 12 + 9].w, pc.g.RK.d[id * 12 + 10].w, pc.g.RK.d[id * 12 + 11].w); }
+
+// 1 on a cut face, less away from it. x: on the surface, in half sizes
+float onSlice(int id, int sawn, vec3 x) {
+  float m = 0.0;
+  for (int k = 0; k < 12; k++)
+    if ((sawn >> k & 1) == 1) m = max(m, dot(x, pc.g.RK.d[id * 12 + k].xyz));
+  return m;
+}
+
 // half a number added to the seed: this is a piece of a broken rock, flat faces and sharp edges. RK[1..3].w say which side of it
 // is still the old skin
 bool isFresh(float seed) { return fract(seed) > 0.25; }
@@ -230,14 +245,27 @@ vec4 gauge(Body b, vec3 x) {
   // a rock: the smooth largest of 12 flat faces, so it is convex with rounded edges
   float s = 1e-30;
   vec3 g = vec3(0.0);
+  int sawn = slicesOf(b.id);
   for (int k = 0; k < 12; k++) {
+    if ((sawn >> k & 1) == 1) continue;
     vec3 n = FACE(b.id, k);
     float t = max(dot(x, n), 0.0), t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
     s += t8;
     g += t4 * t2 * t * n;
   }
   float f = sqrt(sqrt(sqrt(s)));
-  return vec4(g * f / s, f);
+  g *= f / s;
+  // what was cut is flat up to a sharp edge
+  if (sawn != 0)
+    for (int k = 0; k < 12; k++)
+      if ((sawn >> k & 1) == 1) {
+        float t = dot(x, FACE(b.id, k));
+        if (t > f) {
+          f = t;
+          g = FACE(b.id, k);
+        }
+      }
+  return vec4(g, f);
 }
 
 // no point of it is further out

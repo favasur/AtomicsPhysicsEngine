@@ -48,10 +48,44 @@ Gas ballGas(vec3 q, float wide, vec4 B, float seed, int n) {
   vec3 p = vec3(out_ * (v.x + 0.55), v.y).xzy;
   Gas g;
   g.b = billow(p * 2.15 + seed * 7.0, n, 0.35 * B.z);
-  g.f = (0.60 + 0.62 * g.b - length(q) - 0.60 * k * k) * wide;
+  // earth is thrown out of it in jets: narrow, straight, and slower than the fire once it is in the air
+  float far_ = length(q), jet = 0.0;
+  if (B.z < 1.8 && far_ > 0.35) {
+    vec3 way = q / far_;
+    jet = raised(n3(way * 5.5 + seed * 13.0), 5.0) * smoothstep(-0.25, 0.15, way.y) * exp(-1.6 * B.z) * smoothstep(0.35, 0.8, far_);
+  }
+  g.f = (0.60 + 0.62 * g.b + 2.1 * jet - far_ - 0.60 * k * k) * wide;
   // the heads cool first, the creases still show the fire inside
   g.heat = 1.65 * exp(-0.75 * cool) * (1.12 - 0.85 * smoothstep(0.10, 0.75, g.b) * smoothstep(0.0, 0.35, cool)) - 0.10 * cool;
-  g.earth = 0.06 + 0.45 * smoothstep(-0.2, -0.8, q.y);
+  g.earth = clamp(0.06 + 0.45 * smoothstep(-0.2, -0.8, q.y) + 5.0 * jet, 0.0, 1.0);
+  g.heat -= 1.4 * smoothstep(0.02, 0.16, jet) * smoothstep(0.05, 0.4, B.z);
+  return g;
+}
+
+// the wall of dust: it runs outwards, rolls over at its front and settles from the middle. e: in radii of the blast, from its foot
+Gas dustGas(vec3 e, vec4 B, float seed, int n) {
+  float k = B.z / B.w, r = length(e.xz), out_ = dustOut(B), low = 0.20 + 0.10 * out_, in_ = max(out_ - r, 0.0);
+  vec2 v = vec2(r - out_, e.y - 0.5 * low), w = rolled(v, 1.4 * B.z * exp(-3.0 * dot(v, v) / (low * low)));
+  vec3 p = vec3(e.xz / max(r, 1e-4) * (w.x + out_), w.y).xzy;
+  Gas g;
+  g.b = billow(p * 3.1 + seed * 5.0, n, 0.18 * B.z);
+  float wall = length(vec2(r > out_ ? r - out_ : 0.35 * in_, max(e.y, 0.0) * (1.0 + 0.7 * in_)) ) / low;
+  g.f = (0.55 + 0.75 * g.b - wall - 0.7 * k * k) * low * B.x;
+  g.heat = 0.0;
+  g.earth = 1.0;
+  return g;
+}
+
+// the smoke that goes on rising, wider the higher it is, and leans with the wind
+Gas plumeGas(vec3 e, vec4 B, float seed, int n) {
+  float k = B.z / B.w, up = smokeUp(B), y = clamp(e.y, 0.0, up);
+  vec3 q = e - smokeLean(y);
+  float wide = 0.40 + 0.26 * y, r = length(vec3(q.x, (e.y - y) * 1.2, q.z));
+  Gas g;
+  g.b = billow(vec3(q.x, q.y - 0.42 * B.z, q.z) * (2.3 / (0.7 + 0.35 * y)) + seed * 3.0, n, 0.10 * B.z);
+  g.f = (0.50 + 0.95 * g.b - r / wide - 0.8 * k * k) * wide * B.x;
+  g.heat = 1.25 * exp(-0.55 * B.z) * smoothstep(1.3, 0.1, e.y) * (1.2 - 0.9 * g.b) - 0.05 * B.z;
+  g.earth = 0.18;
   return g;
 }
 
@@ -78,8 +112,17 @@ Gas cloudGas(vec3 e, vec4 B, float seed, int n) {
   return g;
 }
 
+// P: metres from the middle of kind (blast)
+Gas gasIn(int kind, vec3 q, float wide, vec4 B, float seed, int n) {
+  if (kind == 25) return cloudGas(q / B.x, B, seed, n);
+  if (kind == 27) return dustGas(q / B.x, B, seed, n);
+  if (kind == 28) return plumeGas(q / B.x, B, seed, n);
+  return ballGas(q / wide, wide, B, seed, n);
+}
+
 void blast(vec4 A, vec4 B, float seed, vec3 d, float room) {
-  bool big = int(A.w) == 25;
+  int kind = int(A.w);
+  bool big = kind == 25, foot = kind >= 25;
   vec4 c = blastBall(A, B);
   float t0, t1;
   if (!ball(c.xyz, c.w, d, t0, t1)) {
@@ -87,22 +130,29 @@ void blast(vec4 A, vec4 B, float seed, vec3 d, float room) {
     return;
   }
   t1 = min(t1, room);
+  if (kind == 27 && abs(d.y) > 1e-3) {  // it lies flat
+    float a = (A.y - 0.5 * B.x - pc.g.cam.y) / d.y, b = (A.y + 0.9 * B.x - pc.g.cam.y) / d.y;
+    t0 = max(t0, min(a, b));
+    t1 = min(t1, max(a, b));
+  }
   if (t1 <= t0) {
     discard;
     return;
   }
   // size: what the gas is measured by. A step is a part of it, and longer where there is nothing near
-  float wide = blastWide(B), size = big ? 0.55 * B.x : wide, k = B.z / B.w, st = (big ? 0.085 : 0.060) * size,
-        soft = mix(0.07, 0.40, smoothstep(0.05, 0.8, k)) * size,
-        thick = mix(24.0, 5.0, smoothstep(0.0, 0.7, k)) / size * (1.0 - k * k), t = t0 + stagger() * st, left = 1.0,
+  float wide = blastWide(B), size = big ? 0.55 * B.x : kind == 27 ? 0.50 * B.x : kind == 28 ? 0.75 * B.x : wide, k = B.z / B.w, st = (big ? 0.085 : 0.060) * size,
+        soft = (kind >= 27 ? 0.55 : mix(0.07, 0.40, smoothstep(0.05, 0.8, k))) * size,
+        thick = mix(24.0, 5.0, smoothstep(0.0, 0.7, k)) / size * (1.0 - k * k) * (kind == 27 ? 0.13 : kind == 28 ? 0.10 : 1.0), t = t0 + stagger() * st, left = 1.0,
         mu = dot(d, pc.g.sun), first = -1.0;
   vec3 sum = vec3(0.0), sun = sunlight(), sky = ambient(), S = pc.g.sun,
        soot = mix(vec3(0.030, 0.027, 0.025), vec3(0.200, 0.190, 0.182), smoothstep(0.10, 0.80, k)),
-       earth = vec3(0.33, 0.265, 0.195), centre = big ? A.xyz : c.xyz;
-  float shine = exp(-(big ? 0.36 : 0.75 / (0.30 + 0.34 * sqrt(B.x))) * B.z);
+       earth = vec3(0.33, 0.265, 0.195), centre = foot ? A.xyz : c.xyz;
+  if (kind == 28) soot = mix(vec3(0.030, 0.028, 0.026), vec3(0.115, 0.112, 0.110), smoothstep(0.05, 0.8, k));
+  if (kind >= 27) earth *= vec3(0.50, 0.46, 0.42);
+  float shine = kind == 27 ? 0.35 * exp(-2.0 * B.z) : exp(-(big ? 0.36 : 0.75 / (0.30 + 0.34 * sqrt(B.x))) * B.z);
   for (int i = 0; i < 72 && t < t1 && left > 0.02; i++) {
     vec3 P = pc.g.cam + d * t, q = P - centre;
-    Gas g = big ? cloudGas(q / B.x, B, seed, 4) : ballGas(q / wide, wide, B, seed, 4);
+    Gas g = gasIn(kind, q, wide, B, seed, 4);
     if (g.f <= 0.0) {
       t += max(st, -0.55 * g.f);
       continue;
@@ -113,7 +163,7 @@ void blast(vec4 A, vec4 B, float seed, vec3 d, float room) {
     float od = 0.0, s = 0.10 * size;
     for (int m = 0; m < 3; m++) {
       vec3 u = q + S * s;
-      Gas h = big ? cloudGas(u / B.x, B, seed, 2) : ballGas(u / wide, wide, B, seed, 2);
+      Gas h = gasIn(kind, u, wide, B, seed, 2);
       od += smoothstep(0.0, soft, h.f) * thick * s * 0.30;
       s *= 2.1;
     }

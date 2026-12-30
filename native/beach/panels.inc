@@ -15,8 +15,8 @@ void Game::panels() {
     return;
   }
   if (plain) return;
-  const bool crafts = surv && menuOpen && menuPage == Settings::POWERPAGE;
-  if (surv) craftPictures();
+  const bool crafts = plays() && menuOpen && menuPage == Settings::POWERPAGE;
+  if (plays()) craftPictures();
   if (set_.on(Settings::SHOWFPS) || menuOpen && !crafts) {
     char t[64];
     snprintf(t, sizeof t, "%.0f fps", fps);
@@ -84,8 +84,11 @@ void Game::panels() {
     char t[240];
     const double alt = eye.y + this->W.datum - (planet::body ? std::max(0.0, planet::height(under(), true)) : 0),
                  v = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-    static constexpr const char* AT[planet::BODIES] = { "", "Moon   ", "Rime   ", "Ember   " };
-    const char* at = AT[planet::body];
+    static constexpr const char* AT[planet::BODIES] = { "", "Moon   ", "Rime   ", "Ember   ", "" };
+    const char* at = planet::body != planet::ROCK ? AT[planet::body]
+                     : planet::rock.of < 0    ? "Asteroid   "
+                     : planet::rock.of        ? "Piece of the moon   "
+                                              : "Piece of the planet   ";
     char how[32];
     if (alt > 2000) snprintf(how, sizeof how, "%.1f km up", alt / 1000);
     else snprintf(how, sizeof how, "%.0f m up", alt);
@@ -100,7 +103,7 @@ void Game::panels() {
     else
       snprintf(t, sizeof t, "%s%s   %s   speed x%.1f (wheel)   WASD fly   Space / Ctrl up, down   Shift faster   F land", at, how,
                go, pace);
-    if (fly || !surv && (hint > 0 || planet::body)) {
+    if (fly || !plays() && (hint > 0 || planet::body)) {
       ui.chip(6, 8, ui.textW(t) + 14.f, ui.lineH + 8.f, 0.6f);
       ui.text(13, 12, t, 0.9f, 0.96f, 1.0f);
     }
@@ -112,7 +115,11 @@ void Game::panels() {
     ui.text(13, 18.f + ui.lineH + 8, t, 0.9f, 0.96f, 1.0f);
   }
   if (!editing && inSpace) marker(W, H);
-  if (surv && !editing) {
+  if (!plays() && !prompt.empty() && !editing && !menuOpen) {  // a door, a chair (homestead.inc)
+    ui.chip(W / 2.f - ui.textW(prompt.c_str()) / 2.f - 10, H / 2.f + 25, ui.textW(prompt.c_str()) + 20.f, ui.lineH + 9.f, 0.7f);
+    ui.text(W / 2.f - ui.textW(prompt.c_str()) / 2.f, H / 2.f + 30, prompt.c_str(), 1, 1, 1);
+  }
+  if (plays() && !editing) {
     survivalWords(W, H);
     if (!in.look && !testing) {
       const char* s = "Click to play   (Tab = make things, Esc = settings)";
@@ -278,7 +285,7 @@ void Game::marker(int w, int h) {
     y /= m;
   }
   char t[64];
-  snprintf(t, sizeof t, "%s%s  %.0f km", planet::body ? "Planet" : "Moon", gone() ? " (in pieces)" : "", far_ / 1000);
+  snprintf(t, sizeof t, "%s%s  %.0f km", planet::partner() ? "Moon" : "Planet", gone() ? " (in pieces)" : "", far_ / 1000);
   const float r = std::asin(std::min(1.0, planet::RB[planet::partner()] / (far_ + 1))) / T * h * 0.5f, px = (x + 1) * 0.5f * w,
               py = (1 - y) * 0.5f * h, tw = (float)ui.textW(t);
   if (seen_ && r > h * 0.3f) return;
@@ -309,7 +316,7 @@ void Game::ticketOpen() {
 void Game::ticketSave() {
   if (!ticket.open) return;
   char m[400];
-  snprintf(m, sizeof m, "%s seed=%u radius=%.0f km quality=%s fps=%.0f", surv ? "Survival" : "Sandbox", planet::worldSeed,
+  snprintf(m, sizeof m, "%s seed=%u radius=%.0f km quality=%s fps=%.0f", plays() ? "Survival" : planet::wild ? "Zaluskia" : "Sandbox", planet::worldSeed,
            set_[Settings::WORLD_RADIUS], set_.level() >= 0 ? Settings::LEVEL[set_.level()] : "custom", fps);
   tickets::save(ticket, m);
   ticket.open = false;
@@ -343,7 +350,7 @@ void Game::ticketInput(wchar_t ch, bool submit) {
 
 void Game::ticketDialog(UI& ui, int W, int H) {
   ui.wantsMouse = true;
-  const bool ledger = surv != nullptr;
+  const bool ledger = plays();
   const float bw = std::min((float)W - 40.f, 920.f), bh = std::min((float)H - 40.f, 620.f);
   const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
   const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };

@@ -244,6 +244,80 @@ std::string testPowers(void (*pump)(), const wchar_t* only) {
       pic(L"d5_cannon");
     }
   }
+  // the laser goes through a rock from edge to edge: two halves that fit, one of which is cut again and picked up
+  if (want(L"slice")) {
+    stand(-6, 30, sea * -1.0, -0.5f);
+    const Vec3 d = G.fwd();
+    G.sizes[1] = 0.9f;
+    G.put(1, { G.eye.x + d.x * 2.7f, G.eye.y - 0.5f, G.eye.z + d.z * 2.7f });
+    run(200);
+    const int first = G.slot;
+    auto placeOf = [&](int i) {
+      const float* r = G.beach.stateAt(32 + i);
+      return Vec3 { r[0], r[1], r[2] };
+    };
+    auto sweep = [&](float x0, float y0, float x1, float y1) {
+      const float ys = G.yaw, ps = G.pitch;
+      G.power = P::LASER;
+      for (int i = 0; i <= 40; i++) {
+        const float t = i / 40.f;
+        G.yaw = ys - (x0 + (x1 - x0) * t);
+        G.pitch = ps + y0 + (y1 - y0) * t;
+        in.key['L'] = i > 0;
+        run(1);
+      }
+      in.key['L'] = false;
+      G.yaw = ys;
+      G.pitch = ps;
+      run(1);
+    };
+    aimAt(placeOf(first));
+    run(3);
+    pic(L"s0_whole");
+    const int whole = count(1);
+    sweep(0.03f, 0.40f, -0.05f, -0.40f);
+    pic(L"s1_cut");
+    run(25);
+    pic(L"s2_apart");
+    run(160);
+    pic(L"s3_lies");
+    const int halves = count(1);
+    snprintf(b, sizeof b, "  %d rocks before the cut, %d after\n", whole, halves);
+    log += b;
+    say("the laser cuts a rock in two", halves == whole + 1);
+    auto nearest = [&] {
+      int k = 128;
+      float best = 99;
+      for (int i = 128; i < 224; i++) {
+        const Vec3 q = placeOf(i);
+        const float l = std::hypot(q.x - G.eye.x, std::hypot(q.y - G.eye.y, q.z - G.eye.z));
+        if ((int)G.beach.stateAt(32 + i)[3] == 1 && l < best) best = l, k = i;
+      }
+      return k;
+    };
+    for (int again = 0; again < 3; again++) {
+      aimAt(placeOf(nearest()));
+      run(2);
+      again % 2 ? sweep(0.02f, 0.40f, 0.02f, -0.40f) : sweep(-0.50f, 0.02f, 0.50f, -0.02f);
+      run(70);
+    }
+    const int more = count(1);
+    snprintf(b, sizeof b, "  %d after three more cuts\n", more);
+    log += b;
+    say("and its halves again", more > halves);
+    pic(L"s4_slices");
+    const int piece = nearest();
+    for (int k = 0; k < 8; k++) {
+      aimAt(placeOf(piece));
+      run(1);
+    }
+    in.left = true;
+    run(40);
+    say("a slice can be picked up", G.beach.stateAt(2)[3] == 1);
+    pic(L"s5_held");
+    in.left = false;
+    run(60);
+  }
   if (want(L"fields")) {
     struct One {
       int p;

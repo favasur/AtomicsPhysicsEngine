@@ -275,6 +275,13 @@ What holds the code back, most important first: the land's formulas exist twice,
 - The crafting screen and the chest (`survival_craft.inc`) are a surveyor's field ledger and work order, not a crafting grid: ruled lines of recipes with their needs and status on stitched canvas, a pale sheet with material lines and the finished drawing, and a strap of what you carry. The board has fewer parts than before, so `board.comp` works less for each size. All the `Hot` codes the test uses are kept; `point()` in `survival_test.inc` scrolls the ledger to reach a recipe or carried item.
 - `gear.glsl` uses `bearing()` instead of the two-argument `atan` where a point can lie on the axis, so a card that returns NaN there cannot spoil a pixel. `build.bat` compiles the engine and sandbox with `/arch:AVX`, which the program already requires at startup.
 
+## Status (2026-12-29): Zaluskia, felling, menus of slate
+
+- **Menus**: `shaders/uimatter.glsl` works out slate, bronze, sand and the small globes per pixel. `ui.frag` includes it; `build.bat` writes the same text to `obj/uimatter.inc` for the start menu's OpenGL shader in `ui.h`. `UI::matter()` draws one piece: `SLAB` a page, `WELL` a hollow, `KEY` a button, `SAND` what is chosen (nothing else is sand), `GLOBE + n` a world. The signs of the powers are lines in `power_signs.h`, in the order of `POWER`.
+- **Felling** (`felling.inc`, `broad.glsl`): a tree that is no palm is cut, tips as a rigid pole and lies. `planet::Bole` and `Game::onTrunk` say the same as `boleOf`, `stalk` and `fallPoint` in the shader. The trunk of a fir is curved, in both.
+- **Zaluskia** is the Survival planet with `planet::wild` in Sandbox. **Homesteads** (`homestead.inc`) are Survival houses at places a formula gives.
+- **Outcrops seen from afar** (`gearwalk.glsl`): the distance formulas slow down by 0.1 near parts they have not looked at, so a pixel wider than that must not count as a hit.
+
 ## Tried and dropped
 
 - Occlusion culling of trees and land with a depth pyramid of the last frame: 0 to 2 % on an RTX 3050, not worth its passes. What Sodium and Distant Horizons are known for (draws made up by the card, culling by view and by hills, rings of detail) the engine already has.

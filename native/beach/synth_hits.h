@@ -143,6 +143,32 @@ struct Anvil {
   }
 };
 
+// ---- a string in the wind: one note with its octave and fifth above it, swelling slowly as the gusts come and go
+struct Harp {
+  float amp = 0, to = 0, hz = 440, phase[3] = {}, t = 0;
+  int held = 0;  // blocks for which the last asking still counts
+
+  void want(float loud, float note) {
+    if (loud > 0) to = loud, hz = note, held = 12;
+    else if (held > 0) held--;
+    else to = 0;
+  }
+
+  void add(Ear& ear) {
+    if (amp < 1e-4f && to <= 0) return;
+    amp += (to - amp) * DT * 2;
+    t += DT;
+    static constexpr float TIMES[3] = { 1, 2.003f, 2.998f }, LOUD[3] = { 0.11f, 0.05f, 0.025f };
+    float sum = 0;
+    for (int i = 0; i < 3; i++) {
+      phase[i] += hz * TIMES[i] * DT;
+      phase[i] -= std::floor(phase[i]);
+      sum += std::sin(6.2831853f * phase[i]) * LOUD[i] * (0.75f + 0.25f * std::sin(6.2831853f * (0.31f + 0.23f * i) * t));
+    }
+    ear.add(sum * amp, 0.5f);
+  }
+};
+
 // ---- hot iron in water: a rush of fine noise that spits and dies away
 struct Quench {
   float amp = 0, t = 0, spit = 0;

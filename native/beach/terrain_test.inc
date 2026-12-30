@@ -1,6 +1,7 @@
 // --beach-shot terrain: the land and its rocks from fixed places, and the processor's ground checked against the card's. Writes
 // docs\terrain.txt and docs\terrain_<view>_after.png. Included by beachmap.cpp.
 std::string testSeeds(void (*pump)());
+static std::string testCloseDetail(void (*pump)());
 
 std::string testTerrain(void (*pump)()) {
   if (wcsstr(GetCommandLineW(), L" terrain begin")) return testBegin(pump);
@@ -21,7 +22,11 @@ std::string testTerrain(void (*pump)()) {
   if (wcsstr(GetCommandLineW(), L" terrain moon")) return testMoon(pump);
   if (wcsstr(GetCommandLineW(), L" terrain survival")) return testSurvival(pump);
   if (wcsstr(GetCommandLineW(), L" terrain worlds")) return testWorlds(pump);
+  if (wcsstr(GetCommandLineW(), L" terrain space")) return testSpace(pump);
+  if (wcsstr(GetCommandLineW(), L" terrain homestead")) return testHomestead(pump);
+  if (wcsstr(GetCommandLineW(), L" terrain felling")) return testFelling(pump);
   if (wcsstr(GetCommandLineW(), L" terrain seeds")) return testSeeds(pump);
+  if (wcsstr(GetCommandLineW(), L" terrain close_detail")) return testCloseDetail(pump);
   if (wcsstr(GetCommandLineW(), L" terrain drift")) return testFields(pump);
   if (wcsstr(GetCommandLineW(), L" terrain blobs")) return testBlobs(pump);
   if (wcsstr(GetCommandLineW(), L" palm")) return testPalms(pump);
@@ -338,6 +343,94 @@ std::string testSeeds(void (*pump)()) {
   planet::worldSeed = 0;
   G.mode(true);
   run(60);
+  set_ = keep;
+  G.give();
+  return log;
+}
+
+// Close-up surface detail: near ground gains texture when the slider is up, and it fades away at a distance.
+static std::string testCloseDetail(void (*pump)()) {
+  using S = Settings;
+  std::string log;
+  char b[300];
+  Game& G = *game;
+  G.hint = -1;
+  const Settings keep = set_;
+  set_.file.clear();
+  set_.preset(3);
+  set_.v[S::WEATHER] = 1;
+  set_.v[S::UPSCALER] = 2;  // plain stretch: no temporal history to muddle the comparison
+  set_.v[S::WAVES] = 0;
+  set_.v[S::FOCUS] = 1;
+  G.give();
+  auto run = [&](int n) {
+    for (int i = 0; i < n; i++) {
+      pump();
+      G.control(1 / 60.f);
+      G.frame(1 / 60.0);
+    }
+  };
+  auto grab = [&](const wchar_t* name) {
+    const std::wstring path = docs + L"\\" + name + L".png";
+    G.shot = path;
+    run(1);
+    int w = 0, h = 0;
+    std::vector<uint8_t> px;
+    tickets::readPng(path, w, h, px);
+    return px;
+  };
+  auto diff = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& c) {
+    if (a.size() != c.size() || a.empty()) return -1.0;
+    double sum = 0;
+    size_t n = 0;
+    const size_t from = a.size() / 3, to = a.size() * 2 / 3;
+    for (size_t i = from; i < to; i += 4)
+      if ((i % 4) != 3) {
+        sum += std::fabs((int)a[i] - (int)c[i]);
+        n++;
+      }
+    return n ? sum / n : -1.0;
+  };
+  planet::worldSeed = 0;
+  G.mode(false);
+  const planet::D3 home = G.home[1];
+  planet::D3 cx, cz;
+  planet::Chart::of(home).axes(home, cx, cz);
+
+  set_.v[S::CLOSE_DETAIL] = 0;
+  G.give();
+  G.placeOn(home, cx, 1.7);
+  G.fly = false;
+  G.pitch = -0.45f;
+  run(90);
+  const auto near0 = grab(L"close_detail_near0");
+  const auto near0b = grab(L"close_detail_near0b");
+  set_.v[S::CLOSE_DETAIL] = 2;
+  G.give();
+  run(90);
+  const auto near2 = grab(L"close_detail_near2");
+  const double nearBase = diff(near0, near0b), nearGain = diff(near0, near2);
+  snprintf(b, sizeof b, "  near ground: detail off vs on %.2f, off baseline %.2f\n", nearGain, nearBase);
+  log += b;
+  log += nearGain > 8 && nearGain > nearBase * 2 ? "close detail adds near texture ok\n"
+                                                : "close detail adds near texture FAILED\n";
+
+  set_.v[S::CLOSE_DETAIL] = 0;
+  G.give();
+  G.placeOn(home, cx, 30);
+  G.fly = true;
+  G.pitch = -0.70f;
+  run(90);
+  const auto far0 = grab(L"close_detail_far0");
+  set_.v[S::CLOSE_DETAIL] = 2;
+  G.give();
+  run(90);
+  const auto far2 = grab(L"close_detail_far2");
+  const double farGain = diff(far0, far2);
+  snprintf(b, sizeof b, "  30 m away: detail off vs on %.2f\n", farGain);
+  log += b;
+  log += farGain < nearGain * 0.35 ? "close detail fades with distance ok\n" : "close detail fades with distance FAILED\n";
+
   set_ = keep;
   G.give();
   return log;

@@ -267,11 +267,11 @@ private:
     const bool held = over && ui.mDown && ui.active == id;
     const bool hit = over && ui.mReleased && ui.active == id;
     const float y = (float)b.y + (held ? 1.5f : 0.f);
-    if (steel) {
-      ui.round((float)b.x, y, (float)b.w, (float)b.h, on ? MenuArt::STEEL_LIGHT : MenuArt::SPACE, 0.95f);
-      ui.edge((float)b.x, y, (float)b.w, (float)b.h, on ? MenuArt::CYAN : MenuArt::STEEL_LIGHT, on ? 0.95f : 0.5f);
-      ui.rect((float)b.x + 6, y + 4, 2, (float)b.h - 8, on ? MenuArt::CYAN : MenuArt::STEEL_LIGHT, on ? 0.9f : 0.4f);
-      ui.text((float)b.x + 18, y + ((float)b.h - ui.lineH * big) / 2, label, on ? MenuArt::PALE : MenuArt::CYAN, 1, big);
+    if (steel) {  // slate, and sand for the one that is chosen
+      const float g = ui.ease(id, over);
+      ui.matter((float)b.x, y, (float)b.w, (float)b.h, on ? UI::SAND : UI::KEY, held ? 0.f : g, 1, UI::seedOf(id));
+      ui.text((float)b.x + ((float)b.w - ui.textW(label, big)) / 2, y + ((float)b.h - ui.lineH * big + 3) / 2, label,
+              on ? UI::INK : UI::mix(UI::SOFT, UI::WHITE, 0.6f + 0.4f * g), 1, big);
     } else {
       MenuArt::scrap(ui, (float)b.x, y, (float)b.w, (float)b.h, (float)(id % 97));
       if (on) ui.rect((float)b.x + 2, y + 2, (float)b.w - 4, (float)b.h - 4, MenuArt::SAND, 0.22f);
@@ -329,7 +329,7 @@ private:
         ui.text(x + 20, y + h - 68, names[i], MenuArt::INK, 1, 1.9f);
         ui.text(x + 20, y + h - 34, about[i], MenuArt::INK, 0.95f);
         ui.ball(x + w - 34, y + h - 48, UI::PILL, MenuArt::STEEL_LIGHT);
-        ui.sign(UI::RIGHT, x + w - 46, y + h - 60, MenuArt::INK);
+        ui.sign(UI::RIGHT, x + w - 46, y + h - 60, UI::WHITE);
       } else if (i == SURVIVAL) {
         // lashed from twigs, scrap and canvas
         MenuArt::survivalCard(ui, x, y, w, h, 19, g);
@@ -478,29 +478,48 @@ private:
     changed = true;
   }
 
+  // a window into the night: the planet as large as you set it, and the worlds round it
+  void sky_(UI& ui, float x, float y, float w, float h) {
+    ui.matter(x, y, w, h, UI::WELL, 0, 1, 41);
+    ui.rect(x + 6, y + 6, w - 12, h - 12, { 0.004f, 0.007f, 0.016f }, 0.92f);
+    uint32_t r = 77;
+    const auto any = [&] {
+      r = r * 1664525u + 1013904223u;
+      return float(r >> 8) / 16777216.f;
+    };
+    for (int i = 0; i < 90; i++) {
+      const float a = any(), b = any(), c = any(), size = c > 0.9f ? 2.f : 1.f;
+      ui.rect(x + 8 + a * (w - 18), y + 8 + b * (h - 18), size, size, c > 0.6f ? UI::WHITE : UI::SOFT, 0.25f + 0.6f * c * c);
+    }
+    const float m = std::min(w, h), big = m * (0.42f + 0.30f * std::clamp((set_.v[Settings::WORLD_RADIUS] - 60.f) / 180.f, 0.f, 1.f));
+    const auto globe = [&](int which, float u, float v, float size) {
+      ui.matter(x + u * w - size / 2, y + v * h - size / 2, size, size, UI::Matter(UI::GLOBE + which));
+    };
+    globe(3, 0.76f, 0.26f, m * 0.17f);
+    globe(4, 0.14f, 0.24f, m * 0.13f);
+    globe(5, 0.88f, 0.66f, m * 0.12f);
+    globe(0, 0.13f, 0.74f, m * 0.15f);
+    globe(2, 0.47f, 0.52f, big);
+  }
+
   int sandboxScreen(UI& ui, double now, bool started) {
     using S = Settings;
     const int W = ui.wide(), H = ui.tall();
     const float bw = std::min(W - 60.f, 1200.f), bh = std::min(H - 60.f, 760.f), bx = (W - bw) / 2, by = (H - bh) / 2;
     const float lx = bx + 30, ly = by + 114, lw = bw * 0.54f, lh = bh - 150;
     const float rx = lx + lw + 20, rw = bx + bw - 30 - rx;
-    // No ui.wantsMouse here: plate() needs the mouse for every button on this console.
-    ui.rect(bx - 6, by - 6, bw + 12, bh + 12, MenuArt::SPACE, 0.85f);
-    MenuArt::starChart(ui, bx, by, bw, bh, 91);
-    ui.edge(bx, by, bw, bh, MenuArt::CYAN, 0.75f);
-    ui.rect(bx + 20, by + 22, bw - 40, 76, MenuArt::STEEL, 0.95f);
-    ui.rect(bx + 20, by + 22, 3, 76, MenuArt::CYAN);
-    ui.text(bx + 38, by + 28, "SANDBOX", MenuArt::PALE, 1, 1.7f);
+    // No ui.wantsMouse here: plate() needs the mouse for every button on this page.
+    ui.matter(bx, by, bw, bh, UI::SLAB, 0, 1, 23);
+    ui.text(bx + 34, by + 26, "Sandbox", UI::WHITE, 1, 1.9f);
     static constexpr const char* SKIES[4] = { "Clear", "Cloudy", "Rain", "Storm" };
     char head[220];
     snprintf(head, sizeof head, "Seed: %-10s   Radius: %.0f km   Weather: %s   Gravity: %.2f",
              seedText.empty() ? "default" : seedText.c_str(), set_.v[S::WORLD_RADIUS],
              SKIES[std::clamp((int)std::lround(set_.v[S::WEATHER]), 0, 3)], set_.v[S::GRAVITY]);
-    ui.text(bx + 38, by + 66, head, MenuArt::CYAN, 1);
-    ui.roundPicture(bx + bw - 140, by + 28, 104, 62, 2, 0, 0, 1, 1, 0.9f);
+    ui.text(bx + 34, by + 68, head, UI::SOFT, 1);
+    ui.matter(bx + 26, by + 96, bw - 52, 6, UI::RULE);
 
-    ui.rect(lx, ly, lw, lh, MenuArt::STEEL, 0.94f);
-    ui.edge(lx, ly, lw, lh, MenuArt::CYAN, 0.45f);
+    ui.matter(lx, ly, lw, lh, UI::WELL, 0, 1, 31);
     const float pad = 16, rowW = lw - 2 * pad;
     if (plate(ui, { int(lx + pad), int(ly + 12), int(rowW), 44 }, 0x8001u,
               started ? "Continue Sandbox (Enter)" : "Launch Sandbox (Enter)", true, true))
@@ -508,24 +527,23 @@ private:
 
     // the world seed, shared with Survival
     float y = ly + 66;
-    ui.text(lx + pad, y, "World seed", MenuArt::PALE, 1, 1.0f);
-    ui.text(lx + pad + 170, y, "Empty: the original world", MenuArt::CYAN, 0.85f);
+    ui.text(lx + pad, y, "World seed", UI::WHITE);
+    ui.text(lx + pad + 170, y, "Empty: the original world", UI::SOFT, 0.9f);
     y += 24;
     const Box field{ int(lx + pad), int(y), int(rowW - 144), 36 };
-    ui.rect((float)field.x, (float)field.y, (float)field.w, (float)field.h, MenuArt::SPACE, 0.9f);
-    ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h,
-            seedFocus ? MenuArt::CYAN : MenuArt::STEEL_LIGHT, seedFocus ? 1.f : 0.7f);
+    ui.matter((float)field.x, (float)field.y, (float)field.w, (float)field.h, UI::GROOVE, seedFocus ? 1.f : 0.f, 1, 7);
+    if (seedFocus) ui.edge((float)field.x, (float)field.y, (float)field.w, (float)field.h, UI::ACCENT);
     const std::string shown = seedText.empty() ? "default world" : seedText;
-    ui.text((float)field.x + 12, (float)field.y + 9, shown.c_str(), seedText.empty() ? MenuArt::PALE_DIM : MenuArt::PALE, 1, 1.0f);
+    ui.text((float)field.x + 12, (float)field.y + 9, shown.c_str(), seedText.empty() ? UI::SOFT : UI::WHITE);
     if (seedFocus && (int)(now * 2) % 2 == 0)
-      ui.rect((float)field.x + 14 + ui.textW(shown.c_str()), (float)field.y + 9, 2, ui.lineH, MenuArt::CYAN);
+      ui.rect((float)field.x + 14 + ui.textW(shown.c_str()), (float)field.y + 9, 2, ui.lineH, UI::ACCENT);
     if (ui.over((float)field.x, (float)field.y, (float)field.w, (float)field.h) && ui.mPressed) {
       seedFocus = true;
       ui.active = 0x8003u;
     }
     const Box roll{ field.x + field.w + 10, field.y, 58, 36 }, clear{ roll.x + 64, field.y, 64, 36 };
-    if (plate(ui, roll, 0x8004u, "Roll", true, true)) seedText = randomSeed();
-    if (plate(ui, clear, 0x8005u, "Clear", true, true)) seedText.clear();
+    if (plate(ui, roll, 0x8004u, "Roll", false, true)) seedText = randomSeed();
+    if (plate(ui, clear, 0x8005u, "Clear", false, true)) seedText.clear();
     y += 46;
 
     // quick presets that write real settings
@@ -533,7 +551,7 @@ private:
     const float pw = (rowW - 2 * 8) / 3;
     for (int k = 0; k < 3; k++) {
       const Box b{ int(lx + pad + k * (pw + 8)), int(y), int(pw), 34 };
-      if (plate(ui, b, 0x8008u + k, PRESETS[k], true, true)) sandboxPreset(k);
+      if (plate(ui, b, 0x8008u + k, PRESETS[k], false, true)) sandboxPreset(k);
     }
     y += 44;
 
@@ -562,37 +580,47 @@ private:
     ui.clipped = false;
     if (now_) set_.dirty = true;
     const float b3 = (rowW - 2 * 8) / 3;
-    if (plate(ui, { int(lx + pad), int(ly + lh - 64), int(b3), 40 }, 0x8020u, "All settings", true, true)) {
+    if (plate(ui, { int(lx + pad), int(ly + lh - 64), int(b3), 40 }, 0x8020u, "All settings", false, true)) {
       returnScreen = SANDBOX;
       page = SETTINGS_PAGE;
       settingsPage = S::PICTURE;
       scroll = 0;
       read();
     }
-    if (plate(ui, { int(lx + pad + b3 + 8), int(ly + lh - 64), int(b3), 40 }, 0x8022u, "Tickets", true, true))
+    if (plate(ui, { int(lx + pad + b3 + 8), int(ly + lh - 64), int(b3), 40 }, 0x8022u, "Tickets", false, true))
       return TICKETS_PAGE;
-    if (plate(ui, { int(lx + pad + 2 * (b3 + 8)), int(ly + lh - 64), int(b3), 40 }, 0x8021u, "Back (Esc)", true, true))
+    if (plate(ui, { int(lx + pad + 2 * (b3 + 8)), int(ly + lh - 64), int(b3), 40 }, 0x8021u, "Back (Esc)", false, true))
       screen = HOME;
 
-    // the right panel: orbital chart, live world gauge, numbers and a compact control guide
-    ui.rect(rx, ly, rw, lh, MenuArt::SPACE, 0.92f);
-    const float chartH = lh * 0.38f;
-    MenuArt::starChart(ui, rx + 14, ly + 12, rw - 28, chartH, 97);
-    ui.edge(rx + 14, ly + 12, rw - 28, chartH, MenuArt::CYAN, 0.35f);
-    char rbuf[96], gbuf[64];
-    snprintf(rbuf, sizeof rbuf, "%.0f km", set_.v[S::WORLD_RADIUS]);
-    snprintf(gbuf, sizeof gbuf, "%.2f m/s2", set_.v[S::GRAVITY]);
-    const float gy = ly + chartH + 24;
-    MenuArt::orbitalGauge(ui, rx + 14, gy, rw - 28, 54, (set_.v[S::WORLD_RADIUS] - 60.f) / 180.f, "Planet radius", rbuf);
-    MenuArt::orbitalGauge(ui, rx + 14, gy + 62, rw - 28, 54, set_.v[S::GRAVITY] / 25.f, "Gravity", gbuf);
-    float ny = gy + 130;
+    // the right panel: the sky you will stand under, two gauges and a short guide to the keys
     const char* guide[] = {
       "Space twice: take off. F: land. Tab: powers.",
       "F2 / F3 / F4: sandbox tools. F1: report an issue.",
       "43 powers: black hole, tornado, volcano, flood, meteors, a nuke.",
       "The moon is 2,100 km up. Rime and Ember wait beyond it."
     };
-    for (const char* t : guide) ny += ui.paragraph((int)(rx + 18), (int)ny, (int)(rw - 36), t, MenuArt::PALE) + 10;
+    // in a low window the sky gives way to the words, and what still does not fit is left out
+    float words = 0;
+    for (const char* t : guide) words += ui.paragraph(0, 0, (int)(rw - 4), t, UI::SOFT, 1, false) + 10;
+    const float chartH = std::clamp(lh - 130 - words, std::min(110.f, lh * 0.42f), lh * 0.42f);
+    sky_(ui, rx, ly, rw, chartH);
+    char rbuf[96], gbuf[64];
+    snprintf(rbuf, sizeof rbuf, "%.0f km", set_.v[S::WORLD_RADIUS]);
+    snprintf(gbuf, sizeof gbuf, "%.2f m/s2", set_.v[S::GRAVITY]);
+    const float gy = ly + chartH + 14;
+    const auto gauge = [&](float at, const char* label, const char* value, float full) {
+      ui.text(rx + 2, at, label, UI::SOFT);
+      ui.text(rx + rw - ui.textW(value) - 2, at, value, UI::ACCENT);
+      ui.matter(rx, at + 28, rw, 12, UI::GROOVE, 0, 1, 3);
+      ui.matter(rx + 2, at + 30, std::max(8.f, (rw - 4) * std::clamp(full, 0.f, 1.f)), 8, UI::SAND, 0, 1, 9);
+    };
+    gauge(gy, "Planet radius", rbuf, (set_.v[S::WORLD_RADIUS] - 60.f) / 180.f);
+    gauge(gy + 52, "Gravity", gbuf, set_.v[S::GRAVITY] / 25.f);
+    float ny = gy + 116;
+    for (const char* t : guide) {
+      if (ny + ui.paragraph(0, 0, (int)(rw - 4), t, UI::SOFT, 1, false) > ly + lh) break;
+      ny += ui.paragraph((int)(rx + 2), (int)ny, (int)(rw - 4), t, UI::mix(UI::SOFT, UI::WHITE, 0.5f)) + 10;
+    }
     if (ui.over(lx, y, lw, listBottom - y)) ui.wantsMouse = true;  // the wheel belongs to the clipped settings list
     startBox_ = { int(lx + pad), int(ly + 12), int(rowW), 44 };
     if (startNow || (key == VK_RETURN && !seedFocus)) {
@@ -651,7 +679,6 @@ private:
     const float bx = std::floor((W - bw) / 2), by = std::floor((H - bh) / 2), tx = bx + 24, tw = bw - 48;
     const UI::Col paper{ 0.78f, 0.70f, 0.56f }, deep{ 0.026f, 0.048f, 0.058f };
     ui.glass(bx, by, bw, bh, 0.98f);
-    ui.rect(bx + 1, by + 1, bw - 2, 3, MenuArt::CYAN);
     ui.text(bx + 24, by + 20, "Report an issue (F1)", UI::WHITE, 1, 1.7f);
     ui.text(bx + 24, by + 62, ("Picture saved with this ticket: " + ticketFile(ticket.shot)).c_str(), UI::SOFT);
     static const char* CAT[] = { "Bug", "Visual", "Performance", "Idea" };
@@ -712,8 +739,7 @@ private:
     const float rowH = 66.f;
     const int show = std::max(1, int(h / rowH));
     scroll = std::clamp(scroll, 0, std::max(0, (int)all.size() - show));
-    ui.rect(x, y, lw, h, MenuArt::SPACE, 0.9f);
-    ui.edge(x, y, lw, h, MenuArt::CYAN, 0.45f);
+    ui.matter(x, y, lw, h, UI::WELL, 0, 1, 13);
     ticketListBox_ = { int(x), int(y), int(lw), int(h) };
     if (ui.over(x, y, lw, h)) scroll -= ui.wheel;
     for (int i = scroll; i < (int)all.size() && i < scroll + show; i++) {
@@ -723,17 +749,15 @@ private:
         ticketSelected = i;
         ui.active = 0x9100u + i;
       }
-      ui.round(x + 4, ry, lw - 8, rowH - 4, on ? MenuArt::STEEL_LIGHT : MenuArt::STEEL, 0.95f);
-      if (on) ui.rect(x + 4, ry, 3, rowH - 4, MenuArt::CYAN, 1);
+      ui.matter(x + 6, ry + 4, lw - 12, rowH - 6, on ? UI::SAND : UI::KEY, 0, 1, i);
       char b[180];
       snprintf(b, sizeof b, "T-%04d  %s  %s", all[i].id, all[i].when.c_str(), all[i].category.c_str());
-      ui.text(x + 14, ry + 8, b, on ? UI::WHITE : MenuArt::PALE);
+      ui.text(x + 14, ry + 8, b, on ? UI::INK : UI::WHITE);
       const size_t nl = all[i].body.find('\n');
-      ui.text(x + 14, ry + 34, all[i].body.substr(0, nl).c_str(), MenuArt::PALE, 0.9f);
+      ui.text(x + 14, ry + 34, all[i].body.substr(0, nl).c_str(), on ? UI::INK : UI::SOFT, 0.9f);
     }
-    if (all.empty()) ui.text(x + 14, y + 14, "No tickets yet. Press F1 to report an issue.", MenuArt::PALE);
-    ui.rect(rx, y, rw, h, MenuArt::STEEL, 0.92f);
-    ui.edge(rx, y, rw, h, MenuArt::CYAN, 0.4f);
+    if (all.empty()) ui.paragraph((int)x + 14, (int)y + 14, (int)lw - 28, "No tickets yet. Press F1 to report an issue.", UI::SOFT);
+    ui.matter(rx, y, rw, h, UI::WELL, 0, 1, 17);
     ticketSelected = std::clamp(ticketSelected, 0, std::max(0, (int)all.size() - 1));
     if (!all.empty()) {
       const auto& t = all[ticketSelected];
@@ -775,7 +799,7 @@ private:
 
   // the way back, in the lower corner of the rail
   void back(UI& ui, const UI::Page& p) {
-    ui.cx = p.x + 14;
+    ui.cx = p.x + 20;
     ui.cy = p.y + p.h - 56;
     if (ui.button("Back (Esc)", false, p.rail - 28, 40, UI::BACK)) {
       page = NONE;
@@ -800,8 +824,12 @@ private:
     ui.pageEnd(p, scroll, "README.md, beside Play.bat, explains every key and power.");
     ui.cy = p.y + 24;
     for (int k = 0; k < (int)from.size(); k++) {
-      ui.cx = p.x + 14;
-      if (ui.tab(NEWS[from[k]].title, UI::NEWS, k == version, p.rail - 28, 40)) {
+      ui.cx = p.x + 20;
+      // the number alone: the rest is the heading of the page. Kept, for a tab is known by where its name lies
+      static std::string names[32];
+      std::string& name = names[k & 31];
+      if (name.empty()) name = NEWS[from[k]].title, name.resize(std::min(name.size(), name.find(':')));
+      if (ui.tab(name.c_str(), UI::NEWS, k == version, p.rail - 28, 40)) {
         version = k;
         scroll = 0;
       }
@@ -824,7 +852,7 @@ private:
     ui.cy = p.y + 24;
     const int tall = std::min(42, (p.h - 100) / (int)std::size(LIST) - 2);
     for (int k : LIST) {
-      ui.cx = p.x + 14;
+      ui.cx = p.x + 20;
       if (ui.tab(S::PAGE[k], pageSign<UI>(k), k == settingsPage, p.rail - 28, tall)) {
         settingsPage = k;
         scroll = 0;

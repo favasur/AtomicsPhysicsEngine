@@ -490,6 +490,16 @@ float gearFine(vec3 p, float freq, float foot) {
   return k > 0.0 ? mix(0.5, n3(p * freq), k) : 0.5;
 }
 
+// single grains with hard edges, `cell` metres wide: how bright each is. This is what makes stone look sharp close by, where noise
+// alone looks like a smear
+float gearSpeck(vec3 p, float cell, float foot) {
+  float k = clamp(2.0 - 1.6 * foot / cell, 0.0, 1.0);
+  if (k <= 0.0) return 1.0;
+  uvec3 h = pcg(uvec3(ivec3(floor(p / cell)) + 60000));
+  float a = float(h.x >> 8u) / 16777216.0, b = float(h.y >> 8u) / 16777216.0;
+  return mix(1.0, a < 0.10 ? 0.58 : a > 0.93 ? 1.50 : 0.88 + 0.24 * b, k);
+}
+
 // how fast noise along the grain and across it: boards, logs and straw are long one way
 vec3 gearGrain(int made, int kind) {
   if (made == GEAR_BARK) return kind == GEAR_ROOF ? vec3(30.0, 6.0, 6.0) : vec3(7.0, 48.0, 48.0);

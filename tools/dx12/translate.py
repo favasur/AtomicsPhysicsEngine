@@ -128,6 +128,13 @@ def constant(p):
     open(p, 'w').write(s[:i] + head + s[i:])
 
 
+def keep_loops(p):
+    """the driver unrolls what it can. In the program that moves the bodies, loops lie in loops: NVIDIA's compiler was still at it
+    after five minutes, and the game did not start. With every loop kept as one it takes twelve seconds"""
+    s = re.sub(r'(?m)^(\s*)(for \(|do$)', r'\1[loop] \2', open(p).read())
+    open(p, 'w').write(re.sub(r'\[(?:loop|unroll)\]\s*\n\s*\[loop\]', '[loop]', s))
+
+
 def one(f, out):
     stage = {'.comp': 'cs', '.vert': 'vs', '.frag': 'ps'}[os.path.splitext(f)[1]]
     p = os.path.join(out, f)
@@ -150,6 +157,7 @@ def one(f, out):
         if what == 'hlsl':
             position_first(p + '.hlsl')
             constant(p + '.hlsl')
+            if f == 'body.comp': keep_loops(p + '.hlsl')
     open(p + '.mark', 'w').write(mark)
     return f, '', ''
 

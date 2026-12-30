@@ -67,6 +67,7 @@ struct Settings {
     CREATIVE,
     WINDOW,
     WORLD_RADIUS,
+    CLOSE_DETAIL,
     COUNT
   };
 
@@ -181,6 +182,7 @@ struct Settings {
     { "window", "Window", PICTURE, CHOICE, 0, 2, 0, false, {} },
     // the sandbox world, from the next start (planet.h radius)
     { "world_radius", "Planet radius (km)", WORLDPAGE, SLIDER, 60, 240, 120, false, {} },
+    { "close_detail", "Close-up surface detail", LOOK, SLIDER, 0, 2, 1, false, {} },
   };
   enum { WINDOWED, BORDERLESS, FULLSCREEN };
   static constexpr const char* WINDOWS[3] = { "Windowed", "Borderless window", "Full screen" };

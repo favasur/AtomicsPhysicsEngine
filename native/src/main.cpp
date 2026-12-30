@@ -538,6 +538,21 @@ static void shootMenu() {
     startMenu.key = VK_ESCAPE;
     frames(1);
   }
+  // small and narrow windows
+  RECT full;
+  GetWindowRect(hwnd, &full);
+  const std::pair<int, int> SIZES[] = { { 1024, 640 }, { 900, 900 } };
+  for (auto [w, h] : SIZES) {
+    SetWindowPos(hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    wait(2.5);  // the sand of the name has settled
+    screenshot(L"native_menu_home" + std::to_wstring(w));
+    click(StartMenu::PLAY);
+    wait(0.4);
+    screenshot(L"native_menu_sandbox" + std::to_wstring(w));
+    startMenu.key = VK_ESCAPE;
+    frames(1);
+  }
+  SetWindowPos(hwnd, nullptr, 0, 0, full.right - full.left, full.bottom - full.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
   wait(MenuShots::STANDS);
   screenshot(L"native_menu_next");
   menuNav();

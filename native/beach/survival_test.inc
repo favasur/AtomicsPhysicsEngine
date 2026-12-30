@@ -2194,6 +2194,537 @@ std::string testSurvival(void (*pump)()) {
     return log;
   }
 
+  if (wcsstr(GetCommandLineW(), L" curios")) {
+    // the eight working things of the camp: built through the keys and the mouse, then each made to do what it does
+    // "curios late": the grindstone, the snare, the post lantern, the rack and the cloak alone, in a third of the time
+    const bool late = wcsstr(GetCommandLineW(), L" late") != nullptr;
+    Survival& s = *G.surv;
+    using Sv = Survival;
+    run(60);
+    for (int i = 0; i < Sv::ITEMS; i++)
+      if (!Sv::held(i)) s.have[i] = 200;
+    s.hand = -1;
+    s.houses.clear(), s.pieces.clear(), s.things.clear(), s.fires.clear();
+    s.bed = {};
+    auto tap = [&](int k) {
+      in.hit[k] = true;
+      run(1);
+    };
+    auto lmb = [&] {
+      in.left = true;
+      run(1);
+      in.left = false;
+      run(2);
+    };
+    auto pick = [&](int shape) {
+      if (s.building < 0) tap('B');
+      const int tab = PIECES[planOf(shape)].tab;
+      for (int i = 0; i < 24 && (s.building < 0 || PIECES[s.building].shape != shape); i++) tap('1' + tab);
+      return s.building >= 0 && PIECES[s.building].shape == shape;
+    };
+    auto stop = [&] {
+      if (s.building >= 0) tap('B');
+      s.hand = -1;
+      run(1);
+    };
+    // flat open ground near home
+    const D3 h0 = G.home[1], e = std::fabs(h0.x) < 0.75 ? D3{ 1, 0, 0 } : D3{ 0, 0, 1 }, x0 = planet::unit(e - h0 * planet::dot(e, h0)),
+             z0 = planet::cross(x0, h0);
+    auto off = [&](D3 n, double a, double b) { return planet::unit(n + x0 * (a / planet::R) + z0 * (b / planet::R)); };
+    D3 site = h0;
+    double best = 1e9;
+    for (double r = 10; r < 600; r += 8)
+      for (int k = 0; k < 24; k++) {
+        const D3 n = off(h0, r * std::cos(k * 0.2618), r * std::sin(k * 0.2618));
+        const double y = planet::height(n, true);
+        if (y < 2 || y > 40 || planet::swamp(n, 99) > 0.2) continue;
+        double rough = 0;
+        for (int a = -3; a <= 3; a++)
+          for (int b = -3; b <= 3; b++) rough = std::max(rough, std::fabs(planet::height(off(n, 3 * a, 3 * b), true) - y));
+        const double v = rough + 2 * planet::Wood::density(n, y);
+        if (v < best) best = v, site = n;
+      }
+    G.placeOn(site, x0, 1.7);
+    G.sunAngle = 0.9f;
+    set_.v[Settings::WEATHER] = 1;
+    run(60);
+    const Vec3 mid = G.eye;
+    auto stand = [&](float x, float z, float yaw) {
+      G.eye = { x, G.groundAt(x, z) + 1.6f, z };
+      G.yaw = yaw;
+      G.pitch = 0;
+      G.vel = {};
+      G.airborne = false;
+      G.fly = false;
+      run(4);
+    };
+    auto around_ = [&](float dx, float dz) { return Vec3{ mid.x + dx, 0, mid.z + dz }; };
+    // stand south of a spot, aim at its ground, place
+    auto place = [&](int shape, Vec3 spot, float back) {
+      stand(spot.x, spot.z - back, 0);
+      const bool got = pick(shape);
+      G.lookAt(G.eye, { spot.x, G.groundAt(spot.x, spot.z), spot.z });
+      run(3);
+      const size_t had = s.things.size() + s.fires.size();
+      lmb();
+      const bool ok = got && s.things.size() + s.fires.size() > had;
+      if (!ok) note("  not built (%s): %s / %s\n", PIECES[planOf(shape)].name, G.ghostWhy.c_str(), G.told);
+      stop();
+      return ok;
+    };
+    auto find = [&](int shape, int nth = 0) {
+      for (int i = 0; i < (int)s.things.size(); i++)
+        if (s.things[i].shape == shape && !nth--) return i;
+      return -1;
+    };
+    // stand before one and look at it; what it says
+    auto look = [&](int i, float back, float up) {
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      stand(at.x + std::sin(turn) * back, at.z + std::cos(turn) * back, turn + 3.14159265f);
+      G.lookAt(G.eye, { at.x, at.y + up, at.z });
+      run(3);
+      return G.prompt;
+    };
+    auto picture = [&](const wchar_t* name, int i, float back, float up, float side) {
+      if (i < 0) return;
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      const float a = turn + side;
+      stand(at.x + std::sin(a) * back, at.z + std::cos(a) * back, a + 3.14159265f);
+      G.eye.y = at.y + up + 0.55f;
+      G.lookAt(G.eye, { at.x, at.y + up * 0.75f, at.z });
+      G.toldFor = 0;
+      G.fly = true;
+      run(20);
+      pic(name);
+      G.fly = false;
+    };
+
+    // "curios stones": only pictures, close up, of what is made of stone
+    if (wcsstr(GetCommandLineW(), L" stones")) {
+      const int WHAT[] = { Sv::B_CAIRN, Sv::B_SEISMO, Sv::B_SUNDIAL, Sv::B_LODESTONE, Sv::B_GRINDSTONE, Sv::B_FURNACE };
+      const wchar_t* NAME_[] = { L"stone_cairn", L"stone_seismo", L"stone_dial", L"stone_lode", L"stone_grind", L"stone_furnace" };
+      for (int k = 0; k < 6; k++) {
+        const bool ok = place(WHAT[k], around_(-7.5f + 3 * k, 0), 2.6f);
+        note("  %s: %s\n", PIECES[planOf(WHAT[k])].name, ok ? "built" : "NOT built");
+        if (ok) picture(NAME_[k], find(WHAT[k]), 1.0f, 0.45f, 0.35f);
+      }
+      place(Sv::B_CAIRN, around_(-7.5f, 4), 2.6f);
+      picture(L"stone_cairn_2", find(Sv::B_CAIRN, 1), 0.75f, 0.35f, -0.4f);
+      speed("stone things close up");
+      return log;
+    }
+
+    // ---- rain catcher: two posts, a tarp, and the catcher under its edge
+    say("a rain catcher is refused with no tarp about", !place(Sv::B_RAINCATCH, around_(-6, -6), 2.5f));
+    const bool posts = place(Sv::B_POST, around_(-7.3f, 2), 3) && place(Sv::B_POST, around_(-4.7f, 2), 3);
+    const bool tarp_ = posts && place(Sv::B_TARP_POSTS, around_(-6, 2), 3);
+    say("two posts and a tarp between them", tarp_);
+    int tarpAt_ = find(Sv::B_TARP_POSTS);
+    bool caught = false;
+    if (tarpAt_ >= 0) {
+      Vec3 c;
+      float turn;
+      G.thingAt(s.things[tarpAt_], c, turn);
+      const Vec3 eave = fromAxes(c, turn, 0.3f, 0, DRIP), from = fromAxes(c, turn, 0.3f, 0, DRIP + 2.6f);
+      stand(from.x, from.z, turn + 3.14159265f);
+      pick(Sv::B_RAINCATCH);
+      G.lookAt(G.eye, { eave.x, G.groundAt(eave.x, eave.z), eave.z });
+      run(3);
+      const size_t had = s.things.size();
+      lmb();
+      caught = s.things.size() > had;
+      if (!caught) note("  %s\n", G.ghostWhy.c_str());
+      stop();
+    }
+    say("a rain catcher goes under the tarp's low edge", caught && underEave(G, s.things[find(Sv::B_RAINCATCH)]));
+    int rc = find(Sv::B_RAINCATCH);
+    if (rc >= 0 && !late) {
+      s.things[rc].how = 0;
+      note("  dry: %s\n", look(rc, 1.6f, 0.5f).c_str());
+      set_.v[Settings::WEATHER] = 4;
+      run(1500);
+      const float got = s.things[rc].how;
+      note("  25 s of rain (%.2f): %.3f of a bucket\n", G.sky.rain, got);
+      say("it fills while it rains", got > 0.03f && got < 0.2f);
+      s.things[rc].how = 0.6f;
+      set_.v[Settings::WEATHER] = 1;
+      s.drink = 0.4f;
+      const std::string words = look(rc, 1.6f, 0.5f);
+      note("  %s\n", words.c_str());
+      tap('E');
+      say("E drinks from it, and it holds less", s.drink > 0.6f && s.things[rc].how < 0.5f && words.find("drink rain water") != std::string::npos);
+    }
+
+    if (!late) {
+    // ---- cairns
+    const bool c1 = place(Sv::B_CAIRN, around_(6, -5), 2.5f), c2 = place(Sv::B_CAIRN, around_(9, 4), 2.5f);
+    say("two trail cairns", c1 && c2);
+    if (c2) {
+      Vec3 a, b;
+      float ta, tb;
+      G.thingAt(s.things[find(Sv::B_CAIRN, 0)], a, ta);
+      G.thingAt(s.things[find(Sv::B_CAIRN, 1)], b, tb);
+      const float want = std::atan2(a.x - b.x, a.z - b.z) - tb, is = G.curioPose(s.things[find(Sv::B_CAIRN, 1)]);
+      say("the second one's board points back to the first", std::fabs(std::remainder(is - want, 6.2831853f)) < 0.02f);
+      const int i = find(Sv::B_CAIRN, 1);
+      note("  %s\n", look(i, 1.5f, 0.5f).c_str());
+      tap('E');
+      const bool hid = s.things[i].a == 1;
+      tap('E');
+      say("E hides its far mark and shows it again", hid && s.things[i].a == 0);
+    }
+
+    // ---- tripod
+    say("a tripod is refused away from a fire", !place(Sv::B_TRIPOD, around_(0, -7), 2.5f));
+    const bool fire = place(Sv::S_FIRE, around_(0, 3), 2.5f);
+    bool tri = false;
+    if (fire) {
+      const Vec3 f = G.localOf(s.fires.back().n, s.fires.back().y);
+      tri = place(Sv::B_TRIPOD, f, 2.6f);
+    }
+    say("a tripod stands over the campfire", fire && tri);
+    if (tri) {
+      const int i = find(Sv::B_TRIPOD);
+      s.have[Sv::MEAT] = 5;
+      s.have[Sv::ROAST] = 0;
+      const std::string w1 = look(i, 1.6f, 0.6f);
+      tap('E');
+      note("  %s -> hung %d, meat left %d\n", w1.c_str(), s.things[i].a, s.have[Sv::MEAT]);
+      say("E hangs three pieces on it", s.things[i].a == 3 && s.have[Sv::MEAT] == 2);
+      run(3);
+      picture(L"cu_tripod_raw", i, 1.7f, 0.75f, 0.3f);
+      run(int(Game::TRIPOD_TIME * 60) + 30);
+      say("they roast by themselves in seven seconds", s.things[i].b == 3 && s.things[i].a == 0);
+      const std::string w2 = look(i, 1.6f, 0.6f);
+      tap('E');
+      note("  %s -> roast %d\n", w2.c_str(), s.have[Sv::ROAST]);
+      say("E takes them down", s.have[Sv::ROAST] == 3 && s.things[i].b == 0);
+      for (Sv::Fire& o : s.fires) o.left = -1;
+      s.have[Sv::MEAT] = 2;
+      note("  cold: %s\n", look(i, 1.6f, 0.6f).c_str());
+      say("with the fire out it says so", G.prompt.find("fire") != std::string::npos);
+      for (Sv::Fire& o : s.fires) o.left = 600;
+    }
+
+    // ---- harp
+    const bool harp = place(Sv::B_HARP, around_(-2, 8), 3);
+    say("a wind harp", harp);
+    if (harp) {
+      const int i = find(Sv::B_HARP);
+      int string;
+      float lowHz, highHz, lowLoud, highLoud, none;
+      Game::harpNote(5, string, lowHz, lowLoud);
+      Game::harpNote(17, string, highHz, highLoud);
+      Game::harpNote(1, string, highHz, none), Game::harpNote(17, string, highHz, highLoud);
+      note("  5 m/s: %.0f Hz (%.2f), 17 m/s: %.0f Hz (%.2f)\n", lowHz, lowLoud, highHz, highLoud);
+      say("harder wind: higher and louder, calm: silent",
+          std::fabs(lowHz - 833) < 70 && std::fabs(highHz - 2833) < 100 && highLoud > lowLoud && none == 0);
+      const std::string w1 = look(i, 1.8f, 0.9f);
+      note("  %s\n", w1.c_str());
+      set_.v[Settings::WEATHER] = 4;
+      run(900);
+      look(i, 1.8f, 0.9f);
+      note("  in a storm: %s\n", G.prompt.c_str());
+      say("it tells the wind", w1.find("Hz") != std::string::npos && G.prompt.find("Hz") != std::string::npos && G.prompt != w1);
+      picture(L"cu_harp_storm", i, 2.0f, 0.95f, 0.25f);
+      set_.v[Settings::WEATHER] = 1;
+      run(900);
+    }
+
+    // ---- pendulum
+    const bool seis = place(Sv::B_SEISMO, around_(3, 9), 3);
+    say("a shock pendulum", seis);
+    if (seis) {
+      const int i = find(Sv::B_SEISMO);
+      note("  %s\n", look(i, 1.7f, 0.5f).c_str());
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      G.shockFelt({ at.x + 14, at.y, at.z }, 1.0f);
+      float most = 0;
+      for (int k = 0; k < 90; k++) {
+        run(1);
+        most = std::max(most, std::fabs(G.swings[thingKey(s.things[i])].at));
+      }
+      const float written = s.things[i].t;
+      note("  a shock 14 m off: swung %.2f rad, tray says %.0f mm\n", most, written);
+      say("a blast swings it and it writes the swing down", most > 0.05f && written > 40 && s.things[i].a == 1);
+      // and the real thing: a blast of the sandbox
+      s.things[i].t = 0;
+      G.blastSeen({ at.x - 40, at.y, at.z + 25 }, 2.6f);
+      run(60);
+      note("  a blast 47 m off through blastSeen: %.0f mm\n", s.things[i].t);
+      say("a blast of the world reaches it", s.things[i].t > 10 && s.things[i].a == 2);
+      picture(L"cu_seismo_swinging", i, 1.7f, 0.6f, 0.2f);
+      const std::string w = look(i, 1.7f, 0.5f);
+      note("  %s\n", w.c_str());
+      tap('E');
+      say("it names the way, and E wipes the tray", w.find("from the") != std::string::npos && s.things[i].t == 0);
+      run(600);
+    }
+
+    // ---- sundial
+    const bool dial = place(Sv::B_SUNDIAL, around_(8, 11), 3);
+    say("a sundial", dial);
+    if (dial) {
+      const int i = find(Sv::B_SUNDIAL);
+      const Vec3 p = G.skyAxis();
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      say("it is set along the axis of the sky", std::fabs(std::remainder(turn - std::atan2(p.x, p.z), 6.2831853f)) < 0.05f || std::hypot(p.x, p.z) < 0.05f);
+      const float was = G.sunAngle;
+      // noon by the sun itself: where it stands highest
+      float noon = 0, high = -2;
+      for (float a = 0; a < 6.2832f; a += 0.005f)
+        if (const float y = G.sunUp(a); y > high) high = y, noon = a;
+      auto reading = [&](float a) {
+        G.sunAngle = a;
+        run(3);
+        look(i, 1.5f, 0.9f);
+        note("  sun %.2f (height %.2f): %s\n", a, G.sunUp(a), G.prompt.c_str());
+        return G.prompt;
+      };
+      const std::string n_ = reading(noon), am = reading(noon - 0.785f), pm = reading(noon + 0.785f), nt = reading(noon + 3.14159f);
+      say("noon, nine, three and night read true", n_.find("noon") != std::string::npos && am.find("9 in the morning") != std::string::npos &&
+                                                       pm.find("3 in the afternoon") != std::string::npos &&
+                                                       nt.find("sun is down") != std::string::npos);
+      G.sunAngle = noon - 0.6f;
+      picture(L"cu_dial_morning", i, 1.1f, 1.15f, 0.5f);
+      G.sunAngle = was;
+    }
+
+    // ---- weather glass
+    const bool glass = place(Sv::B_GLASSJAR, around_(-6, 10), 3);
+    say("a weather glass", glass);
+    if (glass) {
+      const int i = find(Sv::B_GLASSJAR);
+      set_.v[Settings::WEATHER] = 0;
+      G.weatherNext = 1;
+      G.skyFor = 300;
+      run(3);
+      const float fair = G.curioPose(s.things[i]);
+      note("  %s\n", look(i, 1.4f, 1.1f).c_str());
+      G.weatherNext = 3;
+      G.skyFor = 40;
+      run(3);
+      const std::string w = look(i, 1.4f, 1.1f);
+      const float falling = G.curioPose(s.things[i]);
+      note("  %s (spout %.2f, fair %.2f)\n", w.c_str(), falling, fair);
+      say("it foretells the rain and the water climbs", w.find("rain in about") != std::string::npos && falling > fair + 0.08f);
+      // (a test holds the sky at fair, so the end of a rain is asked without a frame between)
+      look(i, 1.4f, 1.1f);
+      G.kind = 3, G.weatherNext = 1, G.skyFor = 30;
+      std::string end;
+      G.curioUse(false, end);
+      note("  %s\n", end.c_str());
+      say("and the end of it", end.find("ends") != std::string::npos);
+      G.kind = 1;
+      picture(L"cu_glass", i, 1.1f, 1.15f, 0.2f);
+      set_.v[Settings::WEATHER] = 1;
+    }
+
+    // ---- lodestone
+    const bool lode = place(Sv::B_LODESTONE, around_(-12, -3), 3);
+    say("a lodestone needle", lode);
+    if (lode) {
+      const int i = find(Sv::B_LODESTONE);
+      const std::string w = look(i, 1.3f, 0.8f);
+      run(600);
+      note("  %s\n", w.c_str());
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      const D3* n = G.hollowNear(s.things[i]);
+      const Vec3 to = n ? G.add(G.localOf(*n, at.y + (float)G.W.datum), at, -1) : G.skyAxis();
+      const float aim = std::atan2(to.x, to.z) - turn, is = G.swings[thingKey(s.things[i])].at;
+      note("  needle %.2f, bearing %.2f\n", is, aim);
+      say("the needle settles towards the nearest hollow", std::fabs(std::remainder(is - aim, 6.2831853f)) < 0.15f);
+      say("and says where it is", w.find(n ? "a hollow about" : "No hollow") != std::string::npos);
+      picture(L"cu_lodestone", i, 1.0f, 0.85f, 0.4f);
+    }
+
+    }
+
+    // ---- grindstone
+    // on the first spot of these that is level and free
+    bool wheel = false;
+    for (const Vec3 spot : { around_(12, -6), around_(9, -9), around_(6, -11), around_(15, 0), around_(-4, -12) })
+      if (wheel = place(Sv::B_GRINDSTONE, spot, 3); wheel) break;
+    say("a grindstone", wheel);
+    if (wheel) {
+      const int i = find(Sv::B_GRINDSTONE);
+      s.hand = -1;
+      const bool bare = look(i, 1.5f, 0.6f).find("Hold a knife") != std::string::npos;
+      s.have[Sv::IRON_AXE] = 1;
+      s.hand = Sv::IRON_AXE;
+      look(i, 1.5f, 0.6f);
+      tap('E');
+      run(20);
+      picture(L"cu_grindstone", i, 1.5f, 0.55f, 0.7f);
+      note("  %d blows, wheel at %.1f\n", s.keen[Sv::IRON_AXE], G.swings[thingKey(s.things[i])].speed);
+      s.hand = Sv::IRON_AXE;
+      G.strike();
+      say("it sharpens what you hold, and a blow uses it up", bare && s.keen[Sv::IRON_AXE] == Sv::KEEN - 1);
+      s.hand = -1;
+    }
+
+    // ---- snare: nothing comes in the open; by the trees, with you away, a hare does
+    const bool set = place(Sv::B_SNARE, around_(14, 6), 3);
+    say("a snare", set);
+    if (set) {
+      const int i = find(Sv::B_SNARE);
+      note("  in the open: %s\n", snareIdle(G, s.things[i]));
+      const Sv::Thing was = s.things[i];
+      double close = 1e9;
+      for (const auto& t : G.W.wood.t) {
+        if (t.kind < 26 || t.kind == 31 || t.kind == 33 || t.kind == 36) continue;
+        const D3 d = t.n - G.W.chart.dir(mid.x, mid.z);
+        const double l = planet::dot(d, d) * planet::R * planet::R;
+        if (l < close && l > 30 * 30) close = l, s.things[i].n = planet::unit(t.n + x0 * (2.5 / planet::R)), s.things[i].y = (float)planet::height(s.things[i].n, true);
+      }
+      note("  %.0f m away, by a tree: %s\n", std::sqrt(close), *snareIdle(G, s.things[i]) ? snareIdle(G, s.things[i]) : "it will do");
+      look(i, 1.7f, 0.3f);
+      run(60);  // you were there: it knows the trees
+      {  // on the ground as it lies there, not as the formula says
+        Vec3 at;
+        float turn;
+        G.thingAt(s.things[i], at, turn);
+        s.things[i].y = float(G.groundAt(at.x, at.z) + G.W.datum);
+      }
+      s.things[i].t = snareTime(s.things[i]) - 1;
+      stand(mid.x, mid.z, 0);
+      run(120);
+      const int meat = s.have[Sv::MEAT];
+      const bool got = s.things[i].a == 1;
+      if (close < 1e8) {
+        look(i, 1.7f, 0.3f);
+        picture(L"cu_snare", i, 1.9f, 0.5f, 0.4f);
+        look(i, 1.7f, 0.3f);
+        tap('E');
+      }
+      say("a hare is caught while you are away, and E takes it", got && s.have[Sv::MEAT] == meat + 1 && !s.things[i].a);
+      s.things[i] = was;
+      stand(mid.x, mid.z, 0);
+      run(60);
+      picture(L"cu_snare_set", i, 1.7f, 0.45f, 0.4f);
+    }
+
+    // ---- a lantern on the arm of a post
+    if (const int i = find(Sv::B_POST); i >= 0) {
+      Vec3 at;
+      float turn;
+      G.thingAt(s.things[i], at, turn);
+      stand(at.x - 1.2f, at.z - 2.2f, 0);
+      const bool got = pick(Sv::H_HANGLAMP);
+      G.lookAt(G.eye, { at.x, at.y + 2.1f, at.z });
+      run(3);
+      const size_t had = s.things.size();
+      lmb();
+      const bool hung = got && s.things.size() > had && s.things.back().b == 1;
+      if (!hung) note("  not hung: %s\n", G.ghostWhy.c_str());
+      stop();
+      run(120);
+      const int l = find(Sv::H_HANGLAMP);
+      say("a lantern hangs on a post, and stays there", hung && l >= 0);
+      if (l >= 0) {
+        s.things[l].how = 1;
+        G.sunAngle = 3.6f;
+        run(90);
+        picture(L"cu_postlamp", l, 2.4f, -0.5f, 0.9f);
+        G.sunAngle = 0.9f;
+      }
+    }
+
+    // ---- a rack in the rain: under the tarp it dries on, in the open it waits. And a cloak keeps half the cold out
+    if (const int i = find(Sv::B_TARP_POSTS); i >= 0) {
+      const auto all = s.things;
+      Sv::Thing in = s.things[i], out = in;
+      in.shape = out.shape = Sv::B_RACK;
+      in.how = out.how = 0;
+      out.n = G.W.chart.dir(mid.x + 3, mid.z - 10);
+      out.y = (float)planet::height(out.n, true);
+      s.things.push_back(in), s.things.push_back(out);
+      s.racks[thingKey(in)].hides = s.racks[thingKey(out)].hides = 1;
+      for (Sv::Fire& f : s.fires) f.left = -1;  // the campfire of the tripod is near enough to warm you
+      set_.v[Settings::WEATHER] = 4;
+      stand(mid.x, mid.z, 0);
+      run(400);
+      const float a0 = s.racks[thingKey(in)].t, b0 = s.racks[thingKey(out)].t;
+      auto cold = [&](int cloak) {
+        s.have[Sv::CLOAK] = cloak;
+        s.warmth = 0.8f;
+        run(300);
+        return 0.8f - s.warmth;
+      };
+      const float bare = cold(0), worn = cold(1);
+      const float a = s.racks[thingKey(in)].t - a0, b = s.racks[thingKey(out)].t - b0;
+      note("  in the rain (%.2f): under the tarp %.1f s, outside %.1f s. Warmth lost %.4f, with a cloak %.4f\n", G.sky.rain, a, b, bare, worn);
+      say("hides dry under a tarp in the rain, not outside", a > 5 && b < 0.1f);
+      say("a cloak keeps half the cold out", bare > 0.001f && worn < 0.6f * bare);
+      s.racks.erase(thingKey(in)), s.racks.erase(thingKey(out));
+      s.things = all;
+      s.have[Sv::CLOAK] = 0;
+      set_.v[Settings::WEATHER] = 1;
+      run(60);
+    }
+
+    // ---- saved and read; old keys only
+    {
+      const std::wstring file = docs + L"\\survival_test.txt";
+      const int rcat = find(Sv::B_RAINCATCH);
+      if (rcat >= 0) s.things[rcat].how = 0.5f;
+      s.save(file);
+      Survival again;
+      const bool read = again.load(file) && again.things.size() == s.things.size();
+      float span = 0, fill = 0;
+      int kinds = 0;
+      for (const Sv::Thing& t : again.things) {
+        if (t.shape == Sv::B_TARP_POSTS) span = t.how;
+        if (t.shape == Sv::B_RAINCATCH) fill = t.how;
+        kinds += isCurio(t.shape);
+      }
+      note("  saved: %d curios, tarp span %.2f, bucket %.2f\n", kinds, span, fill);
+      say("they are saved, with the tarp's span and the water", read && kinds >= (late ? 2 : 9) && span > 2 && std::fabs(fill - 0.5f) < 0.01f);
+      DeleteFileW(file.c_str());
+    }
+    // ---- taken down: what hung there comes back
+    if (const int i = find(Sv::B_TRIPOD); i >= 0) {
+      s.things[i].a = 2;
+      const int meat = s.have[Sv::MEAT];
+      G.takeDown(-1, i);
+      say("a tripod taken down gives the meat back", s.have[Sv::MEAT] == meat + 2);
+    }
+
+    if (late) return log;
+    // ---- pictures: each at arm's length, and the camp
+    set_.v[Settings::WEATHER] = 1;
+    G.sunAngle = 0.9f;
+    run(400);
+    if (const int i = find(Sv::B_RAINCATCH); i >= 0) picture(L"cu_raincatch", i, 1.5f, 0.6f, 0.5f);
+    picture(L"cu_cairn", find(Sv::B_CAIRN, 1), 1.6f, 0.8f, 0.2f);
+    picture(L"cu_harp", find(Sv::B_HARP), 2.0f, 0.95f, 0.0f);
+    picture(L"cu_seismo", find(Sv::B_SEISMO), 1.7f, 0.65f, 0.3f);
+    picture(L"cu_sundial", find(Sv::B_SUNDIAL), 1.4f, 1.05f, 1.2f);
+    stand(mid.x, mid.z - 14, 0);
+    G.lookAt(G.eye, { mid.x, mid.y - 0.8f, mid.z + 2 });
+    run(30);
+    pic(L"cu_camp");
+    speed("the camp with all of them");
+    const auto all = s.things;
+    std::erase_if(s.things, [](const Sv::Thing& t) { return isCurio(t.shape); });
+    run(120);
+    speed("the same without them");
+    s.things = all;
+    run(120);
+    speed("with them again");
+    return log;
+  }
+
   if (wcsstr(GetCommandLineW(), L" home")) {
     // a room of 9 x 6 m, furnished with one of everything through the keys and the mouse, then used, saved and taken apart
     Survival& s = *G.surv;
@@ -2762,6 +3293,43 @@ std::string testSurvival(void (*pump)()) {
     say("a debris hut", a);
     say("a tarp", put(Sv::B_TARP, -1.57f, 4.2f));
     say("a campfire", put(Sv::S_FIRE, 3.14f, 2.5f));
+    // a tarp tied between two posts the player put up
+    s.have[Sv::CANVAS] = 3;
+    const float py = -0.8f;
+    const Vec3 fwd_{ std::sin(py), 0, std::cos(py) }, side_{ std::cos(py), 0, -std::sin(py) };
+    const Vec3 center{ mid.x + fwd_.x * 5.2f, 0, mid.z + fwd_.z * 5.2f };
+    const Vec3 p1 = G.add(center, side_, -1.3f), p2 = G.add(center, side_, 1.3f);
+    auto placeAt = [&](int shape, Vec3 origin, Vec3 target) {
+      stand(origin.x, origin.z, std::atan2(target.x - origin.x, target.z - origin.z));
+      const bool got = pick(shape);
+      G.lookAt(G.eye, { target.x, G.groundAt(target.x, target.z), target.z });
+      run(3);
+      const size_t had = s.things.size();
+      lmb();
+      return got && s.things.size() > had;
+    };
+    const bool post1 = placeAt(Sv::B_POST, center, p1), post2 = placeAt(Sv::B_POST, center, p2);
+    say("two posts stand where you put them", post1 && post2);
+    const bool tarpPosts = placeAt(Sv::B_TARP_POSTS, G.add(center, fwd_, -2.0f), center);
+    if (!tarpPosts) note("  tarp on posts: %s / %s\n", G.ghostWhy.c_str(), G.told);
+    int tarpAt_ = -1;
+    float tarpSpan = 0;
+    for (size_t i = 0; i < s.things.size(); i++)
+      if (s.things[i].shape == Sv::B_TARP_POSTS) tarpAt_ = (int)i, tarpSpan = s.things[i].how;
+    say("a tarp hangs between the posts", tarpPosts && tarpAt_ >= 0 && tarpSpan > 1.6f && tarpSpan < 4.4f);
+    Vec3 tAt = center;
+    float tTurn = 0;
+    if (tarpAt_ >= 0) G.thingAt(s.things[tarpAt_], tAt, tTurn);
+    memset(in.key, 0, sizeof in.key);
+    memset(in.hit, 0, sizeof in.hit);
+    stand(tAt.x, tAt.z, tTurn);
+    run(20);
+    say("the tarp keeps off the weather", G.shelterHere() > 0.4f);
+    stand(tAt.x + fwd_.x * 4.5f + side_.x * 2.0f, tAt.z + fwd_.z * 4.5f + side_.z * 2.0f, py + 3.14f);
+    G.lookAt(G.eye, { tAt.x, tAt.y + 1.3f, tAt.z });
+    run(20);
+    pic(L"b_tarp_posts");
+    stop();
     // a ghost to look at, green
     stand(mid.x, mid.z, 0.8f);
     pick(Sv::B_WORKBENCH);

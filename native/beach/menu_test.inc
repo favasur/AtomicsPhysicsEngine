@@ -229,6 +229,24 @@ std::string testMenu(void (*pump)()) {
       pic(L"page" + std::to_wstring(menuPage));
     }
     if (wcsstr(GetCommandLineW(), L" pages")) {  // these only, and one of the survival game
+      // small and narrow windows, and large letters
+      HWND parent = GetAncestor(hwnd, GA_ROOT);
+      RECT full;
+      GetWindowRect(parent, &full);
+      const float size0 = set_.v[S::UISIZE];
+      for (auto [w, h, letters] : { std::tuple{ 1024, 640, 1.f }, { 1280, 720, 1.4f }, { 900, 900, 1.f } }) {
+        SetWindowPos(parent, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        set_.v[S::UISIZE] = letters;
+        for (int q : { (int)S::POWERPAGE, (int)S::WORLDPAGE, (int)S::PICTURE }) {
+          menuPage = q;
+          run(6);
+          pic(L"size" + std::to_wstring(w) + L"_" + std::to_wstring(q));
+        }
+      }
+      set_.v[S::UISIZE] = size0;
+      SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      run(20);
       G.setMenu(false);
       G.mode(true);
       run(60);
@@ -270,6 +288,13 @@ std::string testMenu(void (*pump)()) {
       G.ticketInput(27);
       log += !G.ticket.open && sizeOf(G.ticket.shot) < 0 ? "Esc cancels the ticket and drops the PNG ok\n"
                                                           : "Esc cancels the ticket and drops the PNG FAILED\n";
+      const bool passed = ticketKey && !ticketKey('W');  // gameplay keys must reach the world when no box is open
+      log += passed ? "game keys pass through when no ticket is open ok\n"
+                    : "game keys pass through when no ticket is open FAILED\n";
+      in.hit[VK_F1] = true;
+      run(1);
+      const bool taken = ticketKey && ticketKey(VK_ESCAPE);
+      log += taken && !G.ticket.open ? "ticket box takes Esc and closes ok\n" : "ticket box takes Esc and closes FAILED\n";
     }
     for (int l = 0; l < S::LEVELS; l++) {
       set_.preset(l);

@@ -22,6 +22,8 @@ static constexpr BuildPlan HOUSE[] = {
   { Survival::B_LEANTO, 0, "Lean-to", { { Survival::STICK, 8 }, { Survival::FIBRE, 4 } }, "A roof of fern against the weather" },
   { Survival::B_DEBRIS, 0, "Debris hut", { { Survival::STICK, 10 }, { Survival::FIBRE, 8 } }, "Low and warm under its leaves" },
   { Survival::B_TARP, 0, "Tarp", { { Survival::STICK, 4 }, { Survival::FIBRE, 6 } }, "A cloth over a rope, quickly up" },
+  { Survival::B_TARP_POSTS, 0, "Tarp on posts", { { Survival::CANVAS, 1 }, { Survival::ROPE, 1 } },
+    "Hang canvas between two posts you put up" },
   { Survival::S_FLOOR, 1, "Log floor", { { Survival::LOG, 3 } }, "3 x 3 m. The first one sets the grid of the house" },
   { Survival::B_PLANKFLOOR, 1, "Plank floor", { { Survival::PLANK, 4 } }, "A tight floor of planks" },
   { Survival::B_FOUNDATION, 1, "Foundation", { { Survival::STONE, 8 }, { Survival::CLAY, 2 } }, "Stone, steps down a slope" },
@@ -53,7 +55,25 @@ static constexpr BuildPlan HOUSE[] = {
   { Survival::B_RACK, 4, "Drying rack", { { Survival::STICK, 6 }, { Survival::FIBRE, 3 } }, "Hides dry on it" },
   { Survival::B_WALLTORCH, 4, "Wall torch", { { Survival::STICK, 2 }, { Survival::FIBRE, 2 } }, "Look at a wall" },
   { Survival::B_TABLE, 4, "Table", { { Survival::PLANK, 4 } }, "A place to sit down to" },
-  { Survival::B_STOOL, 4, "Stool", { { Survival::PLANK, 2 } }, "To sit on" }
+  { Survival::B_STOOL, 4, "Stool", { { Survival::PLANK, 2 } }, "To sit on" },
+  { Survival::B_RAINCATCH, 0, "Rain catcher", { { Survival::CANVAS, 1 }, { Survival::STICK, 3 } },
+    "Under the low edge of a tarp on posts. Fills in rain" },
+  { Survival::B_CAIRN, 0, "Trail cairn", { { Survival::STONE, 6 }, { Survival::STICK, 1 } },
+    "Marks a place you can find again from far off" },
+  { Survival::B_TRIPOD, 0, "Fire tripod", { { Survival::STICK, 3 }, { Survival::ROPE, 1 } },
+    "Over a campfire. Three pieces of meat roast by themselves" },
+  { Survival::B_HARP, 0, "Wind harp", { { Survival::PLANK, 3 }, { Survival::ROPE, 1 } }, "Its strings tell how hard it blows" },
+  { Survival::B_SEISMO, 0, "Shock pendulum", { { Survival::STICK, 4 }, { Survival::ROPE, 1 }, { Survival::STONE, 2 } },
+    "Writes down how hard the ground shook, and from where" },
+  { Survival::B_SUNDIAL, 0, "Sundial", { { Survival::STONE, 8 }, { Survival::SCRAP, 1 } }, "Tells the hour by its shadow" },
+  { Survival::B_GLASSJAR, 0, "Weather glass", { { Survival::GLASS, 2 }, { Survival::PLANK, 1 } },
+    "Water climbs its spout before rain" },
+  { Survival::B_LODESTONE, 0, "Lodestone needle", { { Survival::SCRAP, 1 }, { Survival::CLAY, 2 } },
+    "Its red end leans towards the nearest hollow" },
+  { Survival::B_SNARE, 0, "Snare", { { Survival::STICK, 3 }, { Survival::FIBRE, 3 } },
+    "Set it by the trees, away from camp. A hare may be in it later" },
+  { Survival::B_GRINDSTONE, 0, "Grindstone", { { Survival::STONE, 6 }, { Survival::PLANK, 2 }, { Survival::ROPE, 1 } },
+    "Sharpens the blade in your hand: it bites deeper for sixty blows" }
 };
 
 static constexpr int PIECE_KINDS = (int)std::size(HOUSE) + Survival::HOME_KINDS;
@@ -75,7 +95,7 @@ static int planOf(int shape) {
 
 static bool standsFree(int shape) {
   return shape >= Survival::B_LEANTO && shape <= Survival::B_TARP || shape >= Survival::B_WORKBENCH && shape != Survival::H_CURTAIN ||
-         shape == Survival::S_DRUM || shape == Survival::S_CRATE;
+         shape == Survival::B_TARP_POSTS || shape >= Survival::B_RAINCATCH && shape <= Survival::B_GRINDSTONE || shape == Survival::S_DRUM || shape == Survival::S_CRATE;
 }
 
 // the box of a piece in its own axes: the middle above its origin and half the sizes
@@ -102,6 +122,17 @@ static BuildBox boxOf(int shape) {
     case S::B_LEANTO: return { 0.75f, 1.3f, 0.75f, 1.0f };
     case S::B_DEBRIS: return { 0.55f, 0.8f, 0.55f, 1.2f };
     case S::B_TARP: return { 0.7f, 1.14f, 0.7f, 1.55f };
+    case S::B_TARP_POSTS: return { 1.3f, 2.4f, 1.3f, 1.75f };
+    case S::B_RAINCATCH: return { 0.55f, 0.36f, 0.55f, 0.36f };
+    case S::B_CAIRN: return { 0.65f, 0.34f, 0.65f, 0.34f };
+    case S::B_TRIPOD: return { 0.68f, 0.5f, 0.68f, 0.5f };
+    case S::B_HARP: return { 0.82f, 0.55f, 0.82f, 0.16f };
+    case S::B_SEISMO: return { 0.65f, 0.5f, 0.65f, 0.32f };
+    case S::B_SUNDIAL: return { 0.62f, 0.5f, 0.62f, 0.26f };
+    case S::B_GLASSJAR: return { 0.68f, 0.24f, 0.68f, 0.2f };
+    case S::B_LODESTONE: return { 0.43f, 0.3f, 0.43f, 0.3f };
+    case S::B_SNARE: return { 0.45f, 0.45f, 0.45f, 0.3f };
+    case S::B_GRINDSTONE: return { 0.45f, 0.42f, 0.45f, 0.24f };
     case S::B_WORKBENCH: return { 0.45f, 0.9f, 0.45f, 0.45f };
     case S::B_FURNACE: return { 0.7f, 0.55f, 0.7f, 0.55f };
     case S::B_ANVIL: return { 0.35f, 0.35f, 0.35f, 0.22f };
@@ -177,6 +208,8 @@ void Game::spill(const Survival::Thing& t) {
   };
   for (int item : t.hold) back(item, 1);
   if (t.shape == S::H_COOKPOT) back(S::MEAT, t.a);
+  if (t.shape == S::B_SNARE && t.a) back(S::MEAT, 1), back(S::HIDE, 1);
+  if (t.shape == S::B_TRIPOD) back(S::MEAT, t.a), back(S::ROAST, t.b);
   if (t.shape == S::H_DRYLINE) back(t.a == 1 ? S::HERBS : t.t >= DRY_TIME ? S::JERKY : S::MEAT, t.b);
   if (S::stores(t.shape) && s.chests.count(key)) {
     for (int i = 0; i < S::ITEMS; i++) back(i, s.chests[key][i]);
@@ -239,7 +272,7 @@ static int restOf(const Game& G, const Survival::Piece& q, const std::vector<int
   for (size_t n = 0; n < s.pieces.size() && n < rest.size(); n++) {
     const P& o = s.pieces[n];
     const int r = rest[n], og = o.group();
-    if (r < 0 || o.house != q.house) continue;
+    if (r < 0 || o.house != q.house || o.topless()) continue;
     const int di = o.i - q.i, dj = o.j - q.j, dk = o.k - q.k;
     const bool level = o.half == q.half;
     // does this wall or post carry the cell ci, cj?
@@ -297,6 +330,30 @@ static bool thingHolds(const Game& G, const Survival::Thing& t, const std::vecto
   Vec3 at;
   float turn;
   G.thingAt(t, at, turn);
+  if (t.shape == S::B_TARP_POSTS) {  // it hangs only while both posts still stand
+    const float L = 0.5f * std::clamp(t.how, 1.6f, 4.4f);
+    const Vec3 end[2] = { fromAxes(at, turn, -L, 0, 0), fromAxes(at, turn, L, 0, 0) };
+    bool tied[2] = { false, false };
+    auto nearPost = [&](const Vec3& c) {
+      for (int k = 0; k < 2; k++)
+        if (std::hypot(c.x - end[k].x, c.z - end[k].z) < 0.55f && std::fabs(c.y - at.y) < 0.7f) tied[k] = true;
+    };
+    for (const S::Thing& o : s.things)
+      if (o.shape == S::B_POST) {
+        Vec3 c;
+        float a;
+        G.thingAt(o, c, a);
+        nearPost(c);
+      }
+    for (size_t n = 0; n < s.pieces.size(); n++)
+      if (s.pieces[n].shape == S::B_POST && rest[n] >= 0) {
+        Vec3 c;
+        float a;
+        G.pieceAt(s.houses[s.pieces[n].house], s.pieces[n], c, a);
+        nearPost(c);
+      }
+    return tied[0] && tied[1];
+  }
   const bool torch = t.shape == S::B_WALLTORCH;
   if (const S::Home_* h = S::homeOf(t.shape); h && h->where != S::ON_FLOOR) {
     if (homeHolds(G, t, *h, rest)) return true;
@@ -305,7 +362,7 @@ static bool thingHolds(const Game& G, const Survival::Thing& t, const std::vecto
   if (!torch && at.y - G.groundAt(at.x, at.z) < 0.45f) return true;
   for (size_t n = 0; n < s.pieces.size(); n++) {
     const P& o = s.pieces[n];
-    if (rest[n] < 0 || o.group() != (torch ? P::EDGES : P::FLOORS)) continue;
+    if (rest[n] < 0 || o.group() != (torch ? P::EDGES : P::FLOORS) || o.topless()) continue;
     Vec3 c;
     float a, u, v;
     G.pieceAt(s.houses[o.house], o, c, a);
@@ -362,6 +419,13 @@ void Game::buildSolids() {
     const float y = c.y;
     if (p.shape >= S::B_WORKBENCH && p.shape < S::H_CHAIR) continue;  // a station on the grid (only the forge test makes such)
     const BuildBox b = boxOf(p.shape);
+    if (p.topless() && p.group() != P::FLOORS) {  // what the laser left of it
+      float high = 9;
+      for (int k = 0; k < p.cuts; k++)
+        if (p.cut[k].side) high = std::min(high, p.cut[k].d / std::max(p.cut[k].n.y, 0.2f));
+      if (high > 0.1f) solid(c, turn, b.hx, std::min(b.hz, 0.16f), y, y + std::min(high, b.mid + b.hy));
+      continue;
+    }
     // a part of an edge piece: from..to along it, low..high above its foot
     auto part = [&](float from, float to, float low, float high) {
       solid(fromAxes(c, turn, (from + to) / 2, 0, 0), turn, (to - from) / 2, 0.12f, y + low, y + high);
@@ -411,6 +475,12 @@ void Game::buildSolids() {
       part(0.75f, 0, 0.08f, 1.2f, 0.7f);
     } else if (t.shape == S::B_TARP) {
       for (float v : { -1.45f, 1.45f }) part(0, v, 0.07f, 0.07f, 1.4f);
+    } else if (t.shape == S::B_TARP_POSTS) {
+      const float L = 0.5f * std::clamp(t.how, 1.6f, 4.4f);
+      for (float u : { -L, L }) part(u, 0, 0.08f, 0.08f, 2.34f);
+    } else if (t.shape == S::B_TRIPOD) {
+      // only its legs: the fire under it is not a wall
+      for (float u : { -0.48f, 0.48f }) part(u, 0, 0.05f, 0.05f, 0.5f);
     } else part(0, 0, b.hx, b.hz, b.mid + b.hy);
   }
   // the bamboo and bushes of the wood, and willows, whose twigs hang like curtains: their places are a table of their own, looked through twice a second
@@ -786,6 +856,48 @@ Survival::Thing Game::placed(int shape, bool& fits, const char*& why) {
     turn = nextTurn;
     at.y = std::max(groundAt(at.x, at.z), standing(at.x, at.z, to.y + 0.25f));
   }
+  if (shape == S::B_TARP_POSTS) {  // a cloth tied between two posts you put up
+    std::vector<Vec3> posts;
+    for (const S::Thing& o : s.things)
+      if (o.shape == S::B_POST) {
+        Vec3 c;
+        float a;
+        thingAt(o, c, a);
+        if (std::hypot(c.x - to.x, c.z - to.z) < 6.5f) posts.push_back(c);
+      }
+    for (const S::Piece& p : s.pieces)
+      if (p.shape == S::B_POST) {
+        Vec3 c;
+        float a;
+        pieceAt(s.houses[p.house], p, c, a);
+        if (std::hypot(c.x - to.x, c.z - to.z) < 6.5f) posts.push_back(c);
+      }
+    float best = 1e9;
+    float span = 0;
+    for (size_t i = 0; i < posts.size(); i++)
+      for (size_t j = i + 1; j < posts.size(); j++) {
+        const Vec3 a = posts[i], b = posts[j], m{ 0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z) };
+        const float d = std::hypot(a.x - b.x, a.z - b.z);
+        if (d < 1.6f || d > 4.4f || std::fabs(a.y - b.y) > 0.45f) continue;
+        const float y = std::max(groundAt(m.x, m.z), standing(m.x, m.z, to.y + 0.25f));
+        if (std::fabs(a.y - y) > 0.55f) continue;
+        const float score = std::hypot(m.x - to.x, m.z - to.z) + 0.15f * std::fabs(d - 2.8f);
+        if (score < best) {
+          best = score;
+          at = { m.x, y, m.z };
+          span = d;
+          turn = std::atan2(-(b.z - a.z), b.x - a.x);
+        }
+      }
+    if (best > 1e8f) return done("Put up two posts 2 to 4 m apart");
+    t.how = span;
+    return done("");
+  }
+  if (shape == S::B_RAINCATCH || shape == S::B_TRIPOD) return curioPlaced(shape, to, fits, why);
+  if (shape == S::B_SUNDIAL) {  // a dial must look along the axis of the sky, so it is set so for you
+    const Vec3 axis = skyAxis();
+    turn = std::atan2(axis.x, axis.z);
+  }
   if (std::hypot(at.x - eye.x, at.z - eye.z) > 6) return done("Too far");
   if (at.y > eye.y + 0.6f) return done("Look at the ground or a floor");
   if (planet::height(W.chart.dir(at.x, at.z)) < 0.05) return done("Not in the water");
@@ -973,7 +1085,8 @@ void Game::takeDown(int piece, int thing) {
 // what has not come down yet does so now
 void Game::settleFalls() {
   if (!surv) return;
-  for (const Survival::Fall& f : surv->falls) giveBack(*surv, f.thing ? f.t.shape : f.p.shape, 0.5f);
+  for (const Survival::Fall& f : surv->falls)
+    if (!f.blown) giveBack(*surv, f.thing ? f.t.shape : f.p.shape, 0.5f);
   surv->falls.clear();
 }
 
@@ -1209,12 +1322,18 @@ std::vector<Game::Shown> Game::buildShown() {
     pieceAt(h, p, c, turn);
     out.push_back({ c, upright({ 0, 1, 0 }, { std::sin(turn), 0, std::cos(turn) }), p.shape,
                     float(p.i * 7 + p.j * 13 + p.k * 5 + p.side * 3 + 40), p.open ? 1.f : 0.f, glow });
+    out.back().cut = p.cut;
+    out.back().cuts = p.cuts;
   };
   auto thing = [&](const S::Thing& t, float glow) {
     Vec3 c;
     float turn;
     thingAt(t, c, turn);
-    float pose = t.shape == S::B_CHEST && s.openChest == thingKey(t) ? 1.f : t.shape >= S::H_CHAIR ? homePose(t) : 0.f;  // its lid
+    float pose = t.shape == S::B_TARP_POSTS ? t.how
+                 : t.shape == S::B_CHEST && s.openChest == thingKey(t) ? 1.f
+                 : t.shape >= S::B_RAINCATCH && t.shape <= S::B_GRINDSTONE ? curioPose(t)
+                 : t.shape >= S::H_CHAIR ? homePose(t)
+                                         : 0.f;  // its lid
     if (t.shape == S::B_RACK)  // how dry the hide is
       if (const auto r = s.racks.find(thingKey(t)); r != s.racks.end())
         pose = r->second.hides ? std::min(1.f, r->second.t / RACK_TIME) : r->second.leather ? 1.f : 0.f;
@@ -1223,6 +1342,7 @@ std::vector<Game::Shown> Game::buildShown() {
                     glow < 0                     ? glow
                     : t.shape == S::B_WALLTORCH ? 1.f
                     : t.shape == S::B_FURNACE   ? stationGlow(c)
+                    : t.shape == S::B_TRIPOD    ? 0.f
                     : t.shape >= S::H_CHAIR     ? homeGlow(t)
                                                  : 0.f,
                     t.shape == S::H_COOKPOT ? 0.68f : 1.f });
@@ -1266,6 +1386,31 @@ bool Game::nearThing(int shape, float r) const {
   return false;
 }
 
+// is there a roof, an upper floor or a hung cloth over this place?
+bool Game::coveredAt(Vec3 p) const {
+  using S = Survival;
+  const S& s = *surv;
+  Vec3 c;
+  float turn, u, v;
+  for (const S::Piece& o : s.pieces) {
+    if (o.group() != S::Piece::ROOFS && o.group() != S::Piece::FLOORS) continue;
+    pieceAt(s.houses[o.house], o, c, turn);
+    inAxes(c, turn, p, u, v);
+    if (std::fabs(u) < 1.55f && std::fabs(v) < 1.55f && c.y > p.y + 1.2f && c.y < p.y + 9) return true;
+  }
+  for (const S::Thing& t : s.things) {
+    if (t.shape != S::B_TARP_POSTS && t.shape != S::B_LEANTO && t.shape != S::B_TARP) continue;
+    thingAt(t, c, turn);
+    inAxes(c, turn, p, u, v);
+    const float hx = t.shape == S::B_TARP_POSTS ? 0.5f * t.how + 0.2f : boxOf(t.shape).hx;
+    if (std::fabs(u) < hx && std::fabs(v) < boxOf(t.shape).hz && std::fabs(c.y - p.y) < 1) return true;
+  }
+  return false;
+}
+
+// what hangs out in the open does not dry while it rains
+bool Game::driesAt(Vec3 p) const { return sky.rain < 0.05f || coveredAt(p); }
+
 float Game::shelterHere() {
   using S = Survival;
   if (!surv) return 0;
@@ -1282,7 +1427,10 @@ float Game::shelterHere() {
     if (std::fabs(u) < 1.55f && std::fabs(v) < 1.55f && c.y > feet + 1.5f && c.y < feet + 9) roof = 0.6f;
   }
   for (const S::Thing& t : s.things) {
-    const float much = t.shape == S::B_DEBRIS ? 0.85f : t.shape == S::B_LEANTO ? 0.7f : t.shape == S::B_TARP ? 0.6f : 0;
+    const float much = t.shape == S::B_DEBRIS ? 0.85f : t.shape == S::B_LEANTO ? 0.7f
+                       : t.shape == S::B_TARP_POSTS ? 0.7f
+                       : t.shape == S::B_TARP ? 0.6f
+                                              : 0;
     if (much <= roof) continue;
     Vec3 c;
     float turn, u, v;
@@ -1304,7 +1452,8 @@ float Game::shelterHere() {
   return roof > 0 ? std::min(1.f, roof + 0.1f * walls) : 0.08f * walls;
 }
 
-void Game::buildTick(float dt) {
+// what has lost its hold comes down
+void Game::fallsOn(float dt) {
   using S = Survival;
   S& s = *surv;
   for (S::Fall& f : s.falls) {
@@ -1313,6 +1462,13 @@ void Game::buildTick(float dt) {
     float turn;
     if (f.thing) thingAt(f.t, at, turn);
     else pieceAt(s.houses[f.p.house], f.p, at, turn);
+    if (f.blown) {
+      const BuildBox b = boxOf(f.thing ? f.t.shape : f.p.shape);
+      shatter(f.thing ? f.t.shape : f.p.shape, at, turn, b.mid, { b.hx, b.hy, b.hz }, add(at, { 0, b.mid + 1, 0 }), 1.6f);
+      sound.thud = 0.8f * loud();
+      sound.chop = 0.5f * loud();
+      continue;
+    }
     dust(s, add(at, { 0, 0.8f, 0 }));
     const std::string got = giveBack(s, f.thing ? f.t.shape : f.p.shape, 0.5f);
     if (!got.empty()) tell(("It comes down   " + got).c_str(), 2);
@@ -1320,6 +1476,12 @@ void Game::buildTick(float dt) {
     jerk(0.1f);
   }
   std::erase_if(s.falls, [](const S::Fall& f) { return f.in <= 0; });
+}
+
+void Game::buildTick(float dt) {
+  using S = Survival;
+  S& s = *surv;
+  fallsOn(dt);
   // warmth: nights and rain outside take it slowly; fire, torch and a roof give it back
   const float shelter = shelterHere();
   beach.indoors = shelter > 0.7f && !s.inCave;
@@ -1330,7 +1492,7 @@ void Game::buildTick(float dt) {
   }
   fire = fire || homeWarm;
   const bool night = std::sin(sunAngle) < 0.02f, rain = sky.rain > 0.1f, dry = shelter >= 0.5f;
-  const float was = s.warmth, cold = (night ? dt / 600 * (1 - shelter) : 0) + (rain && !dry ? dt / 480 : 0);
+  const float was = s.warmth, cold = ((night ? dt / 600 * (1 - shelter) : 0) + (rain && !dry ? dt / 480 : 0)) * (s.have[S::CLOAK] ? 0.5f : 1.f);
   if (fire) s.warmth += dt / 45;
   else if (dry) s.warmth += dt / 120 * (night && !s.inCave && openWindows() ? 0.25f : 1.f);  // the cold comes in by an open window
   else if (cold > 0) s.warmth -= ((s.lit() || s.lighter()) ? 0.3f * cold : cold) * (s.rested > 0 ? 0.5f : 1.f);

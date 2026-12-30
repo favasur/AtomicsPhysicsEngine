@@ -84,7 +84,7 @@ void cloudsAt(ivec2 c) {
     }
   }
   vec4 was = pc.g.CLD.d[slot];
-  pc.g.CLD.d[slot] = mix(was, res, was.a == 0.0 && was.r == 0.0 || pc.g.opt[9].w > 0.5 ? 1.0 : 0.30);
+  pc.g.CLD.d[slot] = mix(was, res, was.a == 0.0 && was.r == 0.0 || pc.g.opt[9].w > 0.5 ? 1.0 : 0.18);
 }
 
 void main() {

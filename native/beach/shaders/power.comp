@@ -192,6 +192,96 @@ void shatter(int i, Body b, float hit) {
   }
 }
 
+// Cuts rock i in two along the plane through p, across n (in the world). Both halves are the exact rest of the whole: its faces, the
+// plane as one more, and the middle and the weight counted out over a fine lattice
+bool slice(int i, vec3 p, vec3 n) {
+  const int M = 20;
+  Body b = at(i);
+  mat3 R = rot(b.q);
+  vec3 nl = n * R, a = nl * b.r;
+  float d0 = dot((p - b.p) * R, nl), count[2], up[24];
+  vec3 mid[2], low[2], high[2], F[12];
+  for (int k = 0; k < 12; k++) F[k] = pc.g.RK.d[i * 12 + k].xyz;
+  for (int k = 0; k < 24; k++) up[k] = -9.0;
+  for (int s = 0; s < 2; s++) {
+    count[s] = 0.0;
+    mid[s] = vec3(0.0);
+    low[s] = vec3(9.0);
+    high[s] = vec3(-9.0);
+  }
+  for (int c = 0; c < M * M * M; c++) {
+    vec3 x = (vec3(c % M, c / M % M, c / (M * M)) + 0.5) / float(M) * 2.8 - 1.4;
+    float most = 0.0;
+    for (int k = 0; k < 12; k++) most = max(most, dot(x, F[k]));
+    if (most > 1.0) continue;
+    int s = dot(x, a) > d0 ? 1 : 0;
+    count[s] += 1.0;
+    mid[s] += x;
+    low[s] = min(low[s], x);
+    high[s] = max(high[s], x);
+    for (int k = 0; k < 12; k++) up[12 * s + k] = max(up[12 * s + k], dot(x, F[k]));
+  }
+  float all = count[0] + count[1];
+  if (min(count[0], count[1]) < max(0.015 * all, 6.0)) return false;
+  int sawn = slicesOf(i);
+  float w0[12], size0 = sawn != 0 ? pc.g.RK.d[i * 12].w : raised(b.r.x * b.r.y * b.r.z, 1.0 / 3.0);
+  vec3 from = sawn != 0 ? sliceFrom(i) : vec3(0.0);
+  for (int k = 0; k < 12; k++) w0[k] = pc.g.RK.d[i * 12 + k].w;
+  bool fresh = isFresh(b.seed);
+  int place[2];
+  Body none = b;
+  none.type = 0;
+  both(i, none);
+  place[0] = i >= 128 ? i : freePlace();
+  if (place[0] < 0) {
+    both(i, b);
+    return false;
+  }
+  // it holds the first place while the second is looked for
+  none.type = ROCK;
+  none.m = 1e9;
+  both(place[0], none);
+  place[1] = freePlace();
+  if (place[1] < 0) {
+    none.type = 0;
+    both(place[0], none);
+    both(i, b);
+    return false;
+  }
+  if (int(pc.g.ST.d[2].x) == i + 1) pc.g.ST.d[2].x = pc.g.ST.d[2].w = 0.0;
+  for (int s = 0; s < 2; s++) {
+    float side = s == 0 ? -1.0 : 1.0;
+    vec3 C = mid[s] / count[s], half_ = max(high[s] - C, C - low[s]) + 1.4 / float(M);
+    // the face this half needs least makes room for the cut
+    int least = 0;
+    for (int k = 1; k < 12; k++)
+      if (up[12 * s + k] < up[12 * s + least]) least = k;
+    Body q = b;
+    q.id = place[s];
+    q.r = b.r * half_;
+    q.p = b.p + R * (C * b.r) + n * side * 0.004;
+    q.v = b.v + cross(b.w, q.p - b.p) + n * side * 0.25;
+    q.m = b.m * count[s] / all;
+    for (int k = 0; k < 12; k++) {
+      vec3 f = k == least ? -side * a * half_ / max(side * (dot(a, C) - d0), 1e-4) : F[k] * half_ / max(1.0 - dot(F[k], C), 1e-3);
+      pc.g.RK.d[place[s] * 12 + k] = vec4(f, 0.0);
+    }
+    vec3 o = from + C * b.r;
+    int base = place[s] * 12;
+    pc.g.RK.d[base].w = size0;
+    if (fresh)
+      for (int k = 1; k < 4; k++) pc.g.RK.d[base + k].w = w0[k];
+    pc.g.RK.d[base + 7].w = pc.g.time + 0.6;
+    pc.g.RK.d[base + 8].w = float(sawn & ~(1 << least) | 1 << least);
+    pc.g.RK.d[base + 9].w = o.x;
+    pc.g.RK.d[base + 10].w = o.y;
+    pc.g.RK.d[base + 11].w = o.z;
+    both(place[s], q);
+  }
+  if (insidePatch(b.p.xz, 0.5)) wake(b.p.xz);
+  return true;
+}
+
 float alongLine(vec3 p, vec3 a, vec3 b) {
   vec3 d = b - a;
   return distance(p, a + d * clamp(dot(p - a, d) / max(dot(d, d), 1e-9), 0.0, 1.0));
@@ -425,6 +515,35 @@ void slabs(int k) {
   atomicMax(pc.g.CNT.d[9], uint(min(16000.0 * A.z / (1.0 + 0.2 * distance(pc.g.cam.xz, A.xy)), 50000.0)));
 }
 
+// what the eye looks at: the trunk of a tree that is no palm, standing or down
+void trunkHit(int n, Plant t, vec3 o, vec3 d, inout float best, inout int kind, inout int id, inout vec4 palmHit) {
+  Broad w = broadOf(t.kind, t.h, t.size);
+  vec4 C = cutOf(t.cut);
+  bool down = C.y >= 1.0;
+  float ca = cos(t.yaw), sa = sin(t.yaw), r, lo = down ? C.x : 0.0, hi = down ? mix(C.x, w.fork, boleLeft(C)) : min(w.fork, 3.5);
+  if (hi <= lo + 0.02) return;
+  vec3 O = o - t.p, D = vec3(ca * d.x + sa * d.z, d.y, ca * d.z - sa * d.x);
+  O = vec3(ca * O.x + sa * O.z, O.y, ca * O.z - sa * O.x);
+  if (down) {
+    Fallen f = fallenOf(w, C);
+    O = risePoint(f, O);
+    D = riseDir(f, D);
+  }
+  float s = 0.0;
+  for (int k = 0; k < 40 && s < min(best, 6.0); k++) {
+    vec3 y = O + D * s, m = trunkMid(w, clamp(y.y, lo, hi), r);
+    float away = distance(y, m) - r * 1.06;
+    if (away < 0.006) {
+      best = s;
+      kind = 4;
+      id = -1;
+      palmHit = vec4(float(n + 1), clamp(y.y, lo, hi), bearing(y.z - m.z, y.x - m.x), s);
+      return;
+    }
+    s += max(away * 0.85, 0.005);
+  }
+}
+
 void pick() {
   vec3 o = pc.g.cam, d = pc.g.aim.xyz;
   float best = 90.0;
@@ -502,6 +621,10 @@ void pick() {
             }
             continue;
           }
+          if (felled(t.kind)) {  // the trunk of another tree. One that lies is looked for below
+            if (t.cut < 0 || PL.cuts[t.cut].z < 1.0) trunkHit(n, t, o, d, best, kind, id, palmHit);
+            continue;
+          }
           if (!palm(t.kind)) continue;
           Palm p = palmOf(t.kind, t.h, t.size);
           vec4 c = t.cut >= 0 ? PL.cuts[t.cut] : vec4(0.0);
@@ -561,6 +684,14 @@ void pick() {
           }
         }
   }
+  // Trees that lie reach far from their stump, so they are not looked for by place but in the list of cut ones
+  for (int k = 0; k < 64; k++) {
+    int n = int(PL.cuts[k].x) - 1;
+    if (n < 0) break;
+    if (PL.cuts[k].z < 1.0) continue;
+    Plant t = woodAt(n);
+    if (t.kind >= 0 && felled(t.kind) && distance(t.p.xz, o.xz) < 80.0) trunkHit(n, t, o, d, best, kind, id, palmHit);
+  }
   int stuff = 0;
   for (int i = 0; i < PL.propN.x; i++) {
     float s = propHit(propOf(i), o, d, best);
@@ -578,6 +709,28 @@ void pick() {
   pc.g.ST.d[20] =
       on && (was.w == 1.0 || was.w == 2.0) && (kind == 1 || kind == 2) && distance(was.xyz, hit) < 1.1 ? was : vec4(hit, 0.0);
   pc.g.ST.d[21] = on && kind == 3 && int(wasB.w) == id + 1 ? wasB : vec4(local, 0.0);
+  // The laser: where it came onto a rock is kept, and when it leaves that rock again the rock is cut through between the two
+  // places. ST[257]: the first of them, in the rock's own frame, and which rock
+  if (pc.g.etch.x > 1.5) {
+    int old = on && int(was.w) == 3 ? int(wasB.w) - 1 : -1;
+    vec4 begun = pc.g.ST.d[257];
+    if (old >= 0 && old != id && int(begun.w) == old + 1 && at(old).type == ROCK && !iceBody(old)) {
+      Body c = at(old);
+      mat3 R = rot(c.q);
+      vec3 p0 = c.p + R * begun.xyz, p1 = c.p + R * wasB.xyz, across = cross(p0 - o, p1 - o);
+      if (distance(p0, p1) > 0.45 * min(c.r.x, min(c.r.y, c.r.z)) && length(across) > 1e-5) {
+        if (slice(old, p0, normalize(across))) {
+          chips(p1, -d, 10, 2.0);
+          atomicMax(pc.g.CNT.d[7], 16000u);
+        }
+        // the rock that is looked at may be gone now
+        if (id >= 0 && at(id).type == 0) id = -1, kind = 0;
+      }
+    }
+    if (id != old || id < 0) pc.g.ST.d[257] = kind == 3 && id >= 0 && at(id).type == ROCK && on ? vec4(local, float(id + 1)) : vec4(0.0);
+    // wood is cut through while the beam rests on it
+    if (kind == 3 && id >= 0 && at(id).type == LOG) chop(id, local, 0.45 * pc.g.powN.z);
+  } else pc.g.ST.d[257] = vec4(0.0);
   pc.g.ST.d[18] = vec4(hit, float(kind));
   pc.g.ST.d[19] = vec4(local, float(id + 1));
   // how far; is it ice; how green the ground is there; what that part of a prop is made of

@@ -39,7 +39,7 @@ void main() {
                      : kind == 26             ? R
                                               : 0.0;
   vec3 c = A.xyz + vec3(0, kind == 2 ? 2.2 * R : 0.0, 0);
-  if (kind == 20 || kind == 25) {
+  if (kind == 20 || kind == 25 || kind == 27 || kind == 28) {
     vec4 all = blastBall(A, B);
     c = all.xyz;
     h = all.w;

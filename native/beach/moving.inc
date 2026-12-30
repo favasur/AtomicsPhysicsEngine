@@ -22,7 +22,7 @@ void Game::control(float dt) {
   }
   if (in.hit[VK_ESCAPE]) {
     in.hit[VK_ESCAPE] = false;
-    if (surv && !menuOpen && menuPage == Settings::POWERPAGE) menuPage = craft_.page;  // making things has its own key, Tab
+    if (plays() && !menuOpen && menuPage == Settings::POWERPAGE) menuPage = craft_.page;  // making things has its own key, Tab
     setMenu(!menuOpen);
   }
   // the survival game has its own use for most keys; the sandbox does not get to see them
@@ -37,7 +37,7 @@ void Game::control(float dt) {
     }
   } keep;
 
-  if (surv && !menuOpen) {
+  if (plays() && !menuOpen) {
     mine = in;
     const bool bare = surv->hand < 0 && surv->building < 0 && surv->making < 0 && !surv->inCave;
     for (const char* k = "OIJYLKGHVRBCXZTMNEQF123456789"; *k; k++)
@@ -60,7 +60,7 @@ void Game::control(float dt) {
   stretchOrb(dt);
   jolt *= std::exp(-4.5f * dt);
   play();
-  if (!surv) sandboxControl(dt);  // the survival game has its own ways to dig and to carry
+  if (!plays()) sandboxControl(dt);  // the survival game has its own ways to dig and to carry
   if (menuOpen) {
     ui.wheel += (int)std::lround(in.wheel);
     in.wheel = in.dx = in.dy = 0;
@@ -84,8 +84,10 @@ void Game::control(float dt) {
   weather(dt);
   powers(dt);
   if (surv) {
-    survive(dt, mine);
-    if (!surv->building || !menuOpen) in.left = in.left && surv->hand < 0;
+    if (plays()) {
+      survive(dt, mine);
+      if (!surv->building || !menuOpen) in.left = in.left && surv->hand < 0;
+    } else lookOn(dt);
     if (surv->inCave) {
       caveOn(menuOpen ? 0 : dt);
       panels();
@@ -119,7 +121,7 @@ void Game::control(float dt) {
     if (!airborne) {
       airborne = true;
       jump = 3;
-    } else if (!surv || testing || surv->creative) {
+    } else if (!plays() || testing || surv->creative) {
       fly = true;
       airborne = false;
       vel.y = std::max(vel.y, jump);
@@ -239,18 +241,30 @@ void Game::control(float dt) {
   float cx = std::sin(yaw), cz = std::cos(yaw);
   if (inSpace) spaceMove(dt, f, r);
   else { planetMove(dt, f, r, sp); }
+  entry(dt);
   const bool low = crouching();
   const float* gr = beach.stateAt(1);
   if (airborne && !fly) {
     const float g0 = !(beach.live() && beach.liveFrames > 4) ? float(std::max(planet::height(under()), -1.4) - W.datum)
                                                              : std::max(gr[0], gr[1] - 1.48f),
                 floor_ = std::max(g0, surv ? standing(eye.x, eye.z, eye.y - 1.6f) : -1e9f) + 1.6f;
-    jump -= grav() * dt;
-    eye.y += jump * dt;
-    if (jump <= 0 && eye.y <= floor_) {
+    // the water under you: it carries what it covers of you, and slows you with the square of your speed
+    const bool sim = beach.live() && beach.liveFrames > 4;
+    const float level = sim ? gr[1] : float(-W.datum), bed = sim ? gr[0] : float(planet::height(under()) - W.datum),
+                deep_ = sim || !planet::body ? level - bed : 0, in_ = deep_ > 1.2f ? std::clamp((level - (eye.y - 1.6f)) / 1.8f, 0.f, 1.f) : 0.f;
+    const float pull = grav() * (1 - 1.03f * in_);
+    eye.y += (jump - 0.5f * pull * dt) * dt;
+    jump -= pull * dt;
+    jump /= 1 + SWIM_DRAG * in_ * std::fabs(jump) * dt;
+    if (in_ > 0.5f && std::fabs(jump) < 0.6f && eye.y > level - 0.35f) {  // afloat
+      airborne = false;
+      jump = 0;
+    }
+    const float bottom = in_ > 0 ? bed + 1.6f : floor_;
+    if (airborne && jump <= 0 && eye.y <= bottom) {
       if (jump < -1.5f) iceBlow(eye.x, eye.z, 12 * jump * jump);
       if (surv && jump < -8.5f) hurt((-jump - 8.5f) * 0.10f, "You fell");
-      eye.y = floor_;
+      eye.y = bottom;
       airborne = false;
       stride = 9;
     }
@@ -263,6 +277,7 @@ void Game::control(float dt) {
       airborne = true;
       jump = 0;
     }
+    if (!fly && seat < 0 && eye.y - std::max(ground + 1.60f, gr[1] + 0.12f) > LEDGE) airborne = true, jump = 0;
     standingOn = on;
     float target = fly ? gr[0] + 0.15f : low ? ground + 0.60f : std::max(ground + 1.60f, gr[1] + 0.12f);
     if (fly) eye.y = std::max(eye.y, target);
@@ -316,7 +331,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
     const double alt = eye.y + W.datum, agl = std::max(0.0, alt - std::max(0.0, planet::height(under(), true)));
     sp = float(std::clamp(3.6 + agl * 0.8, 3.6, 60000.0)) * (in.key[VK_SHIFT] ? 3.f : 1.f) * (beach.live() ? 1.f : pace);
     if (editing) sp = std::min(sp, 8.f);
-    if (surv && !testing) sp = std::min(sp, in.key[VK_SHIFT] ? 30.f : 12.f);  // a small planet
+    if (plays() && !testing) sp = std::min(sp, in.key[VK_SHIFT] ? 30.f : 12.f);  // a small planet
     want.y = d.y * f + float(in.key[VK_SPACE]) - float(in.key[VK_CONTROL]) +
              (editing ? float(in.key['E']) - float(in.key['Q']) : 0.f);
   }
@@ -338,7 +353,9 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   const bool ice = !fly && beach.live() && beach.liveFrames > 4 &&
                    std::fabs(beach.stateAt(1)[0] + W.datum - planet::ICE) < 0.004 && planet::clime(under()).cold > 0.5;
   // a trunk is in the way
-  const float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : 1.f;
+  // your weight has to be set going by your feet, and in the air there is nothing to push against
+  const float k = 1 - std::exp(-dt * (fly ? 3.5f : airborne ? 1.4f : ice ? 2.0f : 13.f));
+  if (!fly && beach.live() && beach.liveFrames > 4) sp = wading(sp, beach.stateAt(1)[1] - std::max(beach.stateAt(1)[0], eye.y - 1.6f));
   vel = { vel.x + (want.x * sp - vel.x) * k, vel.y + (want.y * sp - vel.y) * k, vel.z + (want.z * sp - vel.z) * k };
   const float over = float(planet::R / (planet::R + std::max(0.0, eye.y + W.datum)));
   if (!fly && planet::voxel()) {
@@ -357,7 +374,7 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   if (surv && !fly) bump();
   if (fly) eye.y += vel.y * dt;
   else vel.y = 0;
-  if (fly && surv && !testing) eye.y = std::min(eye.y, float(std::max(0.0, planet::height(under())) - W.datum) + 90);
+  if (fly && plays() && !testing) eye.y = std::min(eye.y, float(std::max(0.0, planet::height(under())) - W.datum) + 90);
   if (!fly && beach.live() && beach.liveFrames > 4) {
     const float* t = beach.stateAt(14);
     const float x = eye.x - t[0], z = eye.z - t[1], l = std::hypot(x, z), gap = t[2] + 0.30f - l;
@@ -379,6 +396,11 @@ void Game::planetGround(float dt, bool low) {
     return;
   }
   // you come down fast from high up and gently at the end
+  if (const float fall = eye.y - g - 1.6f; fall > LEDGE && fall < 60 && seat < 0) {
+    airborne = true;
+    jump = 0;
+    return;
+  }
   const float target = g + (low ? 0.6f : 1.6f), gap = target - eye.y, most = dt * std::max(8.f, std::fabs(gap) * 1.4f);
   eye.y += std::clamp(gap * (1 - std::exp(-dt * 9.f)), -most, most);
 }

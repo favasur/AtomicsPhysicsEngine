@@ -63,16 +63,85 @@ float firSpray(vec2 u, int key, float foot, out float tone) {
   return most;
 }
 
-// bark: plates between fissures that run up the trunk. w: the place in cells, as barkCells gives it. The height, 0 in a fissure
-// to 1 on a plate
-vec3 barkCells(vec3 q, vec3 squash) {
-  return q * squash + 1.10 * (vec3(n3(q * 11.0), n3(q * 6.0 + 7.0), n3(q * 11.0 + 21.0)) - 0.5) +
-         0.35 * (vec3(n3(q * 41.0), n3(q * 30.0 + 7.0), n3(q * 41.0 + 21.0)) - 0.5);
+// ---- bark, as a height over the wood: 0 at the bottom of a fissure, 1 on top. A ray from the eye is marched into it, as into moss,
+// and what stands out throws shadows. q: metres in the tree's own frame, y up the trunk. All of it is noise in space, so it runs round
+// the trunk and out along the limbs without a seam
+const int RIDGED = 0, SCALES = 1, PLATED = 2, FIBROUS = 3, SATIN = 4, PAPER = 5, SMOOTH = 6;
+
+int barkOf(int style, int breed) {
+  return style == 0   ? SATIN
+         : style == 4 ? PAPER
+         : style == 6 ? (breed == 1 ? FIBROUS : breed == 2 ? PLATED : SCALES)
+         : style == 2 && (breed == 4 || breed == 6 || breed == 5) ? SMOOTH
+                                                                  : RIDGED;
 }
 
-float barkPlates(vec3 w, out vec3 id) {
-  vec3 u;
-  return smoothstep(0.0, 0.26, cellsAt(w, u, id));
+// how deep it goes, metres
+float barkDeep(int bark, int style) {
+  return bark == RIDGED    ? (style == 3 ? 0.030 : 0.022)
+         : bark == SCALES  ? 0.007
+         : bark == PLATED  ? 0.016
+         : bark == FIBROUS ? 0.045
+         : bark == SATIN   ? 0.0035
+         : bark == PAPER   ? 0.0050
+                           : 0.0040;
+}
+
+vec3 barkCells(vec3 q, vec3 squash) { return q * squash + 1.10 * (vec3(n3(q * 11.0), n3(q * 6.0 + 7.0), n3(q * 11.0 + 21.0)) - 0.5); }
+
+// tint: a number for the piece of bark this is on
+float barkHigh(int bark, vec3 q, out float tint) {
+  if (bark == RIDGED) {
+    // long ridges that part and meet again, broken across, with thin layers on their backs
+    float bend = n3(q * vec3(6.0, 1.5, 6.0) + 3.0), a = n3(q * vec3(17.0, 2.5, 17.0) + 1.5 * bend), b = n3(q * vec3(23.0, 9.0, 23.0) + 40.0 + 1.2 * a),
+          ridge = smoothstep(0.03, 0.42, abs(2.0 * a - 1.0)), across = smoothstep(0.02, 0.22, abs(2.0 * b - 1.0)), lay = fract(b * 5.0);
+    tint = a;
+    return ridge * (0.66 + 0.24 * across + 0.10 * lay);
+  }
+  if (bark == SCALES || bark == PLATED) {
+    vec3 u, id, w = barkCells(q, bark == SCALES ? vec3(45.0, 15.0, 45.0) : vec3(27.0, 7.5, 27.0));
+    float edge = smoothstep(0.0, 0.26, cellsAt(w, u, id));
+    tint = id.x;
+    // each scale is loose at its lower end and stands off there
+    float loose = clamp(0.62 - 0.55 * u.y, 0.0, 1.0);
+    return edge * mix(0.60, 1.0, loose) * (bark == PLATED ? 0.82 + 0.18 * smoothstep(0.3, 0.6, fract(3.0 * n3(q * vec3(30.0, 12.0, 30.0)))) : 1.0);
+  }
+  if (bark == FIBROUS) {
+    // thick cords, wound a little round the trunk, each made of threads
+    float bend = n3(q * vec3(2.2, 0.35, 2.2) + 5.0), a = n3(q * vec3(8.5, 0.62, 8.5) + 2.0 * bend), b = n3(q * vec3(44.0, 2.4, 44.0) + 3.0 * a);
+    tint = b;
+    return smoothstep(0.02, 0.46, abs(2.0 * a - 1.0)) * (0.72 + 0.28 * abs(2.0 * b - 1.0));
+  }
+  if (bark == SATIN) {
+    // level bands, and corky pores in rows on them
+    float band = n3(vec3(q.x * 5.0, q.y * 30.0, q.z * 5.0)), pore = smoothstep(0.60, 0.72, n3(q * vec3(24.0, 150.0, 24.0) + 9.0)) * smoothstep(0.42, 0.60, band);
+    tint = band;
+    return 0.45 + 0.25 * band + 0.30 * pore;
+  }
+  if (bark == PAPER) {
+    // sheets that peel round the trunk: each ends in a lip that curls up over the next
+    float p = 4.0 * n3(vec3(q.x * 5.0, q.y * 11.0, q.z * 5.0) + 0.5 * n3(q * 13.0)), f = fract(p);
+    tint = f;
+    return 0.30 + 0.70 * f * f * f + 0.10 * n3(q * vec3(16.0, 125.0, 16.0));
+  }
+  // smooth hide with folds where it bends and old scars like eyes
+  float a = n3(q * vec3(9.0, 26.0, 9.0) + 1.5 * n3(q * 4.0)), b = n3(q * vec3(4.0, 3.0, 4.0) + 60.0);
+  tint = b;
+  return 0.55 + 0.35 * a - 0.45 * smoothstep(0.10, 0.02, abs(2.0 * a - 1.0)) * smoothstep(0.45, 0.65, b);
+}
+
+// Lichen: flat crusts that spread as rings on bark that light and rain reach. How much of it covers this place, and its colour
+float lichenAt(vec3 q, float fine, float want, inout float h, out vec3 c) {
+  vec3 u, id;
+  float near_ = cellsAt(q * 8.0 + 0.5 * (n3(q * 31.0) - 0.5), u, id), wide = 0.16 + 0.26 * id.x, r = length(u) + 0.12 * (n3(q * 60.0) - 0.5),
+        in_ = smoothstep(wide, wide - 0.05, r) * step(1.0 - want, id.y), rim = smoothstep(wide - 0.14, wide - 0.03, r),
+        grain = mix(0.5, n3(q * 260.0), fine);
+  c = id.z < 0.62   ? mix(vec3(0.215, 0.260, 0.190), vec3(0.340, 0.380, 0.300), rim)
+      : id.z < 0.86 ? mix(vec3(0.300, 0.305, 0.285), vec3(0.440, 0.445, 0.420), rim)
+                    : mix(vec3(0.290, 0.175, 0.030), vec3(0.480, 0.300, 0.045), rim);
+  c *= 0.70 + 0.60 * grain;
+  h += 0.10 * in_ * (0.5 + 0.5 * rim);
+  return in_ * smoothstep(0.0, 0.1, near_);
 }
 
 // the same step along the surface in the tree's own frame q as D is in the world. Found from the pixels beside this one
@@ -118,23 +187,17 @@ vec4 broadLit() {
   if (vL.x == 0) {
     float fine = clamp(1.5 - px / 0.004, 0.0, 1.0), seen = clamp(1.5 - px / 0.02, 0.0, 1.0);
     vec3 q = vec3(vW.xyz);
-    float broad = n3(q * 3.0), h;
-    // cherry: dark satin skin with pale level stripes
-    if (style == 0) {
-      alb = mix(vec3(0.085, 0.055, 0.045), vec3(0.175, 0.125, 0.105), broad);
-      h = smoothstep(0.60, 0.78, n3(vec3(q.x * 5.0, q.y * 46.0, q.z * 5.0)));
-      alb = mix(alb, vec3(0.30, 0.22, 0.17), 0.55 * h * seen);
-      shine = 0.12;
-    }
-    // birch
-    else if (style == 4) {
-      alb = mix(vec3(0.43, 0.40, 0.35), vec3(0.62, 0.60, 0.56), 0.6 * broad + 0.4 * n3(q * vec3(9.0, 30.0, 9.0)));
-      if (seen > 0.0) alb *= 1.0 - 0.42 * seen * smoothstep(0.64, 0.74, n3(q * vec3(16.0, 125.0, 16.0)));
-      h = smoothstep(0.64, 0.70, 0.75 * n3(vec3(q.x * 7.0, q.y * 24.0, q.z * 7.0) + 5.0) + 0.25 * n3(q * 60.0));
-      float foot_ = smoothstep(1.4, 0.1, vP.y - vH.w);
-      h = max(h, smoothstep(0.50, 0.62, 0.55 * foot_ + 0.45 * n3(q * vec3(26.0, 9.0, 26.0))));
-      alb = mix(alb, vec3(0.050, 0.044, 0.040) * (0.6 + 0.8 * n3(q * 90.0)), h * vW.w);
-      alb = mix(alb, vec3(0.10, 0.07, 0.055), 1.0 - vW.w);
+    float broad = n3(q * 3.0), h = 0.5;
+    bool fresh = vT.x > 5.0;  // where an axe has been
+    if (fresh) {
+      float rad = vT.x - 10.0 + 0.012 * (n3(q * 9.0) - 0.5), ring = square(0.5 + 0.5 * sin(rad * 420.0 + 5.0 * n3(q * 4.0))),
+            see = clamp(1.6 - px / 0.006, 0.0, 1.0), heart = smoothstep(0.75, 0.25, rad / max(0.05, 0.25 * vH.y + 0.18)),
+            hack = n3(q * vec3(60.0, 14.0, 60.0));
+      alb = mix(vec3(0.47, 0.325, 0.185), vec3(0.62, 0.475, 0.300), mix(0.5, ring, see) * 0.6 + 0.4 * hack);
+      alb = mix(alb, style == 6 ? vec3(0.40, 0.200, 0.110) : vec3(0.335, 0.210, 0.115), (tall_ ? 0.9 : 0.5) * heart);
+      alb *= (0.82 + 0.30 * n3(q * 140.0)) * (1.0 - 0.40 * ring * see);
+      N = normalize(N + 0.30 * see * (vec3(hack, n3(q * vec3(60.0, 14.0, 60.0) + 7.0), n3(q * vec3(60.0, 14.0, 60.0) + 13.0)) - 0.5));
+      shine = 0.10;
     }
     // bamboo: smooth, with a pale ring under every joint
     else if (style == 7) {
@@ -151,82 +214,101 @@ vec4 broadLit() {
       float spot = step(0.90, rib) * smoothstep(0.30, 0.18, abs(fract(vW.y * 17.0 + floor(vT.y * 14.0) * 0.5) - 0.5));
       alb = mix(alb, vec3(0.58, 0.52, 0.38), spot * seen);
       shine = 0.12;
-    } else {  // oak and the giants: deep fissures; fir: small reddish scales
-      bool fir = style == 6;
-      vec3 id, n = normalize(vN),
-               squash = 1.0 / (tall_               ? vec3(0.085, 1.30, 0.085)
-                               : fir && breed == 2 ? vec3(0.036, 0.130, 0.036)
-                               : fir               ? vec3(0.022, 0.066, 0.022)
-                                                   : vec3(0.034, 0.24, 0.034)),
-               w = barkCells(q, squash);
-      float tall = tall_ ? 0.045 : fir ? 0.005 : 0.020, deepen = clamp(1.7 - px / 0.0035, 0.0, 1.0);
+    } else {
+      int bark = barkOf(style, breed);
+      vec3 n = normalize(vN), q0 = q;
+      float tall = barkDeep(bark, style), deepen = clamp(1.7 - px / (tall_ ? 0.0060 : 0.0035), 0.0, 1.0), id, see = clamp(1.6 - px / 0.010, 0.0, 1.0),
+            damp = clamp((1.0 - PL.clime.x) * 1.1, 0.0, 1.0), skin = style == 4 ? vW.w : 1.0;
       if (deepen > 0.0) {  // the ray goes down into the fissures
         vec3 at, go = inFrame(slideOf(n, V), q), sunny = inFrame(slideOf(n, S), q);
         float down;
         tall *= deepen;
-        RELIEF(10, go, tall, barkPlates(w + at * squash, id))
+        RELIEF(10, go, tall, barkHigh(bark, q + at, id))
         if (dot(n, S) > 0.05) {
-          RELIEFSUN(4, at, sunny, tall, barkPlates(w + at * squash, id)) reliefSun = mix(1.0, reliefSun, deepen);
+          RELIEFSUN(4, at, sunny, tall, barkHigh(bark, q + at, id)) reliefSun = mix(1.0, reliefSun, deepen);
         }
         q += at;
-        w += at * squash;
       }
-      float big = barkPlates(w, id), grain = 0.5, see = clamp(1.6 - px / 0.010, 0.0, 1.0);
-      if (see > 0.0) grain = 0.6 * n3(q * vec3(95.0, 21.0, 95.0)) + 0.4 * n3(q * vec3(210.0, 90.0, 210.0) + 9.0);
+      float big = see > 0.0 ? barkHigh(bark, q, id) : 0.62, grain = 0.5;
+      if (see <= 0.0) id = 0.5;
+      if (see > 0.0) grain = 0.55 * n3(q * vec3(95.0, 21.0, 95.0)) + 0.45 * n3(q * vec3(210.0, 90.0, 210.0) + 9.0);
       h = mix(0.48, big * (0.50 + 0.50 * grain), see);
-      // grey green lichen
-      vec3 low = fir ? vec3(0.054, 0.037, 0.028) : vec3(0.026, 0.021, 0.017),
-           top = fir ? mix(vec3(0.078, 0.053, 0.041), vec3(0.112, 0.088, 0.073), 0.5 * id.x + 0.5 * broad)
-                     : mix(vec3(0.072, 0.062, 0.051), vec3(0.116, 0.106, 0.092), 0.35 * id.x + 0.65 * broad);
-      if (style == 2 && breed == 5) {  // long dead: the bark is off, the wood silver
-        low = vec3(0.060, 0.052, 0.045);
-        top = mix(vec3(0.200, 0.188, 0.172), vec3(0.290, 0.278, 0.260), broad);
-      } else if (style == 2 && breed == 6) {  // a baobab's smooth hide
-        low = vec3(0.110, 0.088, 0.076);
-        top = mix(vec3(0.175, 0.145, 0.128), vec3(0.235, 0.205, 0.185), broad);
-      } else if (style == 2 && breed == 4) {  // a beech is smooth and grey
-        low = vec3(0.090, 0.088, 0.080);
-        top = mix(vec3(0.130, 0.130, 0.120), vec3(0.185, 0.185, 0.172), broad);
-      } else if (style == 6 && breed == 2) {  // a pine: grey plates below, thin orange flakes further up
+      vec3 low = vec3(0.026, 0.021, 0.017), top = mix(vec3(0.072, 0.062, 0.051), vec3(0.128, 0.114, 0.096), 0.45 * id + 0.55 * broad);
+      if (bark == SATIN) {
+        low = vec3(0.060, 0.038, 0.032);
+        top = mix(vec3(0.120, 0.080, 0.068), vec3(0.200, 0.142, 0.118), broad);
+        top = mix(top, vec3(0.330, 0.245, 0.185), 0.65 * smoothstep(0.70, 0.90, big));
+        shine = 0.14;
+      } else if (bark == PAPER) {
+        float foot_ = smoothstep(1.4, 0.1, vP.y - vH.w), black = smoothstep(0.64, 0.70, 0.75 * n3(vec3(q.x * 7.0, q.y * 24.0, q.z * 7.0) + 5.0) + 0.25 * n3(q * 60.0));
+        black = max(black, smoothstep(0.50, 0.62, 0.55 * foot_ + 0.45 * n3(q * vec3(26.0, 9.0, 26.0))));
+        top = mix(vec3(0.44, 0.41, 0.36), vec3(0.64, 0.62, 0.58), 0.6 * broad + 0.4 * n3(q * vec3(9.0, 30.0, 9.0)));
+        // under a lip the bark is new: salmon
+        top = mix(top, vec3(0.50, 0.33, 0.23), 0.75 * see * smoothstep(0.16, 0.02, id));
+        top *= 1.0 - 0.50 * see * smoothstep(0.64, 0.74, n3(q * vec3(16.0, 125.0, 16.0)));
+        top = mix(top, vec3(0.050, 0.044, 0.040) * (0.6 + 0.8 * n3(q * 90.0)), black);
+        top = mix(vec3(0.10, 0.07, 0.055), top, skin);
+        low = top * 0.45;
+        h = mix(1.0, 0.45 + 0.55 * big, see);
+      } else if (bark == SMOOTH) {
+        if (breed == 5) {  // long dead: the bark is off, the wood silver
+          low = vec3(0.060, 0.052, 0.045);
+          top = mix(vec3(0.200, 0.188, 0.172), vec3(0.290, 0.278, 0.260), broad);
+        } else if (breed == 6) {  // a baobab's smooth hide
+          low = vec3(0.110, 0.088, 0.076);
+          top = mix(vec3(0.175, 0.145, 0.128), vec3(0.245, 0.210, 0.188), broad);
+        } else {  // a beech is smooth and grey
+          low = vec3(0.080, 0.078, 0.070);
+          top = mix(vec3(0.130, 0.130, 0.120), vec3(0.195, 0.195, 0.180), broad);
+        }
+      } else if (bark == SCALES) {
+        low = vec3(0.050, 0.033, 0.024);
+        top = mix(vec3(0.078, 0.053, 0.041), vec3(0.122, 0.092, 0.075), 0.5 * id + 0.5 * broad);
+      } else if (bark == PLATED) {  // a pine: grey plates below, thin orange flakes further up
         float high = smoothstep(2.5, 6.0, vP.y - vH.w), flake = n3(q * vec3(26.0, 9.0, 26.0) + 3.0);
-        low = mix(low, vec3(0.085, 0.040, 0.022), high);
-        top = mix(top, mix(vec3(0.190, 0.092, 0.050), vec3(0.265, 0.150, 0.090), 0.5 * id.x + 0.5 * flake), high);
-      }
-      if (tall_) {  // long fibres, cinnamon red where they are fresh, grey where they weathered
-        broad = n3(q * vec3(2.6, 0.16, 2.6) + 9.0);
-        float thread = n3(q * vec3(38.0, 1.6, 38.0));
+        low = mix(vec3(0.050, 0.032, 0.022), vec3(0.085, 0.040, 0.022), high);
+        top = mix(mix(vec3(0.105, 0.072, 0.054), vec3(0.150, 0.118, 0.098), 0.5 * id + 0.5 * broad),
+                  mix(vec3(0.190, 0.092, 0.050), vec3(0.265, 0.150, 0.090), 0.5 * id + 0.5 * flake), high);
+      } else if (bark == FIBROUS) {  // cinnamon red where it is fresh, grey where it weathered
         low = vec3(0.034, 0.016, 0.010);
-        top = mix(mix(vec3(0.120, 0.056, 0.032), vec3(0.185, 0.098, 0.062), 0.5 * id.x + 0.5 * thread), vec3(0.128, 0.092, 0.072),
-                  0.8 * smoothstep(0.45, 0.80, broad));
-      }
-      alb = mix(low, top, h) * (0.80 + 0.40 * mix(0.5, grain, see));
-      alb = mix(alb, vec3(0.150, 0.165, 0.130), (tall_ ? 0.10 : 0.35) * smoothstep(0.58, 0.72, n3(q * 5.0 + 60.0)) * h);
-      open *= mix(1.0, 0.40 + 0.60 * big, see);
+        top = mix(mix(vec3(0.120, 0.056, 0.032), vec3(0.190, 0.100, 0.062), id), vec3(0.128, 0.092, 0.072),
+                  0.8 * smoothstep(0.45, 0.80, n3(q * vec3(2.6, 0.16, 2.6) + 9.0)));
+      } else if (style == 1) top = mix(vec3(0.098, 0.086, 0.074), vec3(0.158, 0.142, 0.124), 0.45 * id + 0.55 * broad);  // a maple is paler
+      // no two trees are quite the same brown
+      top *= mix(vec3(0.86, 0.90, 0.95), vec3(1.14, 1.06, 0.96), fract(vH.x * 7.3 + vH.y * 3.1));
+      if (see > 0.0 && bark != FIBROUS) {
+        vec3 crust;
+        float k = lichenAt(q0, clamp(1.5 - px / 0.0015, 0.0, 1.0), damp * (0.30 + 0.35 * n3(q0 * 1.3 + 60.0)) * (bark == PAPER ? 0.45 : 1.0), big, crust) * see;
+        top = mix(top, crust, 0.85 * k);
+        low = mix(low, crust * 0.45, 0.5 * k);
+      } else top = mix(top, vec3(0.150, 0.165, 0.130), (tall_ ? 0.10 : 0.30) * damp * smoothstep(0.58, 0.72, n3(q * 5.0 + 60.0)));
+      alb = mix(low, top, clamp(h * 1.25, 0.0, 1.0)) * (0.80 + 0.40 * mix(0.5, grain, see));
+      open *= mix(1.0, 0.40 + 0.60 * smoothstep(0.0, 0.8, big), see);
       if (see > 0.0) {
         const float e = 0.0025;
-        vec3 t1 = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), t2 = cross(n, t1), o;
-        vec2 g = vec2(barkPlates(w + inFrame(t1 * e, vW.xyz) * squash, o), barkPlates(w + inFrame(t2 * e, vW.xyz) * squash, o)) -
-                 big;
-        g *= (tall_ ? 0.022 : fir ? 0.005 : 0.013) / e;
+        vec3 t1 = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), t2 = cross(n, t1);
+        float o, here = barkHigh(bark, q, o);
+        vec2 g = vec2(barkHigh(bark, q + inFrame(t1 * e, vW.xyz), o), barkHigh(bark, q + inFrame(t2 * e, vW.xyz), o)) - here;
+        g *= 0.75 * barkDeep(bark, style) / e;
         g *= min(1.0, 1.6 / max(length(g), 1e-4));
         N = normalize(mix(N, normalize(bumped(N, vP, 0.0026 * grain) - t1 * g.x - t2 * g.y), see));
       }
     }
     if (fine > 0.0) alb *= mix(1.0, 0.75 + 0.5 * n3(q * 140.0), fine);
-    if (seen > 0.0 && (style < 2 || style == 4 || style == 7 || style == 8))
+    if (seen > 0.0 && (style == 7 || style == 8))
       N = normalize(N + 0.45 * seen *
                             (vec3(n3(q * vec3(30.0, 9.0, 30.0)), n3(q * vec3(30.0, 9.0, 30.0) + 7.0),
                                   n3(q * vec3(30.0, 9.0, 30.0) + 13.0)) -
                              0.5));
-    if (style != 5 && style != 7 && style != 8 && px < 0.06) {
+    if (!fresh && style != 5 && style != 7 && style != 8 && px < 0.06) {
       // moss: a thick boot round the foot of the trunk, higher up only on the side away from the sun
-      float up = vP.y - vH.w, damp = (1.0 - PL.clime.x) * (1.0 - 0.85 * PL.clime.w) * (style < 2 ? 0.7 : 1.0),
-            boot = smoothstep(1.5, 0.05, up),
+      float up = vW.y, damp = (1.0 - PL.clime.x) * (1.0 - 0.85 * PL.clime.w) * (style < 2 ? 0.8 : 1.0),
+            own = fract(vH.x * 13.7 + vH.y * 5.3), boot = smoothstep(0.7 + 1.9 * own, 0.05, up),
             side = smoothstep(0.0, 0.8, dot(normalize(vN), vec3(0.48, 0.12, 0.87))) * smoothstep(8.0, 2.5, up);
       vec3 x = vec3(vP.x, up, vP.z);
       // where it cannot grow the noise of its edge is not asked for
       float want = damp <= 0.05 ? 0.0
-                                : clamp(damp * (0.85 * boot + 0.62 * side + 0.35 * smoothstep(0.45, 0.95, N.y)) +
+                                : clamp(damp * (0.85 * boot + (0.50 + 0.30 * own) * side + (0.35 + 0.30 * own) * smoothstep(0.35, 0.90, normalize(vN).y)) +
                                             (0.55 * (n3(x * 2.6) - 0.5) + 0.35 * (n3(x * 9.0) - 0.5)) * damp,
                                         0.0, 1.0) *
                                       smoothstep(0.05, 0.2, damp) * smoothstep(0.06, 0.04, px);
@@ -248,6 +330,7 @@ vec4 broadLit() {
     bool found = false;
     int key = int(vW.x * 65535.0);
     vec2 bq = vec2(0.0);
+    float turnA = 0.0;
     if (style == 6) {
       if (foot < 0.42) {
         best = firSpray(u, key, foot, pick);
@@ -291,6 +374,7 @@ vec4 broadLit() {
             pick = h.x;
             in_ = i1;
             bq = q;
+            turnA = a;
             break;
           }
         }
@@ -385,6 +469,16 @@ vec4 broadLit() {
     alb *= 0.86 + 0.28 * rnd;
     if (dot(N, V) < 0.0 && dot(N, vec3(0, 1, 0)) < 0.2) N = normalize(N + 0.6 * V);
     N = normalize(N + 0.35 * (hash3(ivec2(int(pick * 997.0), key), 932) - 0.5));
+    if (style != 6 && flat_ < 1.0 && found) {
+      // a leaf is folded along its rib and wavy at its edge
+      vec2 gx = dFdx(u), gy = dFdy(u);
+      float det = gx.x * gy.y - gx.y * gy.x;
+      if (abs(det) > 1e-12) {
+        vec3 U = normalize((dFdx(vP) * gy.y - dFdy(vP) * gx.y) * sign(det) + 1e-12), Vv = normalize((dFdy(vP) * gx.x - dFdx(vP) * gy.x) * sign(det) + 1e-12);
+        vec3 X = cos(turnA) * U - sin(turnA) * Vv, Y = sin(turnA) * U + cos(turnA) * Vv;
+        N = normalize(N + (1.0 - flat_) * ((bq.x > 0.0 ? 0.42 : -0.42) * X + 0.22 * sin(bq.y * 14.0 + pick * 9.0) * Y));
+      }
+    }
   }
   if (vL.x == 0 && snowy > 0.0) alb = mix(alb, SNOWC * 1.1, smoothstep(0.35, 0.65, N.y + 0.3 * (n3(vP * 12.0) - 0.5)) * snowy);
   vec3 coal = treeBurnt(vL.x == 0 ? -1.0 : rnd, alb, N, thin);

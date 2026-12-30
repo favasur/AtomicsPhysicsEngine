@@ -798,7 +798,7 @@ struct Cave {
 
   // ---- walking
 
-  V walk(V eye, V wish, float dt, float& fall, bool jump, float eyeHeight = 1.7f) const {
+  V walk(V eye, V wish, float dt, float& fall, bool jump, float eyeHeight = 1.7f, float g0 = 9.81f) const {
     V feet{ eye.x, eye.y - eyeHeight, eye.z };
     dt = std::min(dt, 0.1f);
     const float speed = std::sqrt(wish.x * wish.x + wish.z * wish.z);
@@ -825,7 +825,7 @@ struct Cave {
         feet.y = g;
         fall = 0;
       } else {
-        fall = std::min(fall + 9.81f * h, 20.f);
+        fall = std::min(fall + g0 * h, 20.f);
         float y = feet.y - fall * h;
         if (fall < 0 && at({ feet.x, y + eyeHeight, feet.z }) < 0.22f) y = feet.y, fall = 0;  // the head
         if (fall >= 0 && y <= g) y = g, fall = 0;

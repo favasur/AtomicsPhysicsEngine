@@ -26,6 +26,7 @@
 #include <cstring>
 #include <span>
 #include <map>
+#include <set>
 #include <memory>
 #include <semaphore>
 #include <stdexcept>
@@ -77,6 +78,7 @@ namespace beachgame {
 #include "png.h"
 #include "picture.h"
 #include "recorder.h"
+#include "quat.h"
 #include "survival.h"
 #include "survival_lore.inc"
 #include "game.h"
@@ -96,12 +98,16 @@ namespace beachgame {
 #include "survival.inc"
 #include "survival_build.inc"
 #include "survival_home.inc"
+#include "survival_curios.inc"
 #include "survival_play.inc"
 #include "survival_hands.inc"
 #include "survival_cave.inc"
 #include "survival_forge.inc"
 #include "survival_beasts.inc"
 #include "survival_craft.inc"
+#include "wreck.inc"
+#include "felling.inc"
+#include "homestead.inc"
 #include "charts.inc"
 #include "sandbox.inc"
 #include "frame.inc"
@@ -253,9 +259,10 @@ static void showGame(Game* g) {
   game = g;
   ticketChar = [](WPARAM w) { if (game && game->ticket.open) game->ticketInput((wchar_t)w, false); };
   ticketKey = [](WPARAM w) {
-    if (!game || !game->ticket.open) return;
+    if (!game || !game->ticket.open) return false;
     if (w == VK_ESCAPE) game->ticketInput(27, false);
     else if (w == VK_RETURN && (GetKeyState(VK_CONTROL) < 0)) game->ticketInput(13, true);
+    return true;  // the ticket box owns the keyboard until it closes
   };
   editing = menuOpen = false;
   ready = true;
@@ -327,7 +334,7 @@ static void loading(int done, int all) {
   ReleaseDC(hwnd, dc);
 }
 
-bool wild() { return planet::wild; }
+bool wild() { return made && made->plays(); }
 
 void setSeed(uint32_t seed) { planet::worldSeed = seed; }
 
@@ -378,7 +385,7 @@ bool enter(HWND engineWindow, const std::wstring& docsDir, bool test, bool chang
       return false;
     }
   }
-  g->mode(survival);
+  g->mode(survival, !survival && planet::wild && !g->plays());  // Sandbox goes on in the world where you left it
   showGame(g);
   return true;
 }
@@ -415,7 +422,8 @@ void leave() {
   mouseTo(parent);
   ready = false;
   game = nullptr;
-  ticketChar = ticketKey = nullptr;
+  ticketChar = nullptr;
+  ticketKey = nullptr;
 }
 
 void resize() {
@@ -615,6 +623,9 @@ bool frame() {
 #include "ice_test.inc"
 #include "moon_test.inc"
 #include "world_test.inc"
+#include "space_test.inc"
+#include "homestead_test.inc"
+#include "felling_test.inc"
 #include "survival_test.inc"
 #include "begin_test.inc"
 #include "props_test.inc"

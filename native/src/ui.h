@@ -51,6 +51,11 @@ inline GLuint compileProgram(const char* vs, const char* fs, std::string& err) {
 }
 #endif
 
+// what the menus are made of (beach/shaders/uimatter.glsl), as words for the start menu's shader
+inline const char* const UI_MATTER =
+#include "../obj/uimatter.inc"
+    ;
+
 struct UI {
   GLuint prog = 0, vao = 0, vbo = 0, fontTex = 0;
   // ui.vert and ui.frag know this size too
@@ -118,7 +123,7 @@ struct UI {
 
   static constexpr Col ACCENT{ 0.957f, 0.757f, 0.404f }, WHITE{ 0.953f, 0.961f, 0.933f }, SOFT{ 0.718f, 0.796f, 0.796f },
       GLASS{ 0.035f, 0.094f, 0.118f }, SHELF{ 0.086f, 0.192f, 0.227f }, RAISED{ 0.133f, 0.267f, 0.310f },
-      LINE{ 0.200f, 0.337f, 0.373f }, INK{ 0.055f, 0.090f, 0.098f }, FERN{ 0.612f, 0.796f, 0.420f },
+      LINE{ 0.200f, 0.337f, 0.373f }, INK{ 0.035f, 0.040f, 0.036f }, FERN{ 0.612f, 0.796f, 0.420f },
       CORAL{ 1.0f, 0.612f, 0.561f };
 
   enum Font { BODY, SUB, HEAD, TITLE, FONTS };
@@ -164,7 +169,7 @@ struct UI {
 
   struct Tile {
     int x, y, n;
-  } icon[ICONS], disc[CORNERS], ring[CORNERS];
+  } icon[ICONS], disc[CORNERS], ring[CORNERS], power[64];  // power: a sign for every power of the sandbox (power_signs.h)
 
   int dots(float v) const { return std::max(1, (int)std::lround(v * scale)); }
 
@@ -185,7 +190,7 @@ struct UI {
     SetTextColor(dc, RGB(255, 255, 255));
     memset(bits, 0, (size_t)atlasW * atlasH * 4);
     const int size[FONTS] = { 16, 20, 30, 104 }, weight[FONTS] = { FW_NORMAL, FW_SEMIBOLD, FW_SEMIBOLD, FW_BOLD };
-    int x = 2, y = 2;
+    int x = 2, y = 2, besideX = 2, besideY = 2;
     for (int f = 0; f < FONTS; f++) {
       auto make = [&](const char* name) {
         return CreateFontA(-dots((float)size[f]), 0, 0, 0, weight[f], 0, 0, 0, ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -224,6 +229,7 @@ struct UI {
                             (int)sz.cx };
         x += sz.cx + 3;
       }
+      if (f == TITLE) besideX = x + 4, besideY = y;
       x = 2;
       y += tm.tmHeight + 2;
       SelectObject(dc, old);
@@ -237,9 +243,13 @@ struct UI {
     DeleteObject(bmp);
     DeleteDC(dc);
     corners(a, x, y);
+    // beside the seven letters of the title there is room for them
+    powerSigns(a, besideX, besideY, y);
     a[0] = 255;  // solid texel at (0,0) for untextured quads
     return a;
   }
+
+#include "../beach/power_signs.h"
 
   // corners and signs, worked out from distances
   void corners(std::vector<uint8_t>& a, int x, int y) {
@@ -476,10 +486,16 @@ struct UI {
     const char* vs = R"(#version 450
 layout(location=0) in vec2 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aC; uniform vec2 uScreen; out vec2 vUV; out vec4 vC;
 void main(){ vUV = aUV; vC = aC; gl_Position = vec4(aP.x/uScreen.x*2.0-1.0, 1.0-aP.y/uScreen.y*2.0, 0.0, 1.0); })";
-    const char* fs = R"(#version 450
+    const std::string all = std::string("#version 450\n") + UI_MATTER + R"(
 in vec2 vUV; in vec4 vC; uniform sampler2D uTex, uBack[8]; out vec4 o;
 void main(){
   vec2 dx = dFdx(vUV), dy = dFdy(vUV);
+  if (vUV.y < -4.0) {
+    o = uiMatter(int(vC.r), min(fract(vC.r) * 1.02, 1.0), vec2(vUV.x * 2048.0, vUV.y * 1024.0 + 16384.0), vec2(mod(vC.g, 4096.0), vC.b),
+                 floor(vC.g / 4096.0), max(abs(dx.x) * 2048.0, 1e-3));
+    o.a *= vC.a;
+    return;
+  }
   if (vUV.x >= 2.0) {
     int k = min(int(vUV.x * 0.5) - 1, 7);
     vec2 t = vUV - vec2(2 + 2 * k, 0);
@@ -496,6 +512,7 @@ void main(){
   } else o = vec4(vC.rgb, vC.a*textureLod(uTex, vUV, 0.0).r);
 })";
     std::string err;
+    const char* fs = all.c_str();
     prog = compileProgram(vs, fs, err);
     glGenVertexArrays(1, &vao);
     glGenBuffers(1, &vbo);
@@ -604,6 +621,12 @@ void main(){
   }
 
   // signs are 24 units wide and high
+  void powerSign(int k, float x, float y, Col c, float a = 1) {
+    if (k < 0 || k >= 64 || !power[k].n) return;
+    const float q[4] = { c.r, c.g, c.b, a };
+    sheet(power[k], std::round(x * scale), std::round(y * scale), false, false, q);
+  }
+
   void sign(Icon i, float x, float y, Col c, float a = 1) {
     const float q[4] = { c.r, c.g, c.b, a };
     sheet(icon[i], std::round(x * scale), std::round(y * scale), false, false, q);
@@ -646,11 +669,26 @@ void main(){
     for (int i = 0; i < 4; i++) sheet(disc[k], i & 1 ? X : X - n, i & 2 ? Y : Y - n, i & 1, i & 2, q);
   }
 
-  // whatever lies over the picture
-  void glass(float x, float y, float w, float h, float a = 0.93f) {
-    round(x, y, w, h, GLASS, a, LARGE);
-    edge(x, y, w, h, LINE, 0.8f, LARGE);
+  // SLAB: a page, PLATE: a smaller one with a thin frame, WELL: a part that lies deeper, KEY: to be pressed, SAND: chosen,
+  // GROOVE: what something slides or stands in, RULE: a line, BEAD: the knob of a slider
+  enum Matter { SLAB, PLATE, WELL, KEY, SAND, GROOVE, RULE, BEAD, GLOBE };  // GLOBE and on: the worlds, see uimatter.glsl
+
+  // one shape of stone, sand or bronze. heat: 0 to 1, lit by the mouse. seed: 0 to 63, so that no two keys look the same
+  void matter(float x, float y, float w, float h, Matter k, float heat = 0, float a = 1, int seed = -1) {
+    if (w <= 0 || h <= 0) return;
+    const float room = k == SLAB ? 26.f : k == PLATE ? 14.f : k == KEY || k == SAND || k == BEAD ? 5.f : 0.f;  // for its shadow
+    if (seed < 0) seed = int(w * 7 + h * 13);
+    // on whole dots, or its edges blur
+    const float X = std::round(x * scale), Y = std::round(y * scale), R = std::ceil(room * scale), q = 1 / scale,
+                W = std::round((x + w) * scale) - X, H = std::round((y + h) * scale) - Y,
+                c[4] = { (float)k + std::clamp(heat, 0.f, 0.98f), W * q + 4096.f * (seed & 63), H * q, a };
+    quad(X - R, Y - R, X + W + R, Y + H + R, -R * q / 2048, (-R * q - 16384) / 1024, (W + R) * q / 2048, ((H + R) * q - 16384) / 1024, c);
   }
+
+  static int seedOf(uintptr_t id) { return int((id * 2654435761u >> 7) & 63); }
+
+  // whatever lies over the picture
+  void glass(float x, float y, float w, float h, float a = 0.93f) { matter(x, y, w, h, PLATE, 0, std::min(1.f, a + 0.05f), 11); }
 
   // a line of news over the game
   void chip(float x, float y, float w, float h, float a = 0.6f) { round(x, y, w, h, GLASS, std::min(1.f, a + 0.14f)); }
@@ -805,11 +843,12 @@ void main(){
   };
 
   void pageBegin(const Page& p, const char* title, int scroll) {
-    glass((float)p.x, (float)p.y, (float)p.w, (float)p.h, 0.945f);
+    matter((float)p.x, (float)p.y, (float)p.w, (float)p.h, SLAB, 0, 1, 5);
     if (over((float)p.x, (float)p.y, (float)p.w, (float)p.h)) wantsMouse = true;
-    // the rail is a shade darker
-    round((float)p.x + 1, (float)p.y + 1, p.rail - 1.f, p.h - 2.f, INK, 0.55f, LARGE);
-    text((float)p.left(), p.y + 22.f, title, WHITE, 1, 2);
+    // the rail lies deeper in the stone
+    matter(p.x + 12.f, p.y + 12.f, p.rail - 10.f, p.h - 24.f, WELL, 0, 1, 23);
+    carved((float)p.left(), p.y + 24.f, title);
+    matter((float)p.left(), p.y + Page::HEAD - 7.f, (float)p.wide(), 5, RULE);
     clipped = true;
     clipX0 = p.left() - 14.f;
     clipX1 = p.x + p.w - 16.f;
@@ -821,14 +860,21 @@ void main(){
     cy = p.y + Page::HEAD + 2 - scroll;
   }
 
+  // a title cut into the stone: dark above, a lit edge below
+  void carved(float x, float y, const char* s, Col c = WHITE, float big = 2) {
+    text(x, y - 1.2f, s, { 0, 0.012f, 0.018f }, 0.9f, big);
+    text(x, y + 1, s, { 0.45f, 0.60f, 0.62f }, 0.25f, big);
+    text(x, y, s, c, 1, big);
+  }
+
   // else_: what stands below while the mouse is over nothing
   void pageEnd(const Page& p, int& scroll, const char* else_) {
     clipped = false;
     scrolled(p.x + p.w - 14, p.y + Page::HEAD, p.y + p.h - Page::FOOT, over((float)p.x, (float)p.y, (float)p.w, (float)p.h),
              scroll);
     const float y = float(p.y + p.h - Page::FOOT);
-    rect((float)p.left(), y + 6, (float)p.wide(), 1, LINE, 0.8f);
-    paragraph(p.left(), (int)y + 16, p.wide(), tip.empty() ? else_ : tip.c_str(), tip.empty() ? SOFT : WHITE);
+    matter((float)p.left(), y + 4, (float)p.wide(), 5, RULE);
+    paragraph(p.left(), (int)y + 15, p.wide(), tip.empty() ? else_ : tip.c_str(), tip.empty() ? SOFT : WHITE);
   }
 
   // one entry of the rail
@@ -840,8 +886,8 @@ void main(){
     bool clicked = false;
     if (here && mPressed) active = id;
     if (here && mReleased && active == id) clicked = true;
-    if (on) round(x, y, (float)w, (float)h, ACCENT);
-    else if (g > 0.01f) round(x, y, (float)w, (float)h, RAISED, 0.75f * g);
+    if (on) matter(x, y, (float)w, (float)h, SAND, 0, 1, seedOf(id));
+    else if (g > 0.01f) matter(x, y, (float)w, (float)h, KEY, g, g, seedOf(id));
     const Col c = on ? INK : mix(SOFT, WHITE, g);
     sign(pic, x + 10, y + (h - 24) / 2.f, c);
     text(x + 44, y + (h - lineH + 3) / 2.f, name, c);
@@ -911,12 +957,40 @@ void main(){
     if (h && mReleased && active == id) clicked = true;
     const bool down = h && mDown && active == id;
     const float g = ease(id, h), x = (float)cx, y = (float)cy + (down ? 1 : 0), tx = x + std::max(6, (bw - full) / 2);
-    const Col fill = primary ? mix(ACCENT, WHITE, 0.30f * g) : mix(SHELF, RAISED, g), ink = primary ? INK : mix(WHITE, WHITE, g);
-    round(x, y, (float)bw, (float)bh, down ? mix(fill, INK, 0.25f) : fill, primary ? 1.f : 0.96f);
-    if (!primary) edge(x, y, (float)bw, (float)bh, mix(LINE, ACCENT, g), 0.5f + 0.5f * g);
+    const Col ink = primary ? INK : WHITE;
+    matter(x, y, (float)bw, (float)bh, primary ? SAND : KEY, down ? 0 : g, 1, seedOf((uintptr_t)s));
+    if (down) round(x, y, (float)bw, (float)bh, INK, 0.30f);
     if (pic >= 0) sign((Icon)pic, tx - 4, y + (bh - 24) / 2, ink);
     text(tx + full - tw, y + (bh - (tall > 40 ? high[SUB] : lineH - 3)) / 2, s, ink, 1, size);
     cx += bw + 8;
+    return clicked;
+  }
+
+  // a wide key for a place to go to: its globe, its name, a line about it. True when it was clicked
+  bool placeKey(const char* name, const char* what, int globe, bool now) {
+    const float x = (float)cx, y = (float)cy, w = (float)cw, h = 68;
+    const bool here = over(x, y, w, h);
+    const float g = ease(0x91a0u + globe, here);
+    matter(x, y, w, h, now ? SAND : KEY, g, 1, 11 + globe * 5);
+    matter(x + 10, y + 4, 60, 60, Matter(GLOBE + globe), g);
+    text(x + 86, y + 12, name, now ? INK : WHITE, 1, 1.15f);
+    text(x + 86, y + 38, what, now ? INK : SOFT);
+    if (now) text(x + w - textW("You are here") - 18, y + 14, "You are here", INK);
+    cy += (int)h + 8;
+    return here && mPressed;
+  }
+
+  // a key with a power's sign on the left
+  bool powerKey(const char* s, int which, float x, float y, float w, float h, bool on) {
+    const uintptr_t id = (uintptr_t)s ^ 0x5e1;
+    const bool here = over(x, y, w, h);
+    if (here && mPressed) active = id;
+    const bool clicked = here && mReleased && active == id, down = here && mDown && active == id;
+    const float g = ease(id, here), Y = y + (down ? 1 : 0);
+    matter(x, Y, w, h, on ? SAND : KEY, down ? 0 : g, 1, seedOf((uintptr_t)which * 977 + 5));
+    const Col c = on ? INK : mix({ 0.86f, 0.89f, 0.85f }, WHITE, g);
+    powerSign(which, x + 9, Y + (h - 24) / 2, on ? INK : mix(ACCENT, WHITE, 0.35f * g));
+    text(x + 40, Y + (h - lineH + 3) / 2, s, c);
     return clicked;
   }
 
@@ -958,10 +1032,9 @@ void main(){
       }
     }
     const float t = std::clamp(float((v - a) / (b - a)), 0.f, 1.f), kx = x + sw * t, g = ease(id, h || active == id);
-    rect((float)x, m - 3, (float)sw, 6, LINE);
-    rect((float)x, m - 3, sw * t, 6, ACCENT);
-    if (g > 0.02f) sign(GLOW, kx - 20, m - 20, ACCENT, g);
-    ball(kx, m, KNOB, mix(ACCENT, WHITE, 0.55f + 0.45f * g));
+    matter(x - 5.f, m - 6, sw + 10.f, 12, GROOVE, 0.5f * g, 1, 3);
+    if (sw * t > 1) rect((float)x, m - 2, sw * t, 4, mix(ACCENT, WHITE, 0.25f * g));
+    matter(kx - 9, m - 9, 18, 18, BEAD, g, 1, 7);
     char buf[64];
     snprintf(buf, sizeof buf, fmt, v);
     text(float(cx + cw - textW(buf)), m - (lineH - 3) * 0.5f, buf, WHITE);
@@ -982,8 +1055,9 @@ void main(){
     const bool h = row(name, m), clicked = h && mPressed;
     if (clicked) v = !v;
     const float x = float(cx + std::max(labelW, textW(name) + 10)), g = ease((uintptr_t)name ^ 0x5a, v);
-    round(x, m - 11, 42, 22, mix(LINE, ACCENT, g), 1, PILL);
-    ball(x + 11 + 20 * g, m, KNOB, mix(SOFT, INK, g));
+    matter(x, m - 11, 44, 22, GROOVE, 0, 1, 9);
+    if (g > 0.01f) matter(x + 2, m - 9, 40, 18, SAND, 0, g, 9);
+    matter(x + 3 + 20 * g, m - 9, 18, 18, BEAD, 0.3f * g, 1, 2);
     text(x + 54, m - (lineH - 3) * 0.5f, v ? "On" : "Off", v ? WHITE : SOFT);
     cy += rowH;
     return clicked;
@@ -993,8 +1067,7 @@ void main(){
   bool box(float x, float m, float w, bool lit) {
     const float h = std::min(32.f, rowH - 4.f);
     const bool here = over(x, m - h / 2, w, h);
-    round(x, m - h / 2, w, h, mix(SHELF, RAISED, here ? 0.7f : 0.f), 0.96f);
-    edge(x, m - h / 2, w, h, here || lit ? ACCENT : LINE, here || lit ? 0.9f : 0.7f);
+    matter(x, m - h / 2, w, h, GROOVE, here || lit ? 0.9f : 0, 1, 31);
     return here;
   }
 
@@ -1021,13 +1094,13 @@ void main(){
   int segments(const char* const* names, int n, int now) {
     const float w = float(cw) / n, h = lineH + 15.f, x = (float)cx, y = (float)cy;
     int go = -1;
-    round(x, y, (float)cw, h, INK, 0.75f);
+    matter(x, y, (float)cw, h, GROOVE, 0, 1, 13);
     for (int k = 0; k < n; k++) {
       const float X = x + w * k;
       const bool here = over(X, y, w, h);
       const float g = ease((uintptr_t)names[k] ^ 0x991, here);
-      if (k == now) round(X + 3, y + 3, w - 6, h - 6, ACCENT);
-      else if (g > 0.01f) round(X + 3, y + 3, w - 6, h - 6, RAISED, g);
+      if (k == now) matter(X + 3, y + 3, w - 6, h - 6, SAND, 0, 1, 17 + k);
+      else if (g > 0.01f) matter(X + 3, y + 3, w - 6, h - 6, KEY, g, g, 17 + k);
       text(X + (w - textW(names[k])) / 2, y + (h - lineH + 3) / 2, names[k], k == now ? INK : mix(SOFT, WHITE, 0.4f + 0.6f * g));
       if (here && mPressed) go = k;
     }
@@ -1047,7 +1120,7 @@ void main(){
     if (on && press) open = !open;
     cy += rowH;
     if (!open || on && press) return false;
-    round(x, (float)cy, w, h * opts.size(), INK, 0.95f);
+    matter(x, (float)cy, w, h * opts.size(), GROOVE, 0, 1, 40);
     for (int i = 0; i < (int)opts.size(); i++) {
       const bool here = over(x, (float)cy, w, h);
       if (here) round(x + 2, (float)cy, w - 4, h, RAISED);

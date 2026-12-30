@@ -20,13 +20,19 @@ static std::wstring planetStem() {
   return b;
 }
 
+static std::wstring zaluskiaStem();  // homestead.inc
+
 // from one game to the other. The world you leave is saved
-void Game::mode(bool survival) {
+void Game::mode(bool survival, bool zaluskia) {
+  const bool small_ = survival || zaluskia;
   static uint32_t seedWas = 0;
   static double radiusWas = planet::RPLANET;
   const uint32_t seed = planet::worldSeed;
   const double rad = set_.v[Settings::WORLD_RADIUS] * 1000;
-  if (survival == planet::wild && seed == seedWas && (survival || rad == radiusWas)) return;
+  if (survival == plays() && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {
+    if (!surv) makeGuest();
+    return;
+  }
   seedWas = seed;
   radiusWas = rad;
   const bool had = beach.world && beach.vk;
@@ -36,31 +42,33 @@ void Game::mode(bool survival) {
   const planet::D3 sun0 = W.sun0;
   W = planet::World();
   W.sun0 = sun0;
-  if (survival) planet::survive();
+  playing_ = false;
+  if (small_) planet::survive();
   else {
     planet::radius = rad;
     planet::thrive();
   }
   for (Lost& l : lost) l = {};
-  if (!testing) W.load(docs + L"\\..\\saves\\" + (survival ? survivalStem() : planetStem()) + L".bin");
+  if (!testing) W.load(docs + L"\\..\\saves\\" + (survival ? survivalStem() : zaluskia ? zaluskiaStem() : planetStem()) + L".bin");
   seat = -1;
   mapOpen = beach.indoors = false;
-  if (!survival && surv) {
-    delete surv;
-    surv = nullptr;
-  }
+  delete surv;
+  surv = nullptr;
   if (survival) {
     surv = new Survival;
+    playing_ = true;
     if (!testing) surv->load(survivalFile());
+  } else makeGuest();
+  if (small_) {
     planet::cleared = [](planet::D3 n) { return clearedBy && clearedBy->cleared(n); };
     clearedBy = surv;
   } else clearedBy = nullptr;
   // the numbers of another body, even if its name is the same
   planet::body = -1;
   goTo(0);
-  beach.cave_ = surv ? &surv->cave_ : nullptr;
-  if (survival && beach.vk) beach.makeSurvival();
-  if (survival) startSurvival();
+  beach.cave_ = small_ ? &surv->cave_ : nullptr;
+  if (small_ && beach.vk) beach.makeSurvival();
+  if (small_) startSurvival();
   else startPlanet();
   beach.world = &W;
 }
@@ -107,12 +115,12 @@ void Game::startSurvival() {
 std::wstring Game::survivalFile() const { return testing ? L"" : docs + L"\\..\\saves\\" + survivalStem() + L".txt"; }
 
 void Game::saveSurvival() {
-  if (!surv || !planet::wild) return;
+  if (!surv) return;
   settleFalls();
   surv->at = under();
   surv->atYaw = yaw;
   if (surv->inCave) surv->digs[surv->caveIs] = surv->cave_.edits();
-  surv->save(survivalFile());
+  surv->save(plays() ? survivalFile() : guestFile());
 }
 
 // ---- where things are

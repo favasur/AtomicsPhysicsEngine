@@ -18,7 +18,7 @@ void kindBounds(int kind, float pose, out vec3 low, out vec3 high) {
   else if (kind == HK_PLANKBED) low = vec3(-0.66, 0.0, -1.12), high = vec3(0.66, 1.06, 1.10);
   else if (kind == HK_HEARTH) low = vec3(-0.86, 0.0, -0.36), high = vec3(0.86, 1.46, 0.62);
   else if (kind == HK_CHIMNEY) low = vec3(-0.44, -0.02, -0.36), high = vec3(0.44, 1.64, 0.36);
-  else if (kind == HK_HANGLAMP) low = vec3(-0.15, -0.80, -0.15), high = vec3(0.15, 0.01, 0.15);
+  else if (kind == HK_HANGLAMP) low = vec3(-0.15, -0.80, pose > 0.5 ? -0.44 : -0.15), high = vec3(0.15, 0.05, 0.15);
   else if (kind == HK_CANDLE) low = vec3(-0.11, 0.0, -0.11), high = vec3(0.13, 0.30, 0.11);
   else if (kind == HK_COOKPOT) low = vec3(-0.25, 0.0, -0.25), high = vec3(0.25, 0.62, 0.25);
   else if (kind == HK_DRYLINE) low = vec3(-1.02, -0.52, -0.01), high = vec3(1.02, 0.10, 0.34);
@@ -314,13 +314,13 @@ void hearth(vec3 p, float seed) {
   put(max(boxTo(p - vec3(0.0, 0.0, -0.02), vec3(0.70, 1.0, 0.27), 0.02), -hole + 0.02) * 0.8, MT_MORTAR, vec3(1.0, 0.0, 0.0), 0.0, 0.2);
   // the lintel stone, the mantel shelf of a hewn log
   vec3 l = p - vec3(0.0, 0.735, 0.27);
-  float lintel = cobble(l, vec3(0.53, 0.085, 0.085), vec3(0.6, 0.3, 0.7)) + 0.018 * (n3(p * 11.0) - 0.5);
+  float lintel = cobble(l, vec3(0.53, 0.085, 0.085), vec3(0.6, 0.3, 0.7)) + knapped(p, 9.0);
   put(lintel * 0.8, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, 1.3);
   beam(p, vec3(0.0, 1.025, 0.21), vec3(0.83, 0.038, 0.175), vec3(1.0, 0.0, 0.0), MT_SPLIT, seed + 1.0);
   beam(vec3(abs(p.x), p.yz), vec3(0.60, 0.955, 0.33), vec3(0.035, 0.045, 0.045), vec3(0.0, 0.0, 1.0), MT_SPLIT, seed + 2.0);
   // the hearth stone
   float slab = boxTo(p - vec3(0.0, 0.045, 0.20), vec3(0.66, 0.050, 0.39), 0.022);
-  if (slab < 0.05) slab += 0.016 * (n3(p * 10.0 + seed) - 0.5) + 0.008 * gearJoint(p.x + 0.1 * p.z, 0.44);
+  if (slab < 0.05) slab += knapped(p + seed, 10.0) + 0.008 * gearJoint(p.x + 0.1 * p.z, 0.44);
   put(slab * 0.8, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, 1.1);
   // soot behind, ash, coals and three logs
   put(max(boxTo(p - vec3(0.0, 0.38, -0.215), vec3(0.43, 0.30, 0.016), 0.002), -0.24 - p.z), MT_COAL, vec3(0.0, 1.0, 0.0), 0.0, 2.0);
@@ -959,7 +959,14 @@ float kindDist(int kind, vec3 p, float seed, float pose) {
   else if (kind == HK_PLANKBED) plankBed(p, seed);
   else if (kind == HK_HEARTH) hearth(p, seed);
   else if (kind == HK_CHIMNEY) chimney(p, seed, pose);
-  else if (kind == HK_HANGLAMP) hangLamp(p, seed);
+  else if (kind == HK_HANGLAMP) {
+    hangLamp(p, seed);
+    if (pose > 0.5) {  // its arm, from the post it is tied to
+      pole(p, vec3(0.0, 0.015, -0.42), vec3(0.0, 0.015, 0.09), 0.022, MT_BARK, seed);
+      pole(p, vec3(0.0, -0.30, -0.33), vec3(0.0, 0.0, -0.06), 0.014, MT_BARK, seed + 1.0);
+      lash(p, vec3(0.0, 0.015, -0.33), vec3(0.0, 0.0, 1.0), 0.030, 0.030);
+    }
+  }
   else if (kind == HK_CANDLE) candlePot(p, seed);
   else if (kind == HK_COOKPOT) cookPot(p, seed, pose);
   else if (kind == HK_DRYLINE) dryLine(p, seed, pose);

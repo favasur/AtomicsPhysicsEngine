@@ -184,6 +184,9 @@ struct Beach {
   int bareN = 0;
   float floors[48][4] = {};  // survival: the same under what you built
   int floorN = 0;
+  float rockList[48][4] = {};  // loose rocks in the sky (space.inc)
+  int rockN = 0;
+  float entryGlow = 0;  // how hot the air in front of you is, 0 to 1
   planet::Gpu pg{};
   bool turned = false;  // this frame you walked onto the next chart
   Globals last{};  // for flush()
@@ -244,10 +247,16 @@ struct Beach {
   }
 
   // only when somebody plays it
+  // the things that stand about; and with the caves and the crafting pictures of the survival game
+  void makeGear() {
+    if (!GEAR[0].b)
+      for (auto& x : GEAR) x = vk->buffer(160 + 48 * THINGS, false);
+  }
+
   void makeSurvival() {
+    makeGear();
     if (CAVE.b) return;
     const VkDeviceSize cells = (16 + (VkDeviceSize)CAVEX * CAVEY * CAVEZ / 2) * 4;
-    for (auto& x : GEAR) x = vk->buffer(160 + 48 * THINGS, false);
     for (auto& x : caveStage) x = vk->buffer(cells, false);
     CAVE = vk->buffer(cells + (Crafting::MANY * (VkDeviceSize)Crafting::ONE + Crafting::BOARD) * 4, true);
   }

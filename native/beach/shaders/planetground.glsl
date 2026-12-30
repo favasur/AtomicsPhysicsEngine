@@ -85,8 +85,11 @@ vec3 placeAt(vec2 p, float y) {
   vec2 d = p - pc.g.cam.xz;
   float r = length(d), t = r / PL.R;
   if (r < 1.0) return vec3(p.x, y, p.y);
-  float rho = PL.R + y - PL.sea, h = sin(0.5 * t);
-  return pc.g.cam + vec3(d.x / r * rho * sin(t), y - pc.g.cam.y - 2.0 * rho * h * h, d.y / r * rho * sin(t));
+  // High ground is wider than the chart says, but what stands near you is placed by the chart. So the widening comes on slowly: on
+  // a rock that is a third higher than its chart, all of it at once tore the ground open in a ring round your feet
+  float rho = PL.R + y - PL.sea, h = sin(0.5 * t),
+        out_ = mix(PL.R, rho, smoothstep(1.0, min(40.0, 0.7 * PL.R), r)) * sin(t) / r;
+  return pc.g.cam + vec3(d.x * out_, y - pc.g.cam.y - 2.0 * rho * h * h, d.y * out_);
 }
 
 // y: height over the sea, g: its slope per radius; m, mg: the same without the small bumps. near: how close a river is (1 at its
@@ -142,6 +145,8 @@ float fallWater(vec2 uv) {
 #define LUNA (PL.falls.w >= 1)
 #define AIRLESS (PL.falls.w == 1)
 #define VOXEL (PL.falls.w >= 2)
+// a loose rock (planet.h, Loose): 2 an asteroid, 3 a piece of the planet, 4 a piece of the moon
+#define ROCKY (PL.ices.w >= 2)
 #define VOXFN
 #include "voxland.glsl"
 // radius, and how far the ground lies above it, so that nothing is ever below the level the sea would have
@@ -161,6 +166,8 @@ float rise(float a, float b, float x, out float d) {
   return t * t * (3.0 - 2.0 * t);
 }
 
+float eBall = RMOON;  // the radius of the ball that craters() digs into
+
 vec4 craters(ivec3 I, vec3 q, float f, uint seed) {
   vec3 b = floor(q - 0.5), u = q - b;
   ivec3 i = I + ivec3(b);
@@ -176,7 +183,7 @@ vec4 craters(ivec3 I, vec3 q, float f, uint seed) {
           s = dot(d, d) / (rr * rr);
     if (s >= 2.56) continue;
     // a bowl, a sharp rim, rubble that thins out; in the middle of a large one a peak
-    float rad = rr * RMOON / f, big = smoothstep(400.0, 3000.0, rad), D = mix(0.28, 0.13, big), p, e;
+    float rad = rr * eBall / f, big = smoothstep(400.0, 3000.0, rad), D = mix(0.28, 0.13, big), p, e;
     if (s < 1.0) {
       float k = 0.07 * big * exp(-28.0 * s);
       p = (D + 0.06) * s - D + k;
@@ -220,6 +227,7 @@ const vec4 GREATS[GREAT] =
            vec4(0.6032677, -0.5634746, -0.5644151, 0.1924290), vec4(0.0128231, -0.6665674, 0.7453344, 0.0441640),
            vec4(-0.5661709, -0.8124997, -0.1389057, 0.0914826), vec4(0.3675535, -0.9190331, -0.1424172, 0.0315457));
 float eRay = 0.0;
+vec3 eDlRock = vec3(0.0);  // where rockAt looked last
 
 vec4 greatCraters(bool ball, vec3 a, float foot) {
   vec4 r = vec4(0.0);
@@ -263,6 +271,82 @@ vec4 greatCraters(bool ball, vec3 a, float foot) {
 }
 
 vec4 moonNoise(bool ball, int k, vec3 a) { return ball ? latNoise(ivec3(0), a * MF[k], MF[k], OSEED[k]) : planetNoise(k, a); }
+
+// How far a loose rock is from being a ball, in its radii, and its slope (rockShape in planet.h)
+vec4 rockShape(bool ball, vec3 a, uint seed, int n) {
+  vec4 y = vec4(0.18, 0.0, 0.0, 0.0);
+  const float A[3] = float[](0.20, 0.085, 0.026);
+  for (int k = 0; k < 3 && k < n; k++) y += A[k] * (ball ? latNoise(ivec3(0), a * MF[k], MF[k], OSEED[k] ^ seed) : planetNoise(k, a));
+  return y;
+}
+
+const float ROCKTOP = 0.36;
+
+// what a loose rock is made of. n: the place on it, tiny: the finest noise there, heat: how much of the fire that broke it is left.
+// A piece of a world has a side that was its skin, and broken sides that show the layers it had inside; w of the result is the light
+// of the melt in its cracks
+vec4 rockColour(int kind, uint seed, vec3 n, float tiny, float heat) {
+  vec3 r = vec3(phash(seed + 11u) >> 8u, phash(seed + 23u) >> 8u, phash(seed + 37u) >> 8u) / 16777216.0, q = n * 3.0 + r * 40.0,
+       axis = normalize(r * 2.0 - 1.0 + 1e-3), alb;
+  float big = latNoise(ivec3(0), q, 1.0, 0x71u).x, mid = latNoise(ivec3(0), q * 4.3, 1.0, 0x72u).x,
+        small_ = latNoise(ivec3(0), q * 19.0, 1.0, 0x73u).x;
+  if (kind >= 3) {
+    float side = dot(n, axis) + 0.16 * big + 0.05 * mid, skin = smoothstep(0.10, 0.16, side), lay = side + 0.03 * mid,
+          band = 0.5 + 0.5 * sin(lay * 46.0 + 2.0 * big), deep = clamp(0.5 - 0.6 * side, 0.0, 1.0);
+    vec3 crust = kind == 4 ? mix(vec3(0.31, 0.30, 0.28), vec3(0.15, 0.145, 0.14), smoothstep(-0.2, 0.4, big))
+                           : mix(vec3(0.155, 0.135, 0.095), vec3(0.075, 0.095, 0.045), smoothstep(-0.1, 0.3, mid)),
+         inside = mix(mix(vec3(0.20, 0.115, 0.07), vec3(0.105, 0.085, 0.075), band), vec3(0.16, 0.155, 0.10),
+                      0.6 * smoothstep(0.2, 0.6, small_));  // olivine
+    alb = mix(inside, crust, skin);
+    float vein = smoothstep(0.11, 0.0, abs(mid + 0.45 * small_)) * smoothstep(-0.35, 0.25, big + 0.3 * deep);
+    return vec4(alb * (1.0 + 0.25 * tiny), vein * (1.0 - skin) * heat);
+  }
+  float what = r.x;
+  if (what < 0.45) alb = mix(vec3(0.060, 0.056, 0.053), vec3(0.120, 0.105, 0.092), smoothstep(-0.3, 0.5, mid));          // coal black
+  else if (what < 0.75) alb = mix(vec3(0.240, 0.195, 0.150), vec3(0.155, 0.120, 0.095), smoothstep(-0.3, 0.4, big));     // stony
+  else if (what < 0.90) alb = mix(vec3(0.215, 0.205, 0.200), vec3(0.200, 0.095, 0.050), smoothstep(0.0, 0.4, mid + 0.4 * big));  // iron
+  else alb = mix(vec3(0.300, 0.360, 0.420), vec3(0.090, 0.085, 0.085), smoothstep(-0.1, 0.3, mid));                         // dirty ice
+  return vec4(alb * (1.0 + 0.30 * small_ + 0.25 * tiny), 0.0);
+}
+
+Earth rockAt(vec3 a, float foot) {
+  Earth o;
+  o.near = o.calm = o.dune = 0.0;
+  o.flow = vec2(0.0);
+  eFresh = eMaria = eRay = 0.0;
+  for (int k = 0; k < 7; k++) eO[k] = 0.0;
+  for (int k = 0; k < 4; k++) eF[k] = 0.0;
+  eBall = PL.R;
+  vec4 y = PL.R * rockShape(false, a, 0u, 3);
+  o.m = y.x;
+  o.mg = y.yzw;
+  for (int c = 0; c < 8; c++) {
+    int k = CRAT[c];
+    float f = PL.f[k], s = clamp(PL.R / (f * 9.0 * foot) - 0.6, 0.0, 1.0);
+    if (s <= 0.0) break;
+    eSeen = s;
+    vec3 q = a * f;
+    y += craters(PL.I[k], PL.F[k] + q, f, gseed(k)) * s * (c < 2 ? 0.55 : 1.0);
+    if (c < 6) {
+      o.m = y.x;
+      o.mg = y.yzw;
+    }
+  }
+  const float A[4] = float[](0.30, 0.09, 0.045, 0.012);
+  for (int k = 0; k < 4; k++) {
+    float s = seen(O_FINE + k, foot);
+    if (s <= 0.0) break;
+    vec4 n = planetNoise(O_FINE + k, a);
+    eF[k] = n.x * s;
+    y += n * A[k] * s;
+  }
+  o.y = y.x;
+  o.g = y.yzw;
+  return o;
+}
+
+// the colour of the rock you stand on. floors[45].w: the fire left in it (Game::rockNumbers)
+vec4 rockHere(float tiny) { return rockColour(PL.ices.w, uint(PL.seed.x), normalize(PL.N + eDlRock), tiny, PL.floors[45].w); }
 
 Earth moonAt(bool ball, vec3 a, float foot) {
   // ball: a is a direction from the moon's middle, for the moon in the sky. Else a step from where the chart touches
@@ -433,6 +517,10 @@ Earth earthAt(vec3 dl, float foot) {
   eClime = vec4(0.0);
   eErg = eTable = eOasis = eIce = eSwamp = 0.0;
   if (VOXEL) return voxEarth(dl);
+  if (ROCKY) {
+    eDlRock = dl;
+    return rockAt(dl, foot);
+  }
   if (LUNA) return moonAt(false, dl, foot);
   float raw = WILD ? WLAND : 0.0, crag = 1.0, mtn = 0.0;
   vec3 g = vec3(0.0);

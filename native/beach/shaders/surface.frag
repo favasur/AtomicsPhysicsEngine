@@ -112,12 +112,18 @@ void landFor(vec2 p, float farK, out vec4 s, out vec4 w) {
   bool cold = PL.clime.w >= 0.2 && up < 5.0, all_ = edge || farK > 0.0 || LUNA || cold, ask = all_ || up > 2.4;
   eFine = all_;
   eClime = PL.clime;  // near enough, where the land is not asked for
+  // on the moon and on rocks the window has the shape, and only the broad colours are left to ask for
+  bool once = LUNA && farK <= 0.0 && in_ && !edge;
+  if (once) {
+    footG = max(px, 26.0);
+    eAt = vec2(1e9);
+  }
   [[dont_unroll]] for (int k = 0; k < 2; k++) {
     if (ask) earthHere(p);
     if (k > 0) break;
     if (!in_) s = sandAt(p);
     w = waterAt(p, s.x);
-    if (!ask) break;
+    if (!ask || once) break;
     if (LUNA && farK <= 0.0) footG = max(px, 26.0);  // the moon's colours are broader than its shape
     else if (!eFine && length(chartSlope(eHere.mg)) >= 0.29) eFine = true;
     else break;

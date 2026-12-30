@@ -40,7 +40,52 @@ void sidewaysOf(vec3 d, out vec3 a, out vec3 z) {
 // ---- rocks
 vec3 rockPoint(Body b, vec3 d, float size) {
   vec3 v = d / gauge(b, d).w * b.r;
+  int sawn = slicesOf(b.id);
+  if (sawn != 0) {  // no skin on a cut face
+    float on = onSlice(b.id, sawn, v / b.r);
+    return v + normalize(v) * crag(v + sliceFrom(b.id), pc.g.RK.d[b.id * 12].w, b.seed) * smoothstep(0.995, 0.93, on);
+  }
   return v + normalize(v) * crag(v, size, b.seed);
+}
+
+// The corners of the net that come to lie near the edge of a cut are moved onto it: else the edge is a saw. K: how fine the net is
+vec3 ontoEdge(Body b, vec3 d, int K) {
+  int sawn = slicesOf(b.id);
+  if (sawn == 0) return d;
+  float cell = 0.85 * 1.5708 / float(K);
+  for (int k = 0; k < 12; k++) {
+    if ((sawn >> k & 1) == 0) continue;
+    vec3 F = pc.g.RK.d[b.id * 12 + k].xyz, e = d;
+    for (int i = 0; i < 4; i++) {
+      // the uncut stone's own measure, as in gauge()
+      float s = 1e-30;
+      vec3 g = vec3(0.0);
+      for (int j = 0; j < 12; j++) {
+        if ((sawn >> j & 1) == 1) continue;
+        vec3 n = pc.g.RK.d[b.id * 12 + j].xyz;
+        float t = max(dot(e, n), 0.0), t2 = t * t, t7 = t2 * t2 * t2 * t;
+        s += t7 * t;
+        g += t7 * n;
+      }
+      float f = sqrt(sqrt(sqrt(s)));
+      g *= f / s;
+      for (int j = 0; j < 12; j++)  // or another cut lies further out here: then this one ends at that
+        if ((sawn >> j & 1) == 1 && j != k) {
+          vec3 n = pc.g.RK.d[b.id * 12 + j].xyz;
+          float t = dot(e, n);
+          if (t > f) {
+            f = t;
+            g = n;
+          }
+        }
+      float off = dot(e, F) - f;
+      vec3 G = F - g;
+      if (i == 0 && (abs(off) > cell * length(G) || dot(e, F) <= 0.0)) break;
+      e = normalize(e - G * (off / max(dot(G, G), 1e-6)));
+      if (i == 3) return e;
+    }
+  }
+  return d;
 }
 
 void rock(Body b, vec3 d, int K, vec4 shape) {
@@ -48,6 +93,7 @@ void rock(Body b, vec3 d, int K, vec4 shape) {
   vN = normalize(shape.xyz / b.r);
   if (iceBody(b.id)) return;
   float size = raised(b.r.x * b.r.y * b.r.z, 1.0 / 3.0);
+  if (K >= 4) d = ontoEdge(b, d, K);
   vec3 v = rockPoint(b, d, size);
   vX = v / b.r;
   if (K < 4) return;

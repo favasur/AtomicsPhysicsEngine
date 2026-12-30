@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "craft.glsl"
+#include "uimatter.glsl"
 layout(location = 0) in vec2 vT;
 layout(location = 1) in vec4 vC;
 layout(location = 0) out vec4 o;
@@ -33,6 +34,12 @@ vec4 picture(vec2 t, vec2 one) {
 
 void main() {
   vec2 step_ = vec2(abs(dFdx(vT.x)), abs(dFdy(vT.y)) * 2.0) / 2048.0 * float(CRAFT_SIDE);
+  if (vT.y < -4096.0) {  // stone, bronze and sand. The colour holds what it is and how large
+    o = uiMatter(int(vC.r), min(fract(vC.r) * 1.02, 1.0), vec2(vT.x, vT.y + 16384.0), vec2(mod(vC.g, 4096.0), vC.b), floor(vC.g / 4096.0),
+                 max(abs(dFdx(vT.x)), 1e-3));
+    o.a *= vC.a;
+    return;
+  }
   if (vT.x < 0.0) {  // the board, dot for dot
     int wide = int(pc.g.CAVE.d[CRAFT_BOARD]);
     ivec2 a = ivec2(floor(vec2(-1.0 - vT.x, vT.y)));

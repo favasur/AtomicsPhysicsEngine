@@ -7,6 +7,30 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.11: Zaluskia", nullptr },
+  { "The Survival planet in Sandbox",
+    "Zaluskia, a small wild world with all your powers: Esc, World. Its air is thin, so you see the curve of the land and glow "
+    "when you fall back into it." },
+  { "Trees come down",
+    "Every tree can be felled. Cut a notch and it creaks, tips to that side and falls by its own weight. Trim the crown, then chop "
+    "the trunk into logs. Better axes cut deeper." },
+  { "Cut anything with laser eyes",
+    "Draw the beam across a rock and it falls apart in two exact halves; cut those again and pick up the slices. It goes through "
+    "logs, furniture and whole houses, and in space through an asteroid: fly between the halves." },
+  { "New bark, moss and leaves", "Oaks, birches, firs, willows and redwoods have cracked bark in relief, with moss and lichen on it." },
+  { "Old homesteads", "A few furnished houses stand on the large planet. Esc, World takes you to one. Bombs take it apart." },
+  { "Broken worlds",
+    "Blow up a planet and land on one of the pieces that drift away. There is a belt of loose rocks to visit, and a galaxy in the night." },
+  { "Smoke and fire with depth", "Explosions billow, darken and drift off as dust." },
+  { "Stone that looks like stone",
+    "Cairns, walls, hearths, furnaces and loose rocks break into flat faces with hard edges, and show crystals, beds, cracks and "
+    "lichen. Wet stone goes dark instead of shiny." },
+  { "Sharper up close", "Grain in stone, wood, bark, metal and the dust of the moon, down to a hand's breadth from your eye." },
+  { "New menus", "Slate, bronze and sand, a sign for every power and a globe for every world. All of it is worked out by formulas." },
+  { "Around the camp",
+    "A tarp on two posts, a rain catcher, cairns, a roasting tripod, a snare, a grindstone, a hide cloak, a lantern on a post and "
+    "instruments for wind, shocks, time and weather. Hides dry in the rain only under cover." },
+  { "Cave entrances repaired", "From far off or high up they showed as a dark square on the land." },
   { "Version 1.10: the Construction Update", nullptr },
   { "Furnish your house",
     "33 new things to build in Survival: chairs and beds, shelves and tool racks that show what is on them, rugs, jugs, lanterns, "

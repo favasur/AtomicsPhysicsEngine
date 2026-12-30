@@ -29,6 +29,7 @@ struct Builder {
   void start(Flight& made_) {
     made = &made_;
     began = kept = GetTickCount64();
+    if (wcsstr(GetCommandLineW(), L"--beach-shot")) log = _wfopen(wcsstr(GetCommandLineW(), L"--dx12") ? L"shaders12.log" : L"shaders.log", L"w");  // for the tests: which one is it at?
     MEMORYSTATUSEX m{ sizeof m };
     GlobalMemoryStatusEx(&m);
     const int fit = int(m.ullAvailPhys / 1'900'000'000),
@@ -78,6 +79,7 @@ private:
   std::string error, times;
   Flight* made = nullptr;
   ULONGLONG began = 0, kept = 0;
+  FILE* log = nullptr;
 
   void work() {
     for (int w : { NEEDED, LATER }) {
@@ -92,6 +94,7 @@ private:
     VkPipeline p = VK_NULL_HANDLE;
     std::string wrong;
     Pipelines::making = j.name;
+    if (log) fprintf(log, "%7.1f s  %s begins\n", (from - began) * 1e-3, j.name), fflush(log);
     try {
       p = j.make();
     } catch (const std::exception& e) { wrong = std::string(j.name) + ": " + e.what(); }
@@ -112,6 +115,7 @@ private:
       }
     }
     done[w]++;
+    if (log) fprintf(log, "%7.1f s  %s ready after %.1f s %s\n", (till - began) * 1e-3, j.name, (till - from) * 1e-3, wrong.c_str()), fflush(log);
     if (save || finished()) made->saveMade();
   }
 };

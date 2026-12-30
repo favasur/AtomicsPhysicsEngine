@@ -60,3 +60,4 @@
     /* RECWORDS */ "Puts the messages on the screen into the film too. Off leaves them out of the film.",
     /* CREATIVE */ "Survival only. Everything is free to make and build, nothing hurts you, and you can fly. Your own things come back when you turn it off.",
     /* WINDOW */ "Borderless fills the screen and stays there when you click elsewhere. Full screen gets out of the way when you switch to another program.",
+    /* CLOSE_DETAIL */ "Fine normal and grain texture on sand, stone and soil close to your eyes. Zero leaves the old smooth surface; higher brings out more detail only where the lens is sharp.",

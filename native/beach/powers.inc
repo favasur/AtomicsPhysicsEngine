@@ -171,7 +171,7 @@ void Game::iceStep(float dt) {
   memset(pg.ice, 0, sizeof pg.ice);
   memset(pg.ices, 0, sizeof pg.ices);
   pg.ices[2] = W.wood.tall;
-  pg.ices[3] = planet::wild && !planet::body;
+  pg.ices[3] = planet::body == planet::ROCK ? 3 + planet::rock.of : planet::wild && !planet::body;
   if (planet::body || !beach.live() || beach.liveFrames < 5) return;
   const float* e = beach.stateAt(256);
   if (e[3] != iceSeen) {
@@ -222,6 +222,8 @@ void Game::blastSeen(Vec3 p, float s) {
   const float R = 1.15f * std::pow(s, 0.6f);
   if (p.y < float(planet::ICE - W.datum) + 1.5f * R) iceBlow(p.x, p.z, 5000 * s, 0.85f * R);
   fellTrees(p, R);
+  blastBuilt(p, R);
+  if (plays()) shockFelt(p, s);
   if (s < 0.45f) return;
   fireFor = std::max(fireFor, 4.f);
   if (s < 8) start(FIREBALL, { p.x, p.y + 0.3f * R, p.z }, 0.9f * R, s, 3.4f + 0.9f * R);
@@ -229,6 +231,12 @@ void Game::blastSeen(Vec3 p, float s) {
     start(MUSHROOM, p, 1.5f * R, s, 13);
     start(FIREBALL, { p.x, p.y + 0.4f * R, p.z }, 1.3f * R, s, 4);
     flashT = 0;
+  }
+  const bool air = planet::body != 1 && planet::body != planet::ROCK || bubble;
+  if (!bubble && s > 0.8f && p.y - float(groundAt(p.x, p.z)) < 1.2f * R && p.y > -W.datum - 0.5) {
+    const Vec3 foot{ p.x, groundAt(p.x, p.z), p.z };
+    if (air) start(DUST, foot, R, s, 3.5f + 0.8f * R, {}, {}, 0, 0.05f);
+    if (air && s < 8) start(PLUME, foot, 0.75f * R, s, 11 + 2 * R, {}, {}, 0, 0.7f);
   }
   if (s > 0.8f) start(SHELL, { p.x, p.y + 0.3f, p.z }, 0.6f * R, 1, 0.35f + 0.05f * R);
 }
@@ -273,19 +281,23 @@ void Game::swing() {
   auto& w = W.wood;
   const std::array<int, 3> who{ t->face, t->i, t->j };
   planet::Cut& c = w.cuts[who];
+  if (t->kind >= 26) {
+    bite(*t, who, s);
+    return;
+  }
   if (c.deep >= 1) return;
   const planet::Palm p(t->kind, t->y, t->size);
   if (c.deep <= 0) {
     c.at = std::clamp(s[1], 0.10f / p.H, 0.85f);
     c.side = s[2];
   }
-  c.deep += 0.038f / (2 * p.thick(c.at));
+  c.deep += axeBite * 0.038f / (2 * p.thick(c.at));
   deed[0] = 9;
   sound.chop = 0.8f * loud();
   w.dirty = w.now = W.dirty = true;
-  if (c.deep > 0.93f || p.load(c.at, c.deep, c.side) > 4.5e7f) {
+  if (c.deep > 0.93f || p.load(c.at, c.deep, c.side, grav()) > 4.5e7f) {
     c.deep = std::min(c.deep, 0.98f);
-    falling.push_back({ who, c.at, c.side, 0 });
+    falling.push_back({ who, c.at, c.side, 0, true });
     sound.creak = loud();
   }
 }
@@ -331,6 +343,10 @@ void Game::fallNext() {  // once a frame, when no other deed is done in it
         beach.logs = true;
         return;
       }
+      if (t.kind >= 26) {
+        topple(t, f);
+        return;
+      }
       deed[0] = 7;
       deed[1] = (float)i;
       deed[2] = f.at + 2 * std::floor(std::clamp(f.kick, 0.f, 12.f) * 10);
@@ -367,10 +383,14 @@ void Game::fellTrees(Vec3 p, float R) {
                               std::min(6.f, 3 * R / std::max(0.5f, float(std::hypot(x - p.x, z - p.z)))) });
           continue;
         }
+        if (t.kind == 31 || t.kind == 35) continue;
+        const bool other = t.kind >= 26;
+        const planet::Bole o(other ? t.kind : 28, t.breed, t.y, t.size);
+        if (other && R < 1.6f * o.thick) continue;  // a giant does not notice
         const planet::Palm k(t.kind, t.y, t.size);
         const float yaw_ = planet::Palm::part(t.y * 127.1f) * 6.2832f, dx = float(x) - p.x, dz = float(z) - p.z,
                     l = std::max(0.3f, std::hypot(dx, dz));
-        falling.push_back({ who, std::min(0.35f / k.H, 0.5f),
+        falling.push_back({ who, other ? std::min(0.45f, 0.3f * o.fork) : std::min(0.35f / k.H, 0.5f),
                             std::atan2(std::cos(yaw_) * dz - std::sin(yaw_) * dx, std::cos(yaw_) * dx + std::sin(yaw_) * dz),
                             std::min(9.f, 4 * R / l) });
         sound.creak = 0.7f * loud();
@@ -740,6 +760,7 @@ void Game::powers(float dt) {
       break;
     }
   fallNext();
+  tipOn(t);
   std::vector<Effect> done, more;
   for (Effect& e : fx) {
     e.age += t;
@@ -806,10 +827,14 @@ void Game::powerNumbers(Globals& g, float dt) {
   }
   if (etchMode == 2) {
     const float far_ = playable() && s[3] > 0.5f ? std::hypot(s[0] - eye.x, std::hypot(s[1] - eye.y, s[2] - eye.z)) : 120.f;
+    beamFar = far_;
     for (int k = -1; k < 2; k += 2)
       list.push_back(
           { BEAM, add(add(add(eye, r, 0.07f * k), u, -0.055f), d, 0.1f), 0.008f, 0, 0.5f, 1, add(eye, d, far_), {}, 0, 0 });
   }
+  beamBuilt(dt, beamFar);
+  beamRocks(dt);
+  beamWood(dt);
   g.powN[1] = (float)std::min<size_t>(24, list.size());
   g.powN[2] = dt;
   g.powN[3] = cutOnce;
@@ -846,32 +871,37 @@ void Game::powerNumbers(Globals& g, float dt) {
   g.gone[0] = l.on ? std::max(l.age, 0.001f) : 0;
   g.gone[1] = l.seed;
   g.gone[2] = skyFlash;
+  g.gone[3] = beach.entryGlow;
+  rockNumbers();
 }
 
 // ---- the page of the Esc menu (Tab opens it), and what the screen says about powers
 void Game::powerPage() {
-  const int names = 96, bw = std::max(104, (ui.cw - names) / 4 - 8), step = ui.lineH + 18;
-  const char* group = "";
-  for (int i = 0; i < POWERS; i++) {
-    if (strcmp(group, POWER[i].group)) {
-      if (i) ui.cy += step + 6;
-      group = POWER[i].group;
-      ui.text((float)ui.cx0(), ui.cy + 6.f, group, UI::ACCENT);
-      ui.cx = ui.cx0() + names;
-    } else if (ui.cx + bw > ui.cx0() + ui.cw + 8) {
-      ui.cy += step;
-      ui.cx = ui.cx0() + names;
+  // a case of tools: one drawer for each kind, and in it a key for every power, with its sign
+  const int names = 126, gap = 8, many = std::clamp((ui.cw - names) / 158, 2, 6), bw = (ui.cw - names + gap) / many - gap, bh = 42, step = bh + 6;
+  for (int i = 0; i < POWERS;) {
+    const char* group = POWER[i].group;
+    int n = 1;
+    while (i + n < POWERS && !strcmp(POWER[i + n].group, group)) n++;
+    const int rows = (n + many - 1) / many, y = ui.cy, h = rows * step + 6;
+    ui.matter(ui.cx0() - 8.f, (float)y, ui.cw + 14.f, (float)h, UI::WELL, 0, 1, i);
+    ui.text(ui.cx0() + 4.f, y + 6 + (bh - ui.high[UI::SUB]) / 2.f, group, UI::ACCENT, 1, 1.1f);
+    for (int k = 0; k < n; k++) {
+      const int p = i + k;
+      const float X = float(ui.cx0() + names + k % many * (bw + gap)), Y = float(y + 6 + k / many * step);
+      if (ui.over(X, Y, (float)bw, (float)bh)) ui.tip = std::string(POWER[p].name) + ". " + POWER[p].what;
+      if (ui.powerKey(POWER[p].name, p, X, Y, (float)bw, (float)bh, p == power)) {
+        power = p;
+        picked = 6;
+        setMenu(false);
+        return;
+      }
     }
-    if (ui.over((float)ui.cx, (float)ui.cy, (float)bw, ui.lineH + 11.f)) ui.tip = POWER[i].what;
-    if (ui.button(POWER[i].name, i == power, bw)) {
-      power = i;
-      picked = 6;
-      setMenu(false);
-      return;
-    }
+    ui.cx = ui.cx0();
+    ui.cy = y + h + 8;
+    i += n;
   }
-  ui.cx = ui.cx0();
-  ui.cy += step + 8;
+  ui.cy += 4;
   ui.words(
       "Click one to take it. Y or the middle mouse button uses it, O and I go to the next and the last, Tab opens this list. "
       "L: laser eyes. J: blow up what is in the sky.");

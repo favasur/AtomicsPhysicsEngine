@@ -143,7 +143,7 @@ layout(buffer_reference, scalar) buffer Globals {
   // many frames, 1 one frame, 2 plain). 4: how much farther than usual full detail goes, segments of the land mesh, trees out to
   // (m), squares along the side of the tree table. 5: grass and plants out to (m), bounce, cheap far water. 6: a blast this
   // frame: where, how strong. 7: contrast, colour, warmth, dark corners 8: the cloud pass (upscale.comp, k = 3): width, height,
-  // spare, clouds have a body. 9: how much of it shows, odd or even frame, clouds moved by hand, one is being moved now
+  // height of the giant wave, clouds have a body. 9: how much of it shows, odd or even frame, clouds moved by hand, one is being moved now
   vec4 opt[10];
   // clouds moved by hand: from where (steps of one radius from PL.N), how wide; to where
   vec4 cloudA[8], cloudB[8];
@@ -169,7 +169,7 @@ layout(buffer_reference, scalar) buffer Globals {
   // how the grass leans, four numbers per cell (grass.comp); what burns (fire.glsl)
   U1 GRS, FIR;
   // the light of the strongest blast: where, how strong. The eye as a lens: x how wide it is open (m), 0 is sharp everywhere,
-  // y what it is sharp on (m), 0 is what you look at
+  // y what it is sharp on (m), 0 is what you look at, z close-up surface detail (0 off, 1 normal, 2 high)
   vec4 boom, lens;
   // the survival game: things near you, and the cave you are in
   Gear GEAR;

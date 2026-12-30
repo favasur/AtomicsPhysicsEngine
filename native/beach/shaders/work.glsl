@@ -4,7 +4,10 @@ const int BK_LEANTO = 100, BK_DEBRIS = 101, BK_TARP = 102, BK_FOUNDATION = 110, 
           BK_WATTLEDOOR = 113, BK_PLANKWALL = 114, BK_PLANKWINDOW = 115, BK_PLANKDOOR = 116, BK_STONEWALL = 117,
           BK_STONEWINDOW = 118, BK_STONEDOOR = 119, BK_HALFWALL = 120, BK_STAIRS = 121, BK_THATCH = 122, BK_SHINGLES = 123,
           BK_GABLE = 124, BK_POST = 125, BK_FENCE = 126, BK_LOGWINDOW = 127, BK_WORKBENCH = 140, BK_FURNACE = 141, BK_ANVIL = 142,
-          BK_CHEST = 143, BK_BED = 144, BK_RACK = 145, BK_WALLTORCH = 146, BK_TABLE = 147, BK_STOOL = 148;
+          BK_CHEST = 143, BK_BED = 144, BK_RACK = 145, BK_WALLTORCH = 146, BK_TABLE = 147, BK_STOOL = 148,
+          BK_TARP_POSTS = 153, BK_RAINCATCH = 170, BK_CAIRN = 171, BK_TRIPOD = 172, BK_HARP = 173, BK_SEISMO = 174,
+          BK_SUNDIAL = 175, BK_GLASSJAR = 176, BK_LODESTONE = 177,
+          BK_SNARE = 178, BK_GRINDSTONE = 179;
 const int HK_CHAIR = 400, HK_BENCH = 401, HK_SHELF = 402, HK_TOOLRACK = 403, HK_CRATE = 404, HK_BARREL = 405, HK_SACK = 406,
           HK_BASKET = 407, HK_PLANKBED = 408, HK_HEARTH = 409, HK_CHIMNEY = 410, HK_HANGLAMP = 411, HK_CANDLE = 412,
           HK_COOKPOT = 413, HK_DRYLINE = 414, HK_SHUTTERS = 415, HK_GLASS = 416, HK_BEAM = 417, HK_MAT = 418, HK_HIDERUG =
@@ -86,9 +89,19 @@ void knob(vec3 p, vec3 c, float r, int made) { put(length((p - c) * vec3(1.0, 1.
 
 // one field stone, half size h, its faces knocked into shape
 float cobble(vec3 q, vec3 h, vec3 r) {
-  float d = boxTo(q, h, 0.55 * min(h.x, min(h.y, h.z)));
-  d = max(d, dot(q, normalize(r - vec3(0.5, 0.5, 0.45))) - 0.78 * dot(abs(normalize(r - vec3(0.5, 0.5, 0.45))), h));
-  return d;
+  float d = boxTo(q, h, 0.28 * min(h.x, min(h.y, h.z)));
+  // broken, not cast: flat faces at any slant, with edges between them
+  vec3 a = normalize(r - vec3(0.5, 0.5, 0.45)), b = normalize(vec3(r.y - 0.9, 0.35 - 0.7 * r.z, r.x - 0.3)),
+       c = normalize(vec3(0.75 - 0.4 * r.z, 0.5 - r.x, 0.2 - r.y)), e = normalize(vec3(r.x - 0.5, 0.55, r.z - 0.4));
+  d = max(d, max(dot(q, a) - 0.78 * dot(abs(a), h), dot(q, b) - 0.80 * dot(abs(b), h)));
+  return max(d, max(dot(q, c) - 0.80 * dot(abs(c), h), dot(q, e) - 0.86 * dot(abs(e), h)));
+}
+
+// what the hammer and the frost left on a face: low steps with an edge where a flake came off, k of them to a metre. Smooth noise
+// in its place makes stone look like something poured
+float knapped(vec3 p, float k) {
+  float t = 5.0 * n3(p * k);
+  return 0.028 / k * (floor(t) + smoothstep(0.25, 0.75, fract(t)) - 2.5);
 }
 
 // Rough stones laid in courses over the face x-y, half as thick as zh. No two alike: the courses wander, the stones differ in
@@ -121,7 +134,7 @@ void courses(vec3 q, float zh, float high_, float wide, float seed, float clip) 
   // knocked off with a hammer: corners and faces cut at a slant
   vec3 n1 = normalize(r - vec3(0.5, 0.5, 0.3)), n2 = normalize(vec3(r2.y - 0.5, r2.z - 0.5, r.x - 0.2));
   d = max(d, max(dot(u, n1) - 0.80 * dot(abs(n1), h), dot(u, n2) - 0.86 * dot(abs(n2), h)));
-  if (d < 0.05) d += 0.026 * (n3(q * 9.0 + seed) - 0.5) + 0.016 * abs(n3(q * 19.0) - 0.5) - 0.004;
+  if (d < 0.05) d += knapped(q + seed, 8.0) + 0.010 * (n3(q * 23.0) - 0.5);
   float edge = min(half_.x - abs(q.x - mid.x), half_.y - abs(y - mid.y)) + 0.007;
   float next = length(max(vec2(edge, abs(q.z) - zh), 0.0));
   float k = max(min(d, max(next, abs(q.z) - zh)), clip);
@@ -159,10 +172,81 @@ vec2 around(float t) {
 // noise drawn out along the grain, settling on its mean where a pixel covers it
 float streak(vec3 w, vec3 axis, float freq, float foot) { return gearFine(w - axis * dot(w, axis) * 0.93, freq, foot); }
 
+#if FAMILY == 1
+void curioLook(int made, vec3 p, vec3 w, float blot, float foot, float pose, inout GearLook g, out float freq, out float depth);
+#endif
 #if FAMILY == 4
 bool homeLook(int kind, int made, vec3 p, vec3 w, vec3 n, float cloud, float blot, float grain, float foot, inout GearLook g,
               out float freq, out float depth);
 #endif
+
+// the small faces stone breaks into: cells round points strewn over a lattice, each leaning its own way. xyz: the lean, w: how far
+// from the edge to the next one (cells), id: a number of its own
+vec4 flakes(vec3 q, out float id) {
+  vec3 b = floor(q - 0.5), u = q - b, r1 = vec3(0.0), r2 = vec3(0.0), lean = vec3(0.0);
+  float d1 = 9.0, d2 = 9.0;
+  id = 0.0;
+  for (int c = 0; c < 8; c++) {
+    vec3 s = vec3(c & 1, (c >> 1) & 1, c >> 2), h = vec3(pcg(uvec3(ivec3(b + s) + 60000)) >> 8u) / 16777216.0,
+         r = s + 0.08 + 0.84 * h - u;
+    float d = dot(r, r);
+    if (d < d1) d2 = d1, r2 = r1, d1 = d, r1 = r, lean = 2.0 * h.yzx - 1.0, id = h.x;
+    else if (d < d2) d2 = d, r2 = r;
+  }
+  vec3 w = r2 - r1;
+  return vec4(lean, dot(0.5 * (r1 + r2), w / max(length(w), 1e-3)));
+}
+
+// Stone, close up: flat flakes with edges, crystals or beds, cracks and dry lichen. tilt: how its faces lean
+void stoneLook(vec3 w, float tone, float cloud, float foot, inout GearLook g, out vec3 tilt) {
+  bool granite = tone < 0.40, sand = !granite && tone < 0.72, basalt = tone >= 0.72 && tone < 0.86;
+  tilt = vec3(0.0);
+  float grit = gearFine(w, 130.0, foot), mid = gearFine(w, 34.0, foot);
+  vec3 alb = granite ? vec3(0.150, 0.147, 0.142) : sand ? vec3(0.185, 0.145, 0.100) : basalt ? vec3(0.072, 0.071, 0.070) : vec3(0.215, 0.203, 0.178);
+  alb *= 0.82 + 0.36 * cloud;
+  // two sizes of flakes. Their edges wander a little, and beds make them flat in sandstone
+  vec3 q = w + 0.010 * vec3(mid - 0.5, grit - 0.5, 0.5 - mid);
+  if (sand) q.y *= 1.9;
+  float cell = 0.060;
+  for (int i = 0; i < 2; i++) {
+    float k = clamp(2.0 - 3.5 * foot / cell, 0.0, 1.0), id;
+    if (k <= 0.0) break;
+    vec4 f = flakes(q / cell, id);
+    tilt += k * (i == 0 ? 0.42 : 0.26) * f.xyz;
+    alb *= 1.0 + k * 0.26 * (id - 0.5);
+    // an edge is either a dark crack or worn pale
+    float edge = k * smoothstep(0.11, 0.02, f.w);
+    alb *= 1.0 + edge * (id < (sand ? 0.10 : 0.30) ? -0.55 : id > 0.75 ? 0.22 : 0.0);
+    cell = 0.019;
+  }
+  if (granite) {  // crystals: pale feldspar, grey quartz, black mica
+    float c = gearSpeck(w, 0.0052, foot) * gearSpeck(w + 3.0, 0.0030, foot);
+    alb *= c * c;
+    alb = mix(alb, alb * vec3(1.18, 0.98, 0.88), smoothstep(0.45, 0.65, mid));
+  } else if (sand) {  // beds of coarser and finer grains, some of them iron red
+    float bed = gearFine(vec3(w.x * 0.05, w.y + 0.012 * cloud, w.z * 0.05), 95.0, foot),
+          wide = gearFine(vec3(w.x * 0.06, w.y + 0.03 * cloud, w.z * 0.06), 26.0, foot);
+    alb *= (0.72 + 0.56 * smoothstep(0.30, 0.70, bed)) * (0.84 + 0.32 * wide);
+    alb = mix(alb, alb * vec3(1.22, 0.90, 0.70), smoothstep(0.52, 0.68, wide));
+    alb *= gearSpeck(w, 0.0022, foot);
+  } else if (basalt) {  // small holes where gas was
+    alb *= 1.0 - 0.60 * smoothstep(0.66, 0.74, gearFine(w, 105.0, foot));
+    alb *= gearSpeck(w, 0.0026, foot);
+  } else {  // limestone: chalky, with rust coloured stains and bits of shell
+    alb = mix(alb, alb * vec3(1.08, 0.88, 0.66), 0.7 * smoothstep(0.55, 0.72, cloud * 0.6 + mid * 0.4));
+    alb *= gearSpeck(w, 0.0040, foot) * gearSpeck(w + 5.0, 0.0018, foot);
+  }
+  alb *= 0.74 + 0.52 * grit;
+  // a hairline crack or two right through
+  alb *= 1.0 - 0.65 * smoothstep(0.010, 0.002, abs(n3(w * 8.0 + 21.0) - 0.5)) * smoothstep(0.50, 0.60, cloud) *
+                   clamp(2.0 - 140.0 * foot, 0.0, 1.0);
+  // lichen: thin crusts with a ragged edge, paler at the rim
+  float crust = n3(w * 7.5 + 4.0) + 0.20 * (mid - 0.5) + 0.16 * (grit - 0.5), on = smoothstep(0.715, 0.735, crust);
+  vec3 kind = n3(w * 1.9) > 0.62 ? vec3(0.32, 0.22, 0.055) : vec3(0.235, 0.250, 0.205);
+  alb = mix(alb, kind * (0.35 + 1.10 * grit) * gearSpeck(w, 0.0032, foot), 0.62 * on);
+  g.alb = alb;
+  g.rough = 0.97;
+}
 
 GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) {
 #ifndef GEAR_PART_KNOWN
@@ -182,8 +266,17 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
   vec3 stretch = vec3(1.0);              // grain of the relief: how much each direction counts
   float freq = 45.0, depth = 0.0015;
   float likes = 0.4, earthy = 1.0;       // how moss and dirt take to it
+  vec3 tilt = vec3(0.0);                 // faces of its own that lean
 
   bool known = false;
+#if FAMILY == 1
+  if (made >= 90) {  // curios.glsl
+    curioLook(made, p, w, blot, foot, pose, g, freq, depth);
+    known = true;
+    likes = 0.0;
+    earthy = 0.0;
+  }
+#endif
 #if FAMILY == 4
   if (made >= MT_CLOTH) {
     known = homeLook(kind, made, p, w, n, cloud, blot, grain, foot, g, freq, depth);
@@ -206,6 +299,9 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
     vec3 a = w - axis * dot(w, axis) * 0.8;
     g.alb *= 1.0 - 0.55 * smoothstep(0.70, 0.78, n3(a * 13.0)) * clamp(2.0 - 30.0 * foot, 0.0, 1.0);
     g.alb *= 1.0 - 0.40 * smoothstep(0.025, 0.004, abs(streak(w, axis, 28.0, foot) - 0.5)) * smoothstep(0.5, 0.7, blot);
+    // pores: short dark lines along the grain, and the hard late wood between the soft
+    g.alb *= 1.0 - 0.42 * smoothstep(0.60, 0.70, streak(w, axis, 175.0, foot));
+    g.alb *= 0.86 + 0.28 * smoothstep(0.42, 0.58, streak(w, axis, 96.0, foot));
     // tool marks across the worked face
     if (made == MT_SPLIT) g.alb *= 0.90 + 0.20 * smoothstep(0.3, 0.7, n3(vec3(dot(w, axis) * 17.0) + w * 4.0));
     freq = 58.0;
@@ -218,6 +314,7 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
     g.alb = mix(g.alb, vec3(0.25, 0.27, 0.21), 0.22 * smoothstep(0.68, 0.80, n3(w * 8.0 + 3.0) + 0.3 * (grain - 0.5)));  // lichen
     // places where the bark is off
     g.alb = mix(g.alb, mix(vec3(0.13, 0.09, 0.05), vec3(0.27, 0.19, 0.11), line), smoothstep(0.70, 0.76, n3((w - axis * dot(w, axis) * 0.7) * 6.0 + 8.0)) * 0.6);
+    g.alb *= gearSpeck(w, 0.0034, foot) * (0.80 + 0.40 * smoothstep(0.35, 0.65, streak(w, axis, 120.0, foot)));
     g.rough = 0.92;
     freq = 48.0;
     depth = 0.007;
@@ -251,18 +348,10 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
     likes = 0.6;
     earthy = 0.0;
   } else if (made == MT_STONE) {
-    float speck = gearFine(w, 90.0, foot), mid = gearFine(w, 23.0, foot);
-    vec3 cool = vec3(0.135, 0.132, 0.125), warm = vec3(0.175, 0.140, 0.100), dark = vec3(0.070, 0.068, 0.066);
-    g.alb = tone < 0.4 ? cool : tone < 0.72 ? warm : tone < 0.86 ? dark : vec3(0.24, 0.215, 0.17);
-    g.alb *= (0.65 + 0.7 * cloud) * (0.80 + 0.40 * mid) * (0.82 + 0.36 * speck) * 0.80;
-    // veins, and pale lichen in rosettes
-    g.alb = mix(g.alb, vec3(0.30, 0.29, 0.26), 0.5 * smoothstep(0.018, 0.004, abs(n3(w * 4.0) - 0.5)) * smoothstep(0.55, 0.7, blot));
-    float lichen = smoothstep(0.63, 0.70, n3(w * 6.5 + 4.0) + 0.25 * (mid - 0.5));
-    g.alb = mix(g.alb, mix(vec3(0.25, 0.27, 0.19), vec3(0.33, 0.24, 0.07), step(0.68, n3(w * 1.9))), 0.7 * lichen);
-    g.rough = 0.88;
-    freq = 27.0;
-    depth = 0.008;
-    likes = 0.85;
+    stoneLook(w, tone, cloud, foot, g, tilt);
+    freq = 75.0;
+    depth = 0.0020;
+    likes = 0.7;
   } else if (made == MT_MORTAR || made == MT_CLAY) {
     float fine = gearFine(w, 75.0, foot);
     g.alb = made == MT_CLAY ? mix(vec3(0.085, 0.062, 0.044), vec3(0.215, 0.165, 0.115), 0.6 * cloud + 0.4 * blot)
@@ -439,10 +528,12 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
   if (indoor) likes *= 0.15;
   if (kind == BK_STAIRS || kind == BK_WORKBENCH || kind == BK_FOUNDATION && p.y > 0.14) likes *= 0.45;
   float cover = 0.55 * n3(w * 2.6) + 0.30 * n3(w * 11.0) + 0.15 * grain + 0.20 * max(n.y, 0.0) + 0.28 * low;
-  g.moss = likes * smoothstep(0.74, 0.90, cover);
+  // how well it grows decides how much is covered, never how thick: half see-through moss looks like green paint
+  float from = mix(1.0, 0.77, min(likes, 1.0));
+  g.moss = likes > 0.0 ? smoothstep(from, from + 0.06, cover + 0.10 * (gearFine(w, 90.0, foot) - 0.5)) : 0.0;
   if (g.moss > 0.0) {
     float leafy = gearFine(w, 120.0, foot), tuft = gearFine(w, 34.0, foot);
-    vec3 green = mix(vec3(0.022, 0.042, 0.008), vec3(0.115, 0.165, 0.025), 0.6 * tuft + 0.4 * leafy);
+    vec3 green = mix(vec3(0.022, 0.042, 0.008), vec3(0.115, 0.165, 0.025), smoothstep(0.25, 0.75, 0.5 * tuft + 0.5 * leafy));
     green = mix(green, vec3(0.17, 0.13, 0.030), 0.5 * smoothstep(0.55, 0.75, n3(w * 5.0 + 11.0)));
     g.alb = mix(g.alb, green * 0.75, g.moss);
     g.rough = mix(g.rough, 0.95, g.moss);
@@ -451,11 +542,12 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
   float damp = smoothstep(0.55, 0.78, 0.6 * n3(w * 1.6 + 2.0) + 0.4 * blot + 0.12 * max(n.y, 0.0));
   g.wet = indoor ? 0.0 : clamp(max(damp, 0.8 * low), 0.0, 1.0);
   g.alb *= 1.0 - (g.metal > 0.5 ? 0.0 : 0.30) * g.wet;
-  g.rough = mix(g.rough, 0.55 + 0.3 * g.moss, 0.7 * g.wet);
+  // (damp stone goes dark, but stays dull: a sheen on it looks like plastic)
+  g.rough = mix(g.rough, made == MT_STONE ? 0.90 : 0.55 + 0.3 * g.moss, 0.7 * g.wet);
 
   // ---- fine relief as a tilt of the normal, long along the grain
   float fine = clamp(2.0 - 3.0 * foot * freq, 0.0, 1.0);
-  vec3 slope = vec3(0.0);
+  vec3 slope = tilt * (1.0 - g.moss);
   if (fine > 0.0 && depth > 0.0) {
     bool grained = made == MT_SPLIT || made == MT_PLANK || made == MT_BARK || made == MT_THATCH || made == MT_SHINGLE;
     float k = grained ? 0.93 : 0.0, e = 0.25 / freq;
@@ -463,13 +555,19 @@ GearLook kindLook(int kind, vec3 p, vec3 n, float seed, float foot, float pose) 
     vec3 ex = (vec3(e, 0.0, 0.0) - axis * axis.x * e * k) * freq;
     vec3 ey = (vec3(0.0, e, 0.0) - axis * axis.y * e * k) * freq;
     vec3 ez = (vec3(0.0, 0.0, e) - axis * axis.z * e * k) * freq;
-    slope = (vec3(n3(a + ex), n3(a + ey), n3(a + ez)) - n3(a)) * depth * (1.0 - g.moss) * fine / e;
+    slope += (vec3(n3(a + ex), n3(a + ey), n3(a + ez)) - n3(a)) * depth * (1.0 - g.moss) * fine / e;
+    // the same once more, three times finer, as long as a pixel can show it
+    float finer = clamp(2.0 - 9.6 * foot * freq, 0.0, 1.0);
+    if (finer > 0.0) {
+      a = a * 3.2 + 31.0;
+      slope += (vec3(n3(a + ex), n3(a + ey), n3(a + ez)) - n3(a)) * depth * 0.62 * (1.0 - g.moss) * finer / e;
+    }
   }
   if (g.moss > 0.0) {
     float near_ = clamp(2.0 - 90.0 * foot, 0.0, 1.0);
     if (near_ > 0.0) {
       vec3 q = w * 40.0;
-      slope += (vec3(n3(q + vec3(0.3, 0.0, 0.0)), n3(q + vec3(0.0, 0.3, 0.0)), n3(q + vec3(0.0, 0.0, 0.3))) - n3(q)) * 0.7 *
+      slope += (vec3(n3(q + vec3(0.3, 0.0, 0.0)), n3(q + vec3(0.0, 0.3, 0.0)), n3(q + vec3(0.0, 0.0, 0.3))) - n3(q)) * 1.5 *
                g.moss * near_;
     }
   }

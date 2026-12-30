@@ -49,11 +49,15 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![A black hole over the sand](docs/images/power_blackhole.jpg)
   ![A volcano on the beach](docs/images/power_volcano.jpg)
 
-- **Rocks that break and take a name.** The hammer breaks a rock into pieces you can pick up. Laser eyes and the chisel cut lines into rock and sand. Marks in the sand are lost when you go far away.
+- **Trees that come down.** Chop a notch into any trunk with the axe. It creaks, tips to that side and falls by its own weight, and what stands there is broken. Trim it and cut it into logs.
+
+- **Rocks that break and take a name.** The hammer breaks a rock into pieces you can pick up. The chisel cuts lines into rock and sand. Marks in the sand are lost when you go far away.
 
   ![Letters cut into a rock](docs/images/power_rock.jpg)
 
-- **A moon you can blow up.** Look at it and press J. It cracks and comes apart, the shock wave arrives, and pieces of it come down round you. From the moon you can do the same to the planet, and you can put both back.
+- **A laser that cuts.** Draw the beam of your laser eyes (L) across a rock: it falls apart in two exact halves with the beds and veins of the stone on the cut, and every slice can be cut again and picked up. It cuts logs, furniture and houses too, and in space an asteroid.
+
+- **A moon you can blow up.** Look at it and press J. It cracks and comes apart, the shock wave arrives, and pieces of it come down round you. From the moon you can do the same to the planet, and you can put both back. Fly to one of the pieces that drift away and land on it; there is a belt of loose rocks out there too.
 
   ![The moon in pieces](docs/images/power_moon.jpg)
 
@@ -64,6 +68,10 @@ No game engine and no physics library: the renderer, the water, sand and rigid b
   ![The way into a cave](docs/images/survival_cave.jpg)
   ![Carving a spear](docs/images/survival_carving.jpg)
   ![A ruin in the wood](docs/images/survival_ruin.jpg)
+
+- **Zaluskia.** The planet of Survival, in the Sandbox with all your powers: Esc, World. It is so small that you see the land curve, its air is thin, and you glow when you fall back into it from space.
+
+- **Old homesteads.** A few furnished houses stand on the large planet. Esc, World takes you to one. Bombs take it apart piece by piece.
 
 - **Two voxel planets.** Rime, a world of ice, and Ember, a hot one. You reach them through space like the moon.
 

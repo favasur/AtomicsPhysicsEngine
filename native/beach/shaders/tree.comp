@@ -145,7 +145,7 @@ void main() {
           for (int k = 0; k < 2; k++) {
             Plant t = woodAt(woodCell(c + ivec2(x, z)) + k);
             if (t.kind < 0 || !trunked(t.kind)) continue;
-            if (t.cut >= 0 && PL.cuts[t.cut].z >= 1.0 && PL.cuts[t.cut].y * palmOf(t.kind, t.h, t.size).H < 0.5) continue;
+            if (t.cut >= 0 && PL.cuts[t.cut].z >= 1.0 && PL.cuts[t.cut].y * (palm(t.kind) ? palmOf(t.kind, t.h, t.size).H : 1.0) < 0.5) continue;
             float r = trunkAt(t), d = distance(t.p.xz, pc.g.cam.xz) - r;
             if (d < best.w) best = vec4(t.p.xz, r, d);
           }
@@ -206,14 +206,21 @@ void main() {
             bool fir = t.kind == 32, tall = redwood(t.kind, t.h);
             if (tall) m.zw *= vec2(0.80, 0.80 / 0.86);
             if (t.kind == 28 && breedOf(t.h) == 5) continue;  // no leaves, hardly a shadow
-            float H = m.z * t.size;
+            float H = m.z * t.size, stands = 1.0;
+            vec4 C = cutOf(t.cut);
+            if (C.y >= 1.0) {  // down: its crown lies beside the stump
+              if (crownOff(C)) continue;
+              float a = mod(C.y - 1.0, 4.0), way = t.yaw + C.z;
+              t.p.xz += vec2(cos(way), sin(way)) * 0.58 * H * sin(a);
+              stands = max(cos(a), 0.12);
+            }
             vec3 r = vec3(m.w * t.size * (fir ? 0.72 : 0.92),
                           H * (tall  ? 0.32
                                : fir ? 0.46
                                      : 0.40),
                           0.0),
-                 o = vec3((p.x - t.p.x) / r.x, -(tall ? 0.70 : 0.58) * H / r.y, (p.y - t.p.z) / r.x), D = normalize(S / r.xyx);
-            if (tall) {  // and its trunk
+                 o = vec3((p.x - t.p.x) / r.x, -(tall ? 0.70 : 0.58) * H * stands / r.y, (p.y - t.p.z) / r.x), D = normalize(S / r.xyx);
+            if (tall && stands >= 1.0) {  // and its trunk
               float a = clamp(dot(t.p.xz - p, d) / dd, 0.0, 0.8 * H);
               v *= 1.0 - 0.95 * smoothstep(1.15, 0.80, distance(p + d * a, t.p.xz) / (trunkAt(t) * (1.0 - 0.9 * a / H)));
             }
@@ -271,7 +278,8 @@ void main() {
     if (t.size < 0.1 || !trunked(t.kind) && far > 110.0 * max(pc.g.opt[5].y / 48.0, 0.5)) return;
     bool tall = redwood(t.kind, t.h);
     vec4 m = palm(t.kind) ? palmBox(t.kind) : treeBox(t.kind, t.h);
-    if (!inView(t.p + vec3(0, m.z * 0.5 * t.size, 0), t.size * length(vec2(m.z * 0.5, m.w)))) return;
+    bool lies = felled(t.kind) && t.cut >= 0 && PL.cuts[t.cut].z >= 1.0;
+    if (!inView(t.p + vec3(0, m.z * 0.5 * t.size, 0), t.size * length(vec2(m.z * (lies ? 1.2 : 0.5), m.w)))) return;
     if (behindHill(t.p, m.z * t.size, m.w * t.size)) return;
     if (palm(t.kind)) {
       add(t, far, 17.0, 75.0);
