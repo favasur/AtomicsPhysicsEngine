@@ -1,5 +1,6 @@
 add_library(sandbox STATIC
   adapter.cpp
+  atmosphere.cpp
   cave_gen.cpp
   crafting.cpp
   edit_store.cpp
@@ -17,6 +18,7 @@ add_library(sandbox STATIC
   recipes.cpp
   sandbox_file.cpp
   seasons.cpp
+  surface_lod.cpp
   tectonics.cpp
   trees.cpp
   tunnel.cpp

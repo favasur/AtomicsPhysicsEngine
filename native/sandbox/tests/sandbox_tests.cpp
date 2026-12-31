@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "adapter.h"
+#include "atmosphere.h"
 #include "cave_gen.h"
 #include "crafting.h"
 #include "edit_store.h"
@@ -33,6 +34,7 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "seasons.h"
+#include "surface_lod.h"
 #include "swimming.h"
 #include "tectonics.h"
 #include "trees.h"
@@ -8812,6 +8814,263 @@ void testPlateEvolution() {
   check(still, "with evolution interval 0 the plate mosaic and fault layout stay fixed");
 }
 
+void testEarthScalePlanet() {
+  using namespace sandbox;
+  constexpr double Pi = 3.14159265358979323846;
+  const double radii[3] = { 120000.0, 600000.0, 6371000.0 };
+  RadiusWorld worlds[3] = { RadiusWorld(radii[0], 0), RadiusWorld(radii[1], 0), RadiusWorld(radii[2], 0) };
+  PlanetaryInterior interiors[3] = { PlanetaryInterior(worlds[0], InteriorMode::EarthAnalogue),
+                                     PlanetaryInterior(worlds[1], InteriorMode::EarthAnalogue),
+                                     PlanetaryInterior(worlds[2], InteriorMode::EarthAnalogue) };
+  const D3 direction = dir3(0.52, -0.31, 0.79);
+
+  // 1. Interior scaling on s120, s600 and Earth: normalized depth, finite state and dimensionless groups.
+  bool allFinite = true, xInvariant = true;
+  for (int r = 0; r < 3; r++) {
+    const double R = interiors[r].radiusM();
+    for (int k = 0; k <= 20; k++) {
+      const double x = static_cast<double>(k) / 20.0;
+      const InteriorSample s = interiors[r].sampleInterior(direction, R * (1.0 - x));
+      if (!std::isfinite(s.densityKgM3) || !std::isfinite(s.pressurePa) || !std::isfinite(s.gravityMps2) ||
+          !std::isfinite(s.temperatureK) || !std::isfinite(s.meltFraction) || !std::isfinite(s.radiusM) ||
+          !std::isfinite(s.normalizedRadius)) {
+        allFinite = false;
+      }
+      if (std::fabs(s.normalizedRadius - x) > 1e-12 || std::fabs(s.radiusM / R - x) > 1e-12) xInvariant = false;
+    }
+  }
+  check(allFinite, "s120, s600 and Earth-radius interiors stay finite at every normalized depth");
+  check(xInvariant, "x = depth / R_p and radiusM / R_p are invariant on s120, s600 and Earth");
+  const InteriorSample mid[3] = { interiors[0].sampleInterior(direction, 0.55 * interiors[0].radiusM()),
+                                  interiors[1].sampleInterior(direction, 0.55 * interiors[1].radiusM()),
+                                  interiors[2].sampleInterior(direction, 0.55 * interiors[2].radiusM()) };
+  bool localInvariant = true, groupInvariant = true;
+  for (int r = 1; r < 3; r++) {
+    if (!near(mid[r].pressurePa, mid[0].pressurePa, 1e-6) || !near(mid[r].temperatureK, mid[0].temperatureK, 1e-9) ||
+        !near(mid[r].gravityMps2, mid[0].gravityMps2, 1e-9) || !near(mid[r].densityKgM3, mid[0].densityKgM3, 1e-9))
+      localInvariant = false;
+    const double solverR0 = radii[0] * interiors[0].earthAnalogueScale();
+    const double solverRr = radii[r] * interiors[r].earthAnalogueScale();
+    const double group0 = mid[0].pressurePa / (mid[0].densityKgM3 * mid[0].gravityMps2 * solverR0);
+    const double groupr = mid[r].pressurePa / (mid[r].densityKgM3 * mid[r].gravityMps2 * solverRr);
+    if (!std::isfinite(groupr) || !near(groupr, group0, 1e-12)) groupInvariant = false;
+  }
+  check(localInvariant, "Earth-analogue interior state matches at the same x on s120, s600 and Earth");
+  check(groupInvariant, "P / (rho g R) stays invariant across the three radii on the interior solver scale");
+  PlanetaryInterior earthPhysical(worlds[2], InteriorMode::Physical);
+  bool physicalFinite = true;
+  for (int k = 0; k <= 20; k++) {
+    const double x = static_cast<double>(k) / 20.0;
+    const InteriorSample s = earthPhysical.sampleInterior(direction, earthPhysical.radiusM() * (1.0 - x));
+    if (!std::isfinite(s.pressurePa) || !std::isfinite(s.gravityMps2) || !std::isfinite(s.densityKgM3) ||
+        !std::isfinite(s.temperatureK) || s.pressurePa < 0.0 || s.densityKgM3 < 0.0)
+      physicalFinite = false;
+  }
+  check(physicalFinite, "Physical interior at Earth radius has no NaN, inf or overflow");
+
+  // 2. Double-precision horizon culling from orbit.
+  const double R = radii[2];
+  const double orbitAltitude = 400000.0;
+  const double thetaExpected = std::acos(R / (R + orbitAltitude));
+  const double theta = horizonAngleRad(R, orbitAltitude);
+  check(std::isfinite(theta) && near(theta, thetaExpected, 1e-12) &&
+            horizonAngleRad(R, 0.0) == 0.0 && horizonAngleRad(R, -50.0) == 0.0,
+        "horizon dip theta_h = acos(R_p / (R_p + h)) is double precision and finite");
+  const Vec3d orbitCam{ 0.0, 0.0, R + orbitAltitude };
+  const Vec3d up{ 0.0, 0.0, 1.0 };
+  const Vec3d nearSide{ std::sin(theta - 0.02), 0.0, std::cos(theta - 0.02) };
+  const Vec3d farSide{ std::sin(theta + 0.02), 0.0, std::cos(theta + 0.02) };
+  const Vec3d backSide{ 0.0, 0.0, -1.0 };
+  check(!cullByHorizon(orbitCam, R, up) && !cullByHorizon(orbitCam, R, nearSide) &&
+            cullByHorizon(orbitCam, R, farSide) && cullByHorizon(orbitCam, R, backSide),
+        "double horizon culling keeps the near cap and rejects tiles beyond the limb from orbit");
+  check(!horizonCullFromOrbit(R, orbitAltitude, up, nearSide) &&
+            horizonCullFromOrbit(R, orbitAltitude, up, farSide),
+        "orbit horizon helper uses the same limb angle");
+
+  // 3. On-demand surface tiles: fine near the foot, coarse in orbit, no back-side tiles.
+  CameraLodSettings groundSettings;
+  groundSettings.maxTiles = 384;
+  groundSettings.useViewCone = false;
+  const Vec3d groundCam{ 0.0, 0.0, R + 1.7 };
+  const std::vector<SurfaceTile> groundTiles =
+      selectVisibleSurfaceTiles(worlds[2], groundCam, { 1.0, 0.0, 0.0 }, groundSettings);
+  double finestSize = 1.0e30;
+  int finestLevel = 0;
+  bool onDemandOk = !groundTiles.empty() && groundTiles.size() <= groundSettings.maxTiles;
+  for (const SurfaceTile& t : groundTiles) {
+    if (t.sizeM < finestSize) finestSize = t.sizeM;
+    finestLevel = std::max(finestLevel, t.key.level);
+    if (cullByHorizon(groundCam, R, t.centerDir, t.angularRadiusRad + 1e-9)) onDemandOk = false;
+    if (!std::isfinite(t.sizeM) || !(t.morph >= 0.0 && t.morph <= 1.0)) onDemandOk = false;
+  }
+  check(onDemandOk && finestLevel >= 12 && finestSize < 100.0,
+        "ground tiles refine on demand near the camera with a small on-demand budget");
+  CameraLodSettings orbitSettings;
+  orbitSettings.maxTiles = 64;
+  const std::vector<SurfaceTile> orbitTiles =
+      selectVisibleSurfaceTiles(worlds[2], orbitCam, { 0.0, 0.0, -1.0 }, orbitSettings);
+  bool orbitOk = !orbitTiles.empty() && orbitTiles.size() <= orbitSettings.maxTiles;
+  int orbitFinest = 0;
+  for (const SurfaceTile& t : orbitTiles) {
+    orbitFinest = std::max(orbitFinest, t.key.level);
+    if (cullByHorizon(orbitCam, R, t.centerDir, t.angularRadiusRad + 1e-9)) orbitOk = false;
+    if (dot3(t.centerDir, up) <= 0.0) orbitOk = false;
+  }
+  double orbitCoarsestSize = 1.0e30;
+  for (const SurfaceTile& t : orbitTiles) orbitCoarsestSize = std::min(orbitCoarsestSize, t.sizeM);
+  check(orbitOk && orbitFinest < finestLevel && orbitCoarsestSize > finestSize,
+        "orbit tiles stay coarse and horizon-culled while ground tiles refine on demand");
+  check(near(lodMorphWeight(4, 8, 10.0, 10.0), 1.0, 1e-12) &&
+            lodMorphWeight(4, 8, 1000.0, 10.0) == 0.0,
+        "continuous LOD morph weight is 1 near and 0 beyond the morph band");
+  const Vec3d morphMid = morphPoint({ 0, 0, 0 }, { 10, 0, 0 }, 0.5);
+  check(near(morphMid.x, 5.0, 1e-12), "LOD morph blends a coarse and a fine point continuously");
+
+  // 4. Relative-to-eye subtracts in double before the 32-bit float cast; ENU hazard math round-trips.
+  const Vec3d camD{ R + 0.123456, 0.0, 0.0 };
+  const Vec3d worldD{ camD.x + 0.123456, camD.y + 2.0, camD.z - 3.0 };
+  float rel[3];
+  relativeToEye(camD, worldD, rel);
+  const float rawX = static_cast<float>(worldD.x);
+  const float rawCamX = static_cast<float>(camD.x);
+  check(near(rel[0], 0.123456f, 1e-4) && near(rel[1], 2.0, 1e-4) && near(rel[2], -3.0, 1e-4) &&
+            std::fabs((worldD.x - camD.x) - rel[0]) < 1e-4 &&
+            std::fabs(std::fabs(rawX - rawCamX) - 0.123456f) > 0.1f,
+        "relative-to-eye keeps sub-metre precision at Earth radius after the float cast");
+  const PlanetAnchor hazardAnchor{ 0.0, 0.0, 1.0, 12.0 };
+  const EnuFrame enu = EnuFrame::at(worlds[2], hazardAnchor);
+  const Vec3d localEnu{ 15.0, -8.0, 4.0 };
+  const Vec3d roundTrip = enu.toEnu(enu.fromEnu(localEnu));
+  check(near(roundTrip.x, 15.0, 1e-8) && near(roundTrip.y, -8.0, 1e-8) && near(roundTrip.z, 4.0, 1e-8) &&
+            near(dot3(enu.east, enu.north), 0.0, 1e-12) && near(dot3(enu.up, enu.east), 0.0, 1e-12),
+        "local hazard math runs in a double East-North-Up frame");
+
+  // 5. Sparse local hazards stay in physical metres, overlap only active tiles and fade to zero when sub-pixel.
+  LocalHazardFeature sink = makeLocalHazardFeature(worlds[2], 1, LocalHazardKind::Sinkhole, hazardAnchor, 5000.0, 15.0);
+  check(sink.radiusM == MaxSinkholeRadiusM && sink.radiusM <= 20.0 && sink.depthM == 15.0,
+        "a 20 m sinkhole cap prevents local hazards from inflating with the planet radius");
+  const SurfaceTileKey centerTile{ 4, 18, (1 << 17), (1 << 17) };
+  check(featureOverlapsTile(worlds[2], sink, centerTile), "a sinkhole overlaps the tile that contains it");
+  const SurfaceTileKey farTile{ 5, 18, (1 << 17), (1 << 17) };
+  check(!featureOverlapsTile(worlds[2], sink, farTile), "a sinkhole does not overlap a tile on the far side of Earth");
+  const Vec3d sinkPoint = enu.originM;
+  const double deltaCenter = featureHeightDeltaM(worlds[2], sink, sinkPoint);
+  const double deltaFar = featureHeightDeltaM(worlds[2], sink, enu.fromEnu({ 500.0, 0.0, 0.0 }));
+  check(near(deltaCenter, -15.0, 1e-9) && deltaFar == 0.0,
+        "sinkhole height is evaluated locally in ENU and bounded to its 20 m radius");
+  SurfaceTileMesh tileMesh = buildSurfaceTileMesh(worlds[2], centerTile, 8, groundCam, { sink }, 0.5);
+  check(tileMesh.hasSkirt && tileMesh.skirtDepthM == 0.5 &&
+            tileMesh.vertices.size() == static_cast<std::size_t>(9 * 9 + 9 * 4) && !tileMesh.indices.empty(),
+        "tile mesh adds edge skirts to hide LOD cracks and stores relative-to-eye float vertices");
+  bool meshFinite = true;
+  for (const RelativeVertex& v : tileMesh.vertices)
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) meshFinite = false;
+  check(meshFinite, "all relative-to-eye tile vertices are finite floats");
+  const double nearFade = hazardScreenFade(40.0, 100.0, 1.0, 1080.0);
+  const double orbitFade = hazardScreenFade(40.0, orbitAltitude, 1.0, 1080.0);
+  check(nearFade > 0.99 && orbitFade == 0.0 &&
+            projectedDiameterPx(40.0, orbitAltitude, 1.0, 1080.0) < 1.0,
+        "sub-pixel hazards fade out to zero from orbit");
+
+  // 6. Reversed-Z depth (near = 1, far = 0) with altitude-scaled near distance.
+  const ReversedZRange z0 = reversedZRangeForAltitude(0.0);
+  const ReversedZRange zAlt = reversedZRangeForAltitude(orbitAltitude);
+  check(z0.nearM == 1.0 && z0.farM == 0.0 && zAlt.nearM > 1.0 && std::isfinite(zAlt.nearM) && zAlt.farM == 0.0 &&
+            cameraNearDistanceM(0.0) == 1.0 && cameraNearDistanceM(orbitAltitude) > cameraNearDistanceM(1000.0),
+        "reversed-Z uses near = 1 and far = 0 with a gently altitude-scaled near distance");
+  const float dNear = reversedZDepth(1.0, 1.0);
+  const float dMid = reversedZDepth(10.0, 1.0);
+  const float dFar = reversedZDepth(1.0e9, 1.0);
+  check(dNear == 1.0f && dMid == 0.1f && dFar >= 0.0f && dFar < 1e-6f &&
+            std::isfinite(reversedZDepth(std::numeric_limits<double>::infinity(), 1.0)),
+        "reversed-Z 32-bit float depth is 1 at near, 0 at infinity and always finite");
+
+  // 7. Rayleigh + Mie scattering continues from the surface to vacuum.
+  const AtmosphereModel earthAir = atmosphereForRadius(R);
+  check(near(earthAir.topAltitudeM, 100000.0, 1e-6) &&
+            atmosphereTopRadiusM(earthAir) > R && earthAir.rayleighScaleHeightM == 8000.0 &&
+            earthAir.mieScaleHeightM == 1200.0,
+        "Earth atmosphere uses a 100 km top with 8 km Rayleigh and 1.2 km Mie scale heights");
+  const AtmosphereModel smallAir = atmosphereForRadius(600000.0);
+  check(near(smallAir.topAltitudeM, 12000.0, 1e-6) && near(smallAir.rayleighScaleHeightM, 1600.0, 1e-6),
+        "small 600 km worlds keep their thin atmosphere shell");
+  const Vec3d surfaceOrigin{ 0.0, 0.0, R };
+  const Vec3d upDir{ 0.0, 0.0, 1.0 };
+  const AtmosphereResult surfaceAir = scatterAtmosphere(earthAir, surfaceOrigin, upDir, upDir);
+  check(surfaceAir.throughAtmosphere && !surfaceAir.fromVacuum && surfaceAir.opticalDepthRayleigh > 0.0 &&
+            surfaceAir.inScatter.z > surfaceAir.inScatter.x && surfaceAir.inScatter.x >= 0.0 &&
+            surfaceAir.transmittance.x > 0.0 && surfaceAir.transmittance.x <= 1.0 &&
+            std::isfinite(surfaceAir.inScatter.x) && std::isfinite(surfaceAir.inScatter.z),
+        "atmospheric scattering from the surface is finite, blue-weighted and attenuates through the shell");
+  const Vec3d vacuumOrigin{ 0.0, 0.0, R + orbitAltitude };
+  const AtmosphereResult outToSpace = scatterAtmosphere(earthAir, vacuumOrigin, upDir, upDir);
+  check(outToSpace.fromVacuum && !outToSpace.throughAtmosphere && outToSpace.transmittance.x == 1.0 &&
+            outToSpace.inScatter.x == 0.0 && outToSpace.inScatter.z == 0.0,
+        "a ray from vacuum away from the planet adds no atmosphere");
+  const Vec3d downDir{ 0.0, 0.0, -1.0 };
+  const AtmosphereResult downFromOrbit = scatterAtmosphere(earthAir, vacuumOrigin, downDir, downDir);
+  check(downFromOrbit.fromVacuum && downFromOrbit.throughAtmosphere &&
+            std::isfinite(downFromOrbit.inScatter.x) && std::isfinite(downFromOrbit.inScatter.z) &&
+            downFromOrbit.transmittance.x <= 1.0 && downFromOrbit.transmittance.x > 0.0 &&
+            near(planetSurfaceDistanceM(earthAir, vacuumOrigin, downDir), orbitAltitude, 1.0),
+        "a ray from vacuum into the atmosphere integrates the same Rayleigh + Mie shell");
+
+  // 8. Meter-bounded local hazards at Earth radius (soil, landslides, liquefaction, vortex rings).
+  PlanetaryInterior earthInterior(worlds[2], InteriorMode::EarthAnalogue);
+  LandslideParams lp;
+  LandslideModel slide(earthInterior, worlds[2], lp);
+  LandslideState ls = slide.makeState(direction);
+  check(ls.thicknessM > 0.0 && ls.thicknessM <= MaxSoilThicknessM && ls.thicknessM <= lp.maxThicknessM,
+        "soil thickness H stays capped at 100 m at Earth radius");
+  slide.refresh(ls, 0.5, true);
+  const double moved = slide.applyEarthquake(ls, 9.0, 0.05 * R, 0.5, true);
+  check(std::isfinite(moved) && ls.displacementM <= lp.maxDisplacementM + 1e-9 &&
+            ls.runoutM <= lp.maxRunoutM + 1e-9 && std::isfinite(ls.runoutM) && std::isfinite(ls.depositThicknessM),
+        "landslide displacement and runout stay within physical metre caps on Earth");
+  LiquefactionParams liqP;
+  LiquefactionModel liq(earthInterior, liqP);
+  LiquefactionInput liqIn;
+  liqIn.depthM = 10.0;
+  liqIn.layerThicknessM = 100000.0;
+  liqIn.waterHeightM = 100000.0;
+  liqIn.relativeDensity = 0.4;
+  liqIn.finesFraction = 0.05;
+  LiquefactionState liqState = liq.makeState(liqIn);
+  check(liqState.input.layerThicknessM <= liqP.maxLayerThicknessM &&
+            liqState.input.waterHeightM <= liqP.maxLayerThicknessM && liq.eligibility(liqState).eligible &&
+            std::isfinite(liqState.factorOfSafetyLiq),
+        "liquefaction layer thickness is capped in metres and the 1-20 m zone stays physical at Earth radius");
+  VortexRingParams ringP;
+  VortexRingSystem rings(earthInterior, 7, ringP);
+  VolcanoVent vent;
+  vent.kind = VolcanoKind::Shield;
+  vent.radiusFrac = 0.06;
+  vent.craterFrac = 0.10;
+  vent.heightFrac = 0.01;
+  vent.center = direction;
+  const double ventR = ringP.ventRadiusOfCrater * vent.craterFrac * vent.radiusFrac * R;
+  VolcanoEruption eruption;
+  eruption.vent = 0;
+  eruption.kind = VolcanoKind::Shield;
+  eruption.style = EruptionStyle::Effusive;
+  eruption.center = direction;
+  eruption.volumeM3 = 4.0 * 2.0 * ventR * Pi * ventR * ventR / ringP.slugGasFraction;
+  eruption.viscosityPaS = 100.0;
+  eruption.sourceTemperatureK = 1300.0;
+  eruption.gasFraction = 0.1;
+  check(rings.spawnFromEruption(eruption, vent),
+        "the same formation-number pulse still spawns a ring on Earth");
+  if (rings.ringCount() > 0) {
+    const VortexRing& ring = rings.ring(0);
+    check(ring.ventRadiusM <= ringP.maxVentRadiusM && ring.majorRadiusM <= ringP.initialRadiusOfVent * ringP.maxVentRadiusM + 1e-9 &&
+              ring.startAltitudeM <= ringP.maxStartAltitudeM && rings.maxClimbMeters() <= ringP.maxClimbM,
+          "vortex ring vent, radius, rim height and climb stay in physical metres on Earth");
+  } else {
+    check(false, "vortex ring spawns for the Earth meter-bounded check");
+  }
+}
+
 void testSwimming() {
   using namespace sandbox;
   constexpr double Pi = 3.14159265358979323846;
@@ -8987,6 +9246,7 @@ int main() {
   testVortexRings();
   testLandslides();
   testLiquefaction();
+  testEarthScalePlanet();
   testSwimming();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

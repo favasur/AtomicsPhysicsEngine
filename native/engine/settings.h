@@ -188,7 +188,7 @@ struct Settings {
     { "sync_date", "Sync with system date", LOOK, CHECK, 0, 1, 0, false, {} },
     { "sync_date_mode", "System sync mode", LOOK, CHOICE, 0, 1, 0, false, {} },
     // the sandbox world, from the next start (planet.h worldRadius)
-    { "planet_km", "Planet radius (km)", WORLDPAGE, SLIDER, 120, 700, 600, false, {} },
+    { "planet_km", "Planet radius (km)", WORLDPAGE, SLIDER, 120, 6371, 600, false, {} },
     { "close_detail", "Close-up surface detail", LOOK, SLIDER, 0, 2, 1, false, {} },
     { "restless_planet", "Survival on the restless planet", WORLDPAGE, CHECK, 0, 1, 0, false, {} },
   };
