@@ -200,7 +200,9 @@ jobs:
           name: build-${{ matrix.target }}
           retention-days: 7
           if-no-files-found: error
-          path: dist/engine-*
+          path: |
+            dist/engine-*.zip
+            dist/engine-*.tar.gz
 
   release:
     name: Publish the release
@@ -223,7 +225,7 @@ jobs:
           set -eu
           cd artifacts
           rm -f SHA256SUMS.txt
-          sha256sum engine-* > SHA256SUMS.txt
+          sha256sum engine-*.zip engine-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish the release
@@ -232,8 +234,9 @@ jobs:
         run: |
           set -eu
           tag="${GITHUB_REF_NAME}"
+          assets=(artifacts/engine-*.zip artifacts/engine-*.tar.gz artifacts/SHA256SUMS.txt)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$tag" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" artifacts/* --repo "$GITHUB_REPOSITORY" --title "Atomics Physics Engine $tag" --generate-notes
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --title "Atomics Physics Engine $tag" --generate-notes
           fi
