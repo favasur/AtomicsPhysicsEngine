@@ -49,6 +49,41 @@ enum Marking : uint32_t {
 // leaves the hillside surface intact and adds an inward arch shell
 enum SurfaceMode : uint8_t { kSurfaceFill = 0, kSurfaceBridge = 1, kSurfaceTunnel = 2 };
 
+// one traffic lane of a road segment: signed lateral offset (+left of node0 -> node1) and travel direction
+// (+1 travels node0 -> node1, -1 travels node1 -> node0). Forward lanes keep right (negative w), backward lanes keep right
+// on the opposite side (positive w), so a two-lane road is {-1.75, +1} and {+1.75, -1}.
+struct Lane {
+  double w = 0;
+  int dir = 1;
+};
+
+// a road type is a lane layout: overall carriageway width plus how many lanes run each way. Asymmetric and one-way layouts
+// have zero lanes in one direction or unequal counts. The offsets are spread evenly across the carriageway.
+struct RoadType {
+  const char* name = "";
+  double halfWidth = 3.5;
+  int forward = 1, backward = 1;
+};
+
+inline const std::vector<RoadType>& roadTypes() {
+  static const std::vector<RoadType> types = {
+    { "Two-lane", 3.5, 1, 1 },
+    { "One-way 2", 3.5, 2, 0 },
+    { "2+1", 5.25, 2, 1 },
+    { "Four-lane", 7.0, 2, 2 },
+    { "One-way 3", 5.25, 3, 0 },
+    { "3+1", 7.0, 3, 1 },
+  };
+  return types;
+}
+
+inline int roadTypeCount() { return int(roadTypes().size()); }
+
+inline const RoadType& roadTypeAt(int index) {
+  const auto& t = roadTypes();
+  return t[size_t(std::clamp(index, 0, int(t.size()) - 1))];
+}
+
 // road placement tools and snapping options
 enum RoadPlacementMode : int { kPlaceFreeform = 0, kPlaceStraight = 1, kPlaceCurved = 2, kPlaceGrid = 3, kUpgradeRoad = 4, kDeleteRoad = 5 };
 
@@ -167,6 +202,8 @@ struct RoadSegment {
 
   V2 ctrl[4];  // P0, P1, P2, P3 in the chart's local plane
   int node0 = -1, node1 = -1;
+  int type = 0;            // index into roadTypes(), -1 for a custom width/layout
+  std::vector<Lane> lanes; // real lane array: offsets and directions, regenerated from the type
   double halfWidth = 3.5;
   double maxGrade = 0.10;  // |dh/ds| limit (10 percent)
   double repose = 1.5;     // m: horizontal run per metre of embankment height (1.5 : 1)
@@ -438,9 +475,31 @@ struct RoadSegment {
   }
 };
 
+// rebuild a segment's real lane array from its road type, spreading lanes evenly across the carriageway
+inline void rebuildLanesFromType(RoadSegment& s) {
+  s.lanes.clear();
+  const RoadType& t = roadTypeAt(s.type);
+  const int total = t.forward + t.backward;
+  if (total <= 0) return;
+  s.halfWidth = t.halfWidth;
+  const double lw = 2.0 * s.halfWidth / double(total);
+  // forward lanes keep right (negative w), backward lanes keep right on the opposite side (positive w)
+  for (int k = 0; k < t.forward; k++) s.lanes.push_back({ -s.halfWidth + (k + 0.5) * lw, 1 });
+  for (int k = 0; k < t.backward; k++) s.lanes.push_back({ s.halfWidth - (k + 0.5) * lw, -1 });
+}
+
+inline void scaleLanes(RoadSegment& s, double newHalfWidth) {
+  const double old = s.halfWidth;
+  if (!(old > 1e-9)) return;
+  const double f = newHalfWidth / old;
+  for (Lane& l : s.lanes) l.w *= f;
+  s.halfWidth = newHalfWidth;
+}
+
 struct PadArm {  // one road arm that leaves a junction pad, for stop bars and turn guide arcs
   V2 dir;               // unit direction from the node out along the arm
   double halfWidth = 0, exitDist = 0;  // road half width, distance to where the pad polygon ends along dir
+  int leaving = 0, approaching = 0;    // real lanes travelling outward along the arm and toward the node
 };
 
 struct Pad {  // flat junction patch polygon at height h, banks outside
@@ -543,8 +602,10 @@ struct RoadNetwork {
     return int(nodes.size()) - 1;
   }
 
-  // P0 and P3 are the node positions; p1 and p2 are the two free Bezier handles
-  int addSegment(int n0, int n1, V2 p1, V2 p2, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5) {
+  // P0 and P3 are the node positions; p1 and p2 are the two free Bezier handles. roadType >= 0 selects a named road type
+  // (its widths and real lane array); roadType < 0 derives a two-way layout from halfWidth.
+  int addSegment(int n0, int n1, V2 p1, V2 p2, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
+                 int roadType = -1) {
     RoadSegment s;
     s.node0 = n0;
     s.node1 = n1;
@@ -552,11 +613,30 @@ struct RoadNetwork {
     s.ctrl[1] = p1;
     s.ctrl[2] = p2;
     s.ctrl[3] = nodes[size_t(n1)].p;
-    s.halfWidth = halfWidth;
     s.maxGrade = maxGrade;
     s.repose = repose;
+    if (roadType >= 0 && roadType < roadTypeCount()) {
+      s.type = roadType;
+      rebuildLanesFromType(s);
+    } else {
+      s.type = -1;  // custom width
+      s.halfWidth = halfWidth;
+      // right-hand two-lane fallback: forward lane right of centre, backward lane left of centre
+      s.lanes.push_back({ -halfWidth * 0.5, 1 });
+      s.lanes.push_back({ halfWidth * 0.5, -1 });
+    }
     segs.push_back(std::move(s));
     return int(segs.size()) - 1;
+  }
+
+  // change a segment's road type and real lane layout, then rebuild pads, profiles and render samples
+  bool setSegmentType(int segIndex, int roadType) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    RoadSegment& s = segs[size_t(segIndex)];
+    s.type = std::clamp(roadType, 0, roadTypeCount() - 1);
+    rebuildLanesFromType(s);
+    build();
+    return true;
   }
 
   // record index of a pad header in gpuSamples(): all segment samples come first, then each pad header, polygon and arms
@@ -981,7 +1061,9 @@ struct RoadNetwork {
   // add the segment, and rebuild the junction pads and profiles. Returns the new segment ID, or -1.
   int placeSegment(V2 a, V2 b, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
                    uint32_t junctionMarks = kMarkAll, double h0 = 1e300, double h1 = 1e300,
-                   const SnapSettings* snaps = nullptr, bool straight = false) {
+                   const SnapSettings* snaps = nullptr, bool straight = false, int roadType = -1) {
+    const int type = std::clamp(roadType, 0, roadTypeCount() - 1);
+    const double w = roadType >= 0 ? roadTypeAt(type).halfWidth : halfWidth;
     const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
     const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
     const size_t segBefore = segs.size();
@@ -994,11 +1076,12 @@ struct RoadNetwork {
     if (len < 1.0) return -1;
     int id = -1;
     if (straight) {
-      id = addSegment(n0, n1, p0 + (p1 - p0) * (1.0 / 3.0), p0 + (p1 - p0) * (2.0 / 3.0), halfWidth, maxGrade, repose);
+      id = addSegment(n0, n1, p0 + (p1 - p0) * (1.0 / 3.0), p0 + (p1 - p0) * (2.0 / 3.0), w, maxGrade, repose,
+                      roadType >= 0 ? type : -1);
     } else {
       const V2 t0 = nodeTangent(n0, p1), t1 = nodeTangent(n1, p0);
       const double handle = std::clamp(len * 0.36, 1.0, 60.0);
-      id = addSegment(n0, n1, p0 + t0 * handle, p1 + t1 * handle, halfWidth, maxGrade, repose);
+      id = addSegment(n0, n1, p0 + t0 * handle, p1 + t1 * handle, w, maxGrade, repose, roadType >= 0 ? type : -1);
     }
     build();
     return id;
@@ -1008,7 +1091,9 @@ struct RoadNetwork {
   // a -> bend -> b is converted exactly to a cubic Bezier.
   int placeCurved(V2 a, V2 bend, V2 b, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
                   uint32_t junctionMarks = kMarkAll, double h0 = 1e300, double h1 = 1e300,
-                  const SnapSettings* snaps = nullptr) {
+                  const SnapSettings* snaps = nullptr, int roadType = -1) {
+    const int type = std::clamp(roadType, 0, roadTypeCount() - 1);
+    const double w = roadType >= 0 ? roadTypeAt(type).halfWidth : halfWidth;
     const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
     const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
     const size_t segBefore = segs.size();
@@ -1020,7 +1105,7 @@ struct RoadNetwork {
     if (len2(p3 - p0) < 1.0) return -1;
     const V2 p1 = p0 + (bend - p0) * (2.0 / 3.0);
     const V2 p2 = p3 + (bend - p3) * (2.0 / 3.0);
-    const int id = addSegment(n0, n1, p1, p2, halfWidth, maxGrade, repose);
+    const int id = addSegment(n0, n1, p1, p2, w, maxGrade, repose, roadType >= 0 ? type : -1);
     build();
     return id;
   }
@@ -1028,7 +1113,10 @@ struct RoadNetwork {
   // three-click grid placement: a = corner, b = width corner, c = point on the length side. Builds a rectangular block
   // of four straight segments. h[0..3] are the four corner heights (p0, p1, p2, p3). Returns the segment count added.
   int placeGrid(V2 a, V2 b, V2 c, const double h[4], double halfWidth = 3.5, double maxGrade = 0.10,
-                double repose = 1.5, uint32_t junctionMarks = kMarkAll, const SnapSettings* snaps = nullptr) {
+                double repose = 1.5, uint32_t junctionMarks = kMarkAll, const SnapSettings* snaps = nullptr,
+                int roadType = -1) {
+    const int type = std::clamp(roadType, 0, roadTypeCount() - 1);
+    const double roadW = roadType >= 0 ? roadTypeAt(type).halfWidth : halfWidth;
     const V2 w = b - a;
     const double wl = len2(w);
     if (wl < 2.0) return -1;
@@ -1049,7 +1137,8 @@ struct RoadNetwork {
     auto straightSeg = [&](int na, int nb) {
       const V2 q0 = nodes[size_t(na)].p, q1 = nodes[size_t(nb)].p;
       if (len2(q1 - q0) < 1.0) return -1;
-      return addSegment(na, nb, q0 + (q1 - q0) * (1.0 / 3.0), q0 + (q1 - q0) * (2.0 / 3.0), halfWidth, maxGrade, repose);
+      return addSegment(na, nb, q0 + (q1 - q0) * (1.0 / 3.0), q0 + (q1 - q0) * (2.0 / 3.0), roadW, maxGrade, repose,
+                        roadType >= 0 ? type : -1);
     };
     int added = 0;
     const int ids[4] = { straightSeg(n0, n1), straightSeg(n1, n2), straightSeg(n2, n3), straightSeg(n3, n0) };
@@ -1058,10 +1147,13 @@ struct RoadNetwork {
     return added == 4 ? 4 : -1;
   }
 
-  // upgrade: change a segment width, then rebuild its pads and profile
+  // upgrade: change a segment width, keeping the lane count and scaling lane offsets with the roadbed
   bool upgradeSegment(int segIndex, double newHalfWidth) {
     if (segIndex < 0 || segIndex >= int(segs.size())) return false;
-    segs[size_t(segIndex)].halfWidth = std::clamp(newHalfWidth, 2.5, 8.0);
+    RoadSegment& s = segs[size_t(segIndex)];
+    const double w = std::clamp(newHalfWidth, 2.5, 8.0);
+    if (s.type >= 0 && std::fabs(roadTypeAt(s.type).halfWidth - w) > 1e-6) s.type = -1;  // custom width now
+    scaleLanes(s, w);
     build();
     return true;
   }
@@ -1074,6 +1166,7 @@ struct RoadNetwork {
     std::swap(s.node0, s.node1);
     std::swap(s.ctrl[0], s.ctrl[3]);
     std::swap(s.ctrl[1], s.ctrl[2]);
+    for (Lane& l : s.lanes) { l.w = -l.w; l.dir = -l.dir; }  // reverse travel direction and mirror the lane offset
     const double len = s.length;
     auto mirror = [&](MarkPoint& mp) {
       if (!mp.segment || mp.target != segIndex) return;
@@ -1265,6 +1358,15 @@ struct RoadNetwork {
         arm.dir = in.outward;
         arm.halfWidth = in.w;
         arm.exitDist = rayExitDistance(nd.p, arm.dir, nd.patch);
+        const RoadSegment& sg = segs[size_t(in.seg)];
+        if (!sg.lanes.empty()) {
+          for (const Lane& ln : sg.lanes) {
+            const bool leaves = (ln.dir > 0) != in.atEnd;
+            (leaves ? arm.leaving : arm.approaching)++;
+          }
+        } else {
+          arm.leaving = arm.approaching = 1;
+        }
         pd.arms.push_back(arm);
       }
       if (!inc[ni].empty()) avgW /= double(inc[ni].size());
@@ -1468,7 +1570,7 @@ struct RoadNetwork {
         out.push_back(vg);
         r = std::max(r, len2(v - pd.c));
       }
-      // arm records: (outward dir x, z, half width, -3), (distance to pad edge, 0, 0, -3)
+      // arm records: (outward dir x, z, half width, -3), (distance to pad edge, leaving lanes, approaching lanes, -3)
       for (const PadArm& arm : pd.arms) {
         double dx = arm.dir.x, dz = arm.dir.z;
         if (chart.id != view.id) {
@@ -1489,6 +1591,8 @@ struct RoadNetwork {
         ag.z = float(arm.halfWidth);
         ag.w = -3.f;
         ag.h = float(arm.exitDist);
+        ag.W = float(arm.leaving);
+        ag.repose = float(arm.approaching);
         ag.code = -3;
         out.push_back(ag);
       }
@@ -1600,6 +1704,8 @@ struct RoadNetwork {
         }
       }
     }
+    // asphalt lane markings (road type lane boundaries and segment-anchored user lines) reuse the marking line records
+    appendLaneMarkRecords(out);
     return out;
   }
 
@@ -1631,7 +1737,94 @@ struct RoadNetwork {
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return !out.empty();
   }
+
+  // append asphalt marking-tool records in (s, w) segment coordinates, owned by 100000 + segment index. Lane
+  // boundaries from the road type plus any F8 segment-anchored lines, crosswalks and fillers reuse the pad renderer.
+  void appendLaneMarkRecords(std::vector<GpuSample>& out) const {
+    auto emitLine = [&](int seg, double s0, double w0, double s1, double w1, int style, uint32_t c1, uint32_t c2,
+                        float width, float dash, float gap) {
+      // record -10: A = (s0, w0, s1, w1), B = (color1, width, style, code); record -11: C = (color2, dash, gap, owner)
+      GpuSample r;
+      r.x = float(s0); r.y = float(w0); r.z = float(s1); r.w = float(w1);
+      r.h = float(c1 & 0xFFFFFFu); r.W = width; r.repose = float(style); r.code = -10.f;
+      out.push_back(r);
+      GpuSample st;
+      st.x = float(c2 & 0xFFFFFFu); st.y = dash; st.z = gap; st.w = float(100000 + seg);
+      st.code = -11.f;
+      out.push_back(st);
+    };
+    for (size_t si = 0; si < segs.size(); si++) {
+      const RoadSegment& sg = segs[si];
+      const int owner = 100000 + int(si);
+      auto clampS = [&](double s) { return std::clamp(s, 0.0, sg.length); };
+      if (sg.lanes.size() >= 2 && sg.length > 6.0) {
+        std::vector<Lane> sorted = sg.lanes;
+        std::sort(sorted.begin(), sorted.end(), [](const Lane& a, const Lane& b) { return a.w < b.w; });
+        double lastBoundary = -1e300;
+        for (size_t k = 0; k + 1 < sorted.size(); k++) {
+          const double wb = 0.5 * (sorted[k].w + sorted[k + 1].w);
+          if (std::fabs(wb - lastBoundary) < 0.05) continue;
+          lastBoundary = wb;
+          const bool opposing = sorted[k].dir != sorted[k + 1].dir;
+          if (opposing)
+            emitLine(int(si), 2.4, wb, sg.length - 2.4, wb, kLineDoubleSolid, 0xE0C030, 0xE0C030, 0.14f, 1.5f, 1.5f);
+          else
+            emitLine(int(si), 2.4, wb, sg.length - 2.4, wb, kLineDashed, 0xE8E8DC, 0xE8E8DC, 0.14f, 3.0f, 4.5f);
+        }
+      }
+      // marking editor shapes placed with segment anchors render on the asphalt in the same (s, w) frame
+      for (const MarkLine& l : markLines) {
+        if (!l.a.segment || !l.b.segment || l.a.target != int(si) || l.b.target != int(si)) continue;
+        emitLine(int(si), clampS(l.a.splitShift), l.a.lateralW, clampS(l.b.splitShift), l.b.lateralW, l.style, l.color,
+                 l.color2, l.width, l.dash, l.gap);
+      }
+      for (const MarkCrosswalk& c : markCrosswalks) {
+        if (!c.a.segment || !c.b.segment || c.a.target != int(si) || c.b.target != int(si)) continue;
+        GpuSample r;
+        r.x = float(clampS(c.a.splitShift)); r.y = float(c.a.lateralW); r.z = float(clampS(c.b.splitShift));
+        r.w = float(c.b.lateralW);
+        r.h = float(c.color & 0xFFFFFFu); r.W = c.width; r.repose = float(c.style); r.code = -12.f;
+        out.push_back(r);
+        GpuSample st;
+        st.x = float(c.color2 & 0xFFFFFFu); st.w = float(owner); st.code = -13.f;
+        out.push_back(st);
+      }
+      for (const MarkFiller& f : markFillers) {
+        if (f.outline.size() < 3) continue;
+        bool own = true;
+        for (const MarkPoint& mp : f.outline)
+          if (!mp.segment || mp.target != int(si)) { own = false; break; }
+        if (!own) continue;
+        GpuSample h;
+        h.x = float(f.style); h.y = float(f.color & 0xFFFFFFu); h.z = float(f.outline.size()); h.w = float(owner);
+        h.code = -14.f;
+        out.push_back(h);
+        for (const MarkPoint& mp : f.outline) {
+          GpuSample vg;
+          vg.x = float(clampS(mp.splitShift)); vg.y = float(mp.lateralW); vg.code = -15.f;
+          out.push_back(vg);
+        }
+      }
+    }
+  }
 };
+
+// deterministic hash of the lane layout (counts, directions and offsets), used to invalidate the traffic lane graph
+inline uint64_t laneLayoutSignature(const RoadNetwork& net) {
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  mix(net.segs.size());
+  for (const RoadSegment& sg : net.segs) {
+    mix(uint64_t(sg.type + 7));
+    mix(uint64_t(std::llround(sg.halfWidth * 1000.0)));
+    mix(sg.lanes.size());
+    for (const Lane& l : sg.lanes) {
+      mix(uint64_t(l.dir + 3));
+      mix(uint64_t(std::llround(l.w * 1000.0)));
+    }
+  }
+  return h;
+}
 
 // ---- the network of the world (shared by the engine and the sandbox adapter: inline statics, like planet.h) ----
 inline RoadNetwork& network() {
@@ -1696,7 +1889,8 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
     v.edgeDist = -1.f;
     return v;
   };
-  for (const RoadSegment& r : net.segs) {
+  for (size_t segIndex = 0; segIndex < net.segs.size(); segIndex++) {
+    const RoadSegment& r = net.segs[segIndex];
     const int n = int(r.sample.size());
     if (n < 2) continue;
     std::vector<Vertex> grid(size_t(n) * COLS);
@@ -1733,7 +1927,7 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
         v.nx = float(-gx / nl);
         v.ny = float(1 / nl);
         v.nz = float(-gz / nl);
-        v.side = float(a);
+        v.side = float(segIndex);  // segment index for asphalt lane-marking records (road.frag reads it as vSeg)
         v.s = float(sm.s);
         v.w = float(w);
         v.halfWidth = float(r.halfWidth);
@@ -2242,8 +2436,13 @@ struct LaneGraph {
     for (size_t i = 0; i < net.segs.size(); i++) {
       const RoadSegment& sg = net.segs[i];
       if (sg.sample.size() < 2) continue;
+      if (!sg.lanes.empty()) {
+        // real lane arrays: every lane becomes a directed edge at its own signed lateral offset
+        for (const Lane& ln : sg.lanes) edges.push_back({ int(i), ln.dir >= 0, rh ? ln.w : -ln.w });
+        continue;
+      }
       const double w = std::max(0.5, sg.halfWidth * laneFrac);
-      // right-hand traffic keeps right: forward lane is on -left, backward lane on +left
+      // legacy fallback (no lane array): right-hand traffic keeps right: forward lane on -left, backward on +left
       edges.push_back({ int(i), true, rh ? -w : w });
       edges.push_back({ int(i), false, rh ? w : -w });
     }
@@ -2285,12 +2484,18 @@ struct LaneGraph {
         const V2 p0 = edgeEndPoint(a), p3 = edgeStartPoint(b);
         const V2 t0 = travelDir(a, true), t3 = travelDir(b, false);
         const double d = len2(p3 - p0);
-        if (d < 0.05) continue;
-        const V2 p1 = p0 + t0 * (d / 3.0), p2 = p3 - t3 * (d / 3.0);
         LaneConnector c;
         c.fromEdge = int(fi);
         c.toEdge = int(ti);
         c.node = node;
+        if (d < 0.05) {
+          // coincident lane endpoints (straight continuation or same-offset lane change): keep the lane-level link
+          c.pts = { p0, p3 };
+          c.length = d;
+          connectors.push_back(std::move(c));
+          continue;
+        }
+        const V2 p1 = p0 + t0 * (d / 3.0), p2 = p3 - t3 * (d / 3.0);
         constexpr int STEPS = 10;
         V2 prev = p0;
         c.pts.push_back(p0);
@@ -2416,7 +2621,11 @@ struct LanePath {
         if (graph.edges[size_t(cand)].seg == e.seg) continue;
         const V2 tout = dirAt(cand, false);
         const double dp = dot2(tin, tout), cr = cross2(tin, tout);
-        const double score = dp - double(turnBias) * 0.6 * cr;
+        // lane-level preference: keep right through straight/right turns and take the inner lane on a left turn
+        const LaneEdge& ce = graph.edges[size_t(cand)];
+        const double rightness = ce.forward ? -ce.w : ce.w;  // positive = further right in this travel direction
+        const double laneBias = cr > 0.25 ? -0.03 : 0.03;
+        const double score = dp - double(turnBias) * 0.6 * cr + laneBias * rightness;
         if (score > bestScore) { bestScore = score; best = cand; }
       }
       if (best < 0) break;
