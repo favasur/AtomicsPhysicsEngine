@@ -8,8 +8,10 @@ layout(location = 0) out vec3 vP;
 layout(location = 1) out vec3 vN;
 layout(location = 2) out float vKind;
 layout(location = 3) out vec4 vRoad;  // s, w, half width, distance to the nearest segment end (negative: no markings)
+layout(location = 4) out float vSeg;   // segment index for asphalt lane-marking records
 
 void main() {
+
   const int v = gl_VertexIndex;
   const vec4 a = pc.g.ROADV.d[3 * v];
   const vec4 b = pc.g.ROADV.d[3 * v + 1];
@@ -20,5 +22,6 @@ void main() {
   vN = b.xyz;
   vKind = a.w;
   vRoad = c;
+  vSeg = b.w;
   gl_Position = shifted(vec4(dot(rel, pc.g.right) * pc.g.fx, -dot(rel, pc.g.up) * pc.g.fy, 0.015, dot(rel, pc.g.fwd)));
 }
