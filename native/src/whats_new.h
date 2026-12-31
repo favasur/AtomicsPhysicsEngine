@@ -7,6 +7,36 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 27.01.01: Roads, real vehicles and the sky", nullptr },
+  { "Road network and traffic",
+    "Build a connected road network with junctions, pads and road signs. Roads carry real lane arrays, asphalt markings and "
+    "lane-following traffic cars with procedural engine and tyre sound. Tier 1 traffic advances with kinematic lane stepping." },
+  { "Road building tools",
+    "Place straight, curved and grid roads, raise and lower them with PageUp and PageDown, snap to grid, angle and "
+    "guidelines, see a live preview and snap label before each click, and upgrade or delete existing roads." },
+  { "Headless vehicle physics",
+    "A planet-anchored double-precision vehicle core simulates chassis, suspension, tyres, drivetrain, brakes, reverse, "
+    "anti-roll and sleeping. Low-speed tyre relaxation holds static friction below 1.5 m/s, and a curved-planet lane "
+    "follower keeps road vehicles on the lane surface." },
+  { "Earth-scale surface and air",
+    "Earth-radius worlds use relative-to-eye double precision, horizon-culled cube-sphere tiles, reversed-Z depth and "
+    "metre-bounded local hazards. A continuous Rayleigh and Mie atmosphere shell grows from 12 km on small worlds to "
+    "100 km on Earth, with 8 km Rayleigh and 1.2 km Mie scale heights, and works from vacuum to the ground." },
+  { "Real Solar System sky",
+    "The sky draws real-scale Solar System planets from Mercury to Neptune at true distances, directions and sizes. "
+    "Planets and moons have albedo, phase, ring markers, inverse-square sunlight, sub-pixel point-spread brightness, "
+    "retarded light and a steam or vacuum medium." },
+  { "Real Moon and eclipses",
+    "The Moon now sits at its real mean angular radius and distance. Solar and lunar eclipse geometry, umbra, penumbra, "
+    "eclipse seasons, obliquity and local solar time use the real Moon, Earth and Sun sizes and distances." },
+  { "Binary stars and stellar catalog",
+    "Stars orbit as barycentric binaries with Keplerian elements, mass-luminosity and Stefan-Boltzmann relations, "
+    "Hill and Roche limits, and eclipsing binaries. The procedural catalog adds brown dwarfs, giants and red "
+    "supergiants up to the renderer's 2e12 m radius limit." },
+  { "Shared survival mechanics",
+    "Tree felling produces planet-anchored logs through the shared headless cutting rules. Stone axe and pick knapping, "
+    "clay forming and bloomery or crucible smelting now validate recipes through the same headless crafting and "
+    "materials code used by tests." },
   { "Version 1.15: On favasur's engine", nullptr },
   { "Two engines in one",
     "The planet, its moving plates, seasons, swimming, power and tunnels are favasur's own 26.26. The stars, "

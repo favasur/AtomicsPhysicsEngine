@@ -132,9 +132,9 @@ vec3 sunlight() {
 // Zaluskia is only 3 km in radius: from high up its air has to be a thin rim, or there would be no space round it
 #define THIN (WILD ? mix(1.0, 0.16, smoothstep(250.0, 3200.0, PL.alt)) : 1.0)
 // Runtime air shell: 12 km / 1.6 km / 240 m on the 600 km world, growing to 100 km / 8 km / 1.2 km on Earth.
-float airTopM() { return clamp(0.02 * PL.R, 12000.0, 100000.0); }
-float airHR() { return clamp(0.0026666667 * PL.R, 1600.0, 8000.0) * THIN; }
-float airHM() { return clamp(0.0004 * PL.R, 240.0, 1200.0) * THIN; }
+float airTopM() { return PL.build[24]; }
+float airHR() { return PL.build[25] * THIN; }
+float airHM() { return PL.build[26] * THIN; }
 #define MIE (PL.falls.w == 3 ? 9.0e-5 : 3.0e-5)
 // Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light
 #define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y & 255])

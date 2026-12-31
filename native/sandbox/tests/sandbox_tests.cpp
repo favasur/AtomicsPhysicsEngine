@@ -34,6 +34,8 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "seasons.h"
+#include "solar_system.h"
+#include "star_system.h"
 #include "surface_lod.h"
 #include "swimming.h"
 #include "tectonics.h"
@@ -6100,42 +6102,53 @@ void testEphemeris() {
   check(near(fullMoon.planetSunlitFromMoon, 0.0, 1e-12), "the planet is dark as seen from a full moon");
   check(near(quarter.illuminatedFraction, 0.5, 1e-12), "a quarter moon is half illuminated");
 
-  // Lunar eclipse: planet anti-solar shadow cone
-  const double Rp = 120000.0, Rm = 31700.0, Rs = kSunRadiusM, Ds = kSunDistanceM, dMoon = 2.1e6;
+  // Real astronomical values: Earth, Moon and Sun at the mean Moon distance.
+  KeplerOrbit realMoon = moonOrbit();
+  check(near(realMoon.semiMajorAxisM, kMoonSemiMajorAxisM, 0.0) && near(realMoon.eccentricity, kMoonEccentricity, 1e-15) &&
+            near(kSunDistanceM, kAuM, 0.0),
+        "default moon orbit and sunlight use real Earth-Moon-Sun scales");
+  check(near(std::asin(kMoonRadiusM / kMoonSemiMajorAxisM), 0.0045198, 1e-6) &&
+            near(std::asin(kSunRadiusM / kSunDistanceM), 0.0046546, 1e-6),
+        "real Moon and Sun angular radii straddle each other near mean distance");
+
+  // Lunar eclipse: Earth's anti-solar shadow cone at the real Moon distance.
+  const double Rp = kEarthRadiusM, Rm = kMoonRadiusM, Rs = kSunRadiusM, Ds = kSunDistanceM, dMoon = kMoonSemiMajorAxisM;
   const Vec3 sun{ 1, 0, 0 }, moon{ -dMoon, 0, 0 };
   const ShadowCone umbra = lunarShadow(moon, sun, Rp, Rm, Rs, Ds);
   const double rPen = Rp + dMoon * (Rs + Rp) / Ds, rUmb = Rp - dMoon * (Rs - Rp) / Ds;
   check(umbra.active && near(umbra.distanceAlongAntiSunM, dMoon, 1e-6) && near(umbra.perpendicularOffsetM, 0.0, 1e-9),
-        "the anti-solar shadow axis is measured from the planet");
-  check(near(umbra.penumbraRadiusM, rPen, 1e-6) && near(umbra.umbraRadiusM, rUmb, 1e-6),
-        "penumbra and umbra radii follow the cone formulas");
+        "the anti-solar shadow axis is measured from Earth");
+  check(near(umbra.penumbraRadiusM, rPen, 1e-6) && near(umbra.umbraRadiusM, rUmb, 1e-6) && rUmb > Rm,
+        "penumbra and umbra radii follow the real Earth-Sun cone formulas");
   check(near(umbra.umbraCoverage, 1.0, 1e-12) && near(umbra.penumbraCoverage, 1.0, 1e-12),
-        "a moon on the shadow axis is fully inside the umbra");
+        "the real Moon on the shadow axis is fully inside Earth's umbra");
   const ShadowCone edge = lunarShadow({ -dMoon, rUmb + 0.5 * Rm, 0 }, sun, Rp, Rm, Rs, Ds);
   check(near(edge.umbraCoverage, 0.25, 1e-9) && edge.penumbraCoverage > 0.9,
-        "umbra coverage changes smoothly across the moon's disc");
+        "umbra coverage changes smoothly across the Moon's disc");
   const ShadowCone outside = lunarShadow({ -dMoon, rPen + Rm + 1.0, 0 }, sun, Rp, Rm, Rs, Ds);
   check(outside.umbraCoverage == 0.0 && outside.penumbraCoverage == 0.0,
-        "a moon outside the penumbra receives full sunlight");
+        "a Moon outside the penumbra receives full sunlight");
   check(!lunarShadow({ dMoon, 0, 0 }, sun, Rp, Rm, Rs, Ds).active,
-        "there is no lunar eclipse on the sunward side of the planet");
+        "there is no lunar eclipse on the sunward side of Earth");
 
-  // Solar eclipse: total near perigee, annular near apogee, partial off axis
-  const SolarEclipse total = solarEclipse({ 0, 0, 0 }, { 1.9e6, 0, 0 }, sun, Rm, Rs, Ds);
+  // Solar eclipse: total near lunar perigee, annular near apogee, partial off axis.
+  const double dPerigee = kMoonSemiMajorAxisM * (1.0 - kMoonEccentricity);
+  const double dApogee = kMoonSemiMajorAxisM * (1.0 + kMoonEccentricity);
+  const SolarEclipse total = solarEclipse({ 0, 0, 0 }, { dPerigee, 0, 0 }, sun, Rm, Rs, Ds);
   check(total.total && near(total.totalFactor, 1.0, 1e-9) && near(total.coverage, 1.0, 1e-9),
-        "a near supermoon covers the sun completely");
-  const SolarEclipse annular = solarEclipse({ 0, 0, 0 }, { 2.23e6, 0, 0 }, sun, Rm, Rs, Ds);
-  const double areaRatio = (std::asin(Rm / 2.23e6) / std::asin(Rs / Ds));
+        "the real Moon at perigee covers the Sun completely");
+  const SolarEclipse annular = solarEclipse({ 0, 0, 0 }, { dApogee, 0, 0 }, sun, Rm, Rs, Ds);
+  const double areaRatio = (std::asin(Rm / dApogee) / std::asin(Rs / Ds));
   check(annular.annular && near(annular.annularFactor, 1.0, 1e-9) &&
             near(annular.coverage, areaRatio * areaRatio, 0.01),
-        "a near micromoon leaves the sun's ring of fire");
-  const double dm = 2.1e6, sep = 0.5 * (std::asin(Rm / dm) + std::asin(Rs / Ds));
+        "the real Moon at apogee leaves the Sun's ring of fire");
+  const double dm = kMoonSemiMajorAxisM, sep = 0.5 * (std::asin(Rm / dm) + std::asin(Rs / Ds));
   const SolarEclipse partial =
       solarEclipse({ 0, 0, 0 }, { dm * std::cos(sep), dm * std::sin(sep), 0 }, sun, Rm, Rs, Ds);
   check(!partial.total && !partial.annular && partial.coverage > 0.15 && partial.coverage < 0.85,
-        "an off-axis moon makes a partial solar eclipse");
+        "an off-axis real Moon makes a partial solar eclipse");
   check(solarEclipse({ 0, 0, 0 }, { -dm, 0, 0 }, sun, Rm, Rs, Ds).coverage == 0.0,
-        "there is no solar eclipse when the moon is opposite the sun");
+        "there is no solar eclipse when the Moon is opposite the Sun");
 }
 
 void testSeasons() {
@@ -9173,6 +9186,148 @@ void testSwimming() {
 
 }  // namespace
 
+void testStarSystemsAndVacuum() {
+  using namespace sandbox::astro;
+  check(AU == 149597870700.0, "SI astronomical unit is exact");
+  check(LY == 9.4607304725808e15 && PC == 3.0856775814913673e16, "SI light-year and parsec constants");
+  check(G == 6.67430e-11 && C == 299792458.0 && SIGMA_SB == 5.670374419e-8, "exact G, c and Stefan-Boltzmann constants");
+
+  const auto orbit = [](double a, double e, double M0) {
+    OrbitElements o;
+    o.semiMajorAxisM = a;
+    o.eccentricity = e;
+    o.meanAnomalyAtEpochRad = M0;
+    return o;
+  };
+  // 1. Compact M-dwarf system.
+  {
+    StarSystem s;
+    s.name = "M dwarf";
+    const double M = 0.20 * SOLAR_MASS_KG, R = 0.25 * SOLAR_RADIUS_M, T = 3200.0;
+    const int star = s.addStar("M dwarf", M, R, T);
+    const double a = 0.05 * AU, Mp = 3.0e24;
+    const int planet = s.addPlanet(star, "b", Mp, 4.0e6, orbit(a, 0.05, 0.4), 0.3, 150000.0);
+    const double L = stefanBoltzmannLuminosityW(R, T);
+    check(near(s.luminosityW(star), L, L * 1e-12) && L > 0.0 && std::isfinite(L), "M dwarf luminosity from Stefan-Boltzmann");
+    const double n = meanMotionRadS(M, Mp, a);
+    check(near(n, std::sqrt(G * (M + Mp) / (a * a * a)), n * 1e-12), "Kepler mean motion uses both masses");
+    const double P = keplerPeriodS(M, Mp, a);
+    check(near(P, 2.0 * PI / n, 1e-6), "Kepler period is 2*pi/n");
+    const double t2 = P;
+    const Vec3d r0 = s.positionM(planet, 0.0), r1 = s.positionM(planet, t2);
+    check(vlen(vsub(r1, r0)) < 2.0e5 && std::isfinite(r1.x), "M dwarf planet returns after one period");
+    const double hill = hillRadiusM(a, 0.05, Mp, M);
+    check(hill > 0.0 && near(s.hillRadiusM(planet), hill, hill * 1e-12), "Hill radius matches a*(1-e)*cbrt(M/(3Mp))");
+    check(s.sanitizeOrbits() == false && s.orbitsValid(), "a safely spaced M-dwarf planet passes orbit validation");
+    const int moon = s.addMoon(planet, "moon", 4.0e22, 1.0e6, orbit(5.0e7, 0.0, 0.0));
+    const int ring = s.addRing(planet, "ring", 5.0e6, 8.0e6);
+    const double roche = s.rocheLimitM(planet, moon);
+    check(s.sanitizeOrbits() && s.orbitsValid(), "moons and rings inside the Roche limit are moved outside");
+    check(s.bodies[moon].orbit.semiMajorAxisM > roche, "sanitized moon orbit is beyond the Roche limit");
+    check(s.bodies[ring].orbit.semiMajorAxisM > s.bodies[planet].radiusM, "sanitized ring is outside the planet");
+  }
+
+  // 2. Solar analogue.
+  {
+    StarSystem s;
+    const double M = SOLAR_MASS_KG, R = SOLAR_RADIUS_M, T = 5772.0;
+    const int sun = s.addStar("Sun", M, R, T);
+    const double L = stefanBoltzmannLuminosityW(R, T);
+    check(near(L, 3.828e26, 2.0e24), "Solar analogue luminosity is about 3.83e26 W");
+    const double a = AU, Me = 5.972e24;
+    const double P = keplerPeriodS(M, Me, a) / 86400.0;
+    check(P > 365.0 && P < 366.0, "Earth-like orbit has a one-year period");
+    const int earth = s.addPlanet(sun, "Earth", Me, 6.378137e6, orbit(a, 0.016709, 0.0), 0.3, 120000.0);
+    const double d1 = vlen(vsub(s.positionM(earth, 0.0), s.positionM(sun, 0.0)));
+    const double f1 = s.apparentState(sun, s.positionM(earth, 0.0), 0.0).apparentFluxWm2;
+    const double f2 = s.apparentState(sun, vmul(s.positionM(sun, 0.0), 1.0) + Vec3d{ 2.0 * d1, 0, 0 }, 0.0).apparentFluxWm2;
+    check(near(f1, f2 * 4.0, f2 * 4.0 * 1e-9), "inverse-square stellar flux falls by four at twice the distance");
+    check(near(f1, L / (4.0 * PI * d1 * d1), (L / (4.0 * PI * d1 * d1)) * 1e-12), "stellar flux is L/(4*pi*d^2)");
+    const double delay = s.apparentState(sun, Vec3d{ AU, 0, 0 }, 0.0).lightDelayS;
+    check(near(delay, AU / C, 1e-6), "one AU of sunlight is delayed by exactly AU/c");
+    check(delay / 60.0 > 8.31 && delay / 60.0 < 8.33, "one AU light delay is about 8.32 minutes");
+    check(near(lightTravelTimeS(AU), AU / C, 0.0), "lightTravelTimeS uses exact c");
+    const double fsum = s.totalStarFluxWm2(Vec3d{ 0, 0, 0 }, 0.0);
+    check(near(fsum, s.apparentState(sun, Vec3d{ 0, 0, 0 }, 0.0).apparentFluxWm2, 1e-9), "total star flux includes the star");
+    const MediumSample vac = s.mediumAt(Vec3d{ 2.0 * AU, 0, 0 }, 0.0);
+    check(!vac.inAtmosphere && vac.rayleigh == 0.0 && vac.mie == 0.0 && vac.extinctionTau == 0.0 &&
+              vac.distanceFog == 0.0 && vac.dragDensity == 0.0 && vac.soundSpeedMps == 0.0,
+          "vacuum has zero scattering, fog, extinction, drag and sound");
+    const MediumSample dust = s.mediumAt(Vec3d{ 2.0 * AU, 0, 0 }, 0.0, 0.35);
+    check(near(dust.extinctionTau, 0.35, 1e-15) && dust.rayleigh == 0.0 && dust.dragDensity == 0.0,
+          "vacuum extinction is only explicit dust tau");
+  }
+
+  // 3. Wide red supergiant / binary system, including a 2e12 m radius star.
+  {
+    StarSystem s;
+    const double R = 2.0e12, R2 = 1.5e12;
+    const int a = s.addStar("Supergiant", 20.0 * SOLAR_MASS_KG, R, 3500.0);
+    const int b = s.addStar("Companion", 10.0 * SOLAR_MASS_KG, R2, 4200.0);
+    const double sep = 50.0 * AU;
+    check(s.addBinaryStar(a, b, orbit(sep, 0.2, 0.0)) == 0, "binary pair added");
+    check(s.orbitsValid(), "supergiant binary separation clears both stars and the Roche limit");
+    check(s.bodies[a].radiusM >= 2.0e12 && s.luminosityW(a) > 0.0 && std::isfinite(s.luminosityW(a)),
+          "supergiant radius at least 2e12 m is supported");
+    const double Lb = stefanBoltzmannLuminosityW(R2, 4200.0);
+    check(near(s.luminosityW(b), Lb, Lb * 1e-12), "companion luminosity uses its own radius and temperature");
+    const double pb = keplerPeriodS(20.0 * SOLAR_MASS_KG, 10.0 * SOLAR_MASS_KG, sep);
+    const double bary = vlen(s.barycentreM(0.0));
+    check(bary < 1.0 && std::isfinite(bary), "barycentric binary positions balance at the centre of mass");
+    const Vec3d a0 = s.positionM(a, 0.0), b0 = s.positionM(b, 0.0);
+    const Vec3d a1 = s.positionM(a, pb), b1 = s.positionM(b, pb);
+    check(vlen(vsub(a1, a0)) < 5.0e5 && vlen(vsub(b1, b0)) < 5.0e5, "binary pair returns after its Kepler period");
+    check(near(vlen(vsub(b0, a0)), sep * (1.0 - 0.2), 1.0), "binary separation follows its eccentric orbit");
+    const Vec3d observer{ 120.0 * AU, 0, 0 };
+    const std::vector<Eclipse> ec = s.eclipses(observer, 0.0);
+    bool found = false;
+    for (const Eclipse& e : ec)
+      if (e.star == a && e.occluder == b && e.coverage > 0.0 && e.umbra >= 0.0 && e.penumbra >= 0.0 &&
+          std::isfinite(e.coverage))
+        found = true;
+    check(found, "binary eclipse geometry gives a finite occlusion for the first star");
+  }
+
+  // 4. Four light-year background star: exact retarded delay and no distance cutoff.
+  {
+    StarSystem s;
+    s.addStar("Sun", SOLAR_MASS_KG, SOLAR_RADIUS_M, 5772.0);
+    const Vec3d p{ 4.24 * LY, 0, 0 };
+    BackgroundStar bg{ p, stefanBoltzmannLuminosityW(SOLAR_RADIUS_M, 5772.0), SOLAR_RADIUS_M, 5772.0 };
+    const auto states = s.apparentStates(Vec3d{ 0, 0, 0 }, 0.0, { bg });
+    const BodyState& far = states.back();
+    check(near(far.lightDelayS, 4.24 * YEAR_S, 4.24 * 365.25 * 86400.0 * 1e-9), "4.24 ly light delay is about 4.24 years");
+    check(far.lightDelayS > 4.0 * YEAR_S && far.lightDelayS < 4.5 * YEAR_S, "4.24 ly delay is in years");
+    const double expectedFlux = bg.luminosityW / (4.0 * PI * vlen(vsub(p, Vec3d{ 0, 0, 0 })) * vlen(vsub(p, Vec3d{ 0, 0, 0 })));
+    check(near(far.apparentFluxWm2, expectedFlux, expectedFlux * 1e-12) && far.apparentFluxWm2 > 0.0,
+          "background star flux has no cutoff and is inverse-square");
+    const double total = s.totalStarFluxWm2(Vec3d{ AU, 0, 0 }, 0.0, { bg });
+    check(total > far.apparentFluxWm2 && std::isfinite(total), "total flux sums background and local stars");
+    const Rgb cool = blackbodyRgb(3000.0), hot = blackbodyRgb(12000.0);
+    check(cool.r > cool.b && hot.b > hot.r && cool.r >= 0.99 && hot.b >= 0.99, "blackbody chromaticity follows temperature");
+    check(far.angularRadiusRad > 0.0 && far.angularRadiusRad < 1e-6, "geometric angular radius uses asin(R/d)");
+    const double theta = std::asin(std::clamp(SOLAR_RADIUS_M / (4.24 * LY), 0.0, 1.0));
+    check(near(far.angularRadiusRad, theta, 1e-15), "resolved angular radius matches asin(R/d)");
+  }
+
+  // 5. Interstellar cell + local double offsets keep nearby differences exact.
+  {
+    InterstellarCoord a;
+    a.cellX = 268000;  // about 4.24 ly with one-AU cells
+    a.cellY = 126000;
+    a.cellZ = -63000;
+    a.localOffsetM = { 1234.5, 7.25, 0.125 };
+    InterstellarCoord b = a;
+    b.localOffsetM.x += 1.0;
+    const Vec3d rel = interstellarRelativeM(b, a);
+    check(near(rel.x, 1.0, 1e-12), "interstellar local offsets keep metre differences");
+    check(std::fabs(a.localOffsetM.x) < INTERSTELLAR_CELL_M && std::isfinite(a.localOffsetM.x), "interstellar local offset stays in its cell");
+    const InterstellarCoord c = interstellarFromPosition(interstellarBarycentric(a));
+    check(c.cellX == a.cellX && vlen(interstellarRelativeM(c, a)) < 32.0,
+          "interstellar coordinate keeps its cell and local offset");
+  }
+}
+
 int main() {
   testMaterials();
   testAdapterPlanet();
@@ -9248,6 +9403,7 @@ int main() {
   testLiquefaction();
   testEarthScalePlanet();
   testSwimming();
+  testStarSystemsAndVacuum();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

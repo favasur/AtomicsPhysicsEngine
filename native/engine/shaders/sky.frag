@@ -93,6 +93,64 @@ vec3 ballLook(vec3 n, vec3 S, vec3 d, float t, float angle) { return bodyLook(LU
 #include "doom.glsl"
 #include "deep.glsl"
 
+// Star-system bodies: camera-relative directions already converted to float on the processor. Each body is a
+// billboard disc with inverse-square light and a phase term; below 1.5 pixels it switches smoothly to an
+// energy-conserving PSF point so distant stars and planets never vanish between pixels.
+vec4 solarBodies(vec3 d, float angle) {
+  vec4 best = vec4(0.0);
+  int n = PL.solarCount.x;
+  for (int i = 0; i < n; i++) {
+    vec4 a = PL.solar[4 * i];
+    vec4 col = PL.solar[4 * i + 1];
+    vec4 sunv = PL.solar[4 * i + 2];
+    vec3 dir = a.xyz;
+    float width = a.w;
+    if (width <= 0.0 || dot(d, dir) <= 0.0) continue;
+    float away = length(cross(d, dir));
+    if (away > width + 2.0 * angle) continue;
+    float D = 1.0 / width, b = dot(d, dir) * D, q = max(1.0 - away * away * D * D, 0.0), t = b - sqrt(q);
+    float flux = max(sunv.w, 0.0), mu0 = max(dot(sunv.xyz, -dir), 0.0);
+    int kind = int(col.a + 0.5);
+    float pixels = width / max(angle, 1e-7);
+    float psf = 1.0 - smoothstep(0.5, 1.5, pixels);
+    float r = max(width, angle * 0.65);
+    float g = exp(-away * away / max(r * r, 1e-12)) / max(3.14159265 * r * r, 1e-12);
+    float solid = 3.14159265 * width * width;
+    float pointEnergy = g * solid;  // integrates to the resolved disc's flux
+    vec3 discBase = col.rgb * sunWhite() * flux;
+    vec3 pointColor = (kind == 3 ? discBase * (18.0 * mu0 + 0.02) : discBase * (0.25 + 0.75 * mu0) * 3.0) * pointEnergy;
+    float pointAlpha = clamp(pointEnergy * (kind == 3 ? 1.0 : 0.25 + flux * 2.0), 0.0, 1.0);
+    if (psf >= 0.999) {
+      if (pointAlpha > best.a) best = vec4(pointColor, pointAlpha);
+      continue;
+    }
+    float edge = smoothstep(width + angle, width - angle, away);
+    vec3 nrm = normalize(d * t - dir * D), albedo = col.rgb;
+    vec3 disc;
+    if (kind == 3) {
+      float limbDark = 0.65 + 0.35 * sqrt(max(1.0 - dot(nrm, -d) * dot(nrm, -d), 0.0));
+      disc = col.rgb * sunWhite() * 18.0 * flux * limbDark;
+    } else {
+      if (kind == 1) {
+        float band = 0.5 + 0.5 * sin(nrm.y * 15.0 + nrm.x * 3.0);
+        albedo = mix(albedo * 0.72, min(albedo * 1.20, vec3(1.0)), band);
+      } else if (kind == 2) {
+        albedo = mix(albedo, min(albedo * 1.25, vec3(1.0)), 0.5 + 0.5 * nrm.y);
+      }
+      float mu = max(dot(nrm, sunv.xyz), 0.0);
+      float day = smoothstep(-0.08, 0.08, mu);
+      float limb = sqrt(max(1.0 - dot(nrm, -d) * dot(nrm, -d), 0.0));
+      disc = albedo * sunWhite() * (0.035 * day + 14.0 * flux * mu * smoothstep(-0.03, 0.06, mu));
+      disc *= 0.80 + 0.20 * limb;
+      if (kind == 2) disc += albedo * 0.05 * day * limb;
+    }
+    vec3 c = mix(disc, pointColor, psf);
+    float alpha = mix(edge, pointAlpha, psf);
+    if (alpha > best.a) best = vec4(c, alpha);
+  }
+  return best;
+}
+
 vec4 otherBall(int which, vec3 d, vec3 M, float wide) {
   float angle = 2.0 / (pc.g.fy * pc.g.res.y), away = length(cross(d, M));
   if (dot(d, M) <= 0.0 || away > wide + 2.0 * angle) return vec4(0.0);
@@ -220,6 +278,10 @@ void main() {
       vec4 q = i == 0 ? vec4(M, wide) : PL.worlds[i - 1];
       if (dot(d, q.xyz) <= 0.0) continue;
       vec4 b = otherBall(i == 0 ? (LUNA && PL.ices.w != 3 ? 0 : 1) : PL.blockOn[i], d, q.xyz, q.w);
+      if (b.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * b.rgb, b.a);
+    }
+    {
+      vec4 b = solarBodies(d, 2.0 / (pc.g.fy * pc.g.res.y));
       if (b.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * b.rgb, b.a);
     }
     float solarCov = pc.g.moonState[1].z, solarTotal = pc.g.moonState[1].x, solarAnnular = pc.g.moonState[1].y;

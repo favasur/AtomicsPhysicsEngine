@@ -464,6 +464,7 @@ struct Game {
   float axeBite = 1;  // how deep a blow goes against that of a stone axe
 
   void bite(const planet::Wood::Tree& t, const std::array<int, 3>& who, const float* s);
+  void sandboxFellTree(const planet::Wood::Tree& t, const planet::Cut& c);
   void topple(const planet::Wood::Tree& t, const Fell& f);
   void tipOn(float dt);
   void trunkSolids();

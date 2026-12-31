@@ -8,6 +8,7 @@
 // corner (heave, pitch and roll), with throttle, brake and bicycle steering, and a pure-pursuit driver that follows a route.
 #pragma once
 #include "planet.h"
+#include "../sandbox/vehicle.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -2821,6 +2822,77 @@ struct LanePath {
   }
 };
 
+// Tier 1 traffic lane follower: advances a headless sandbox vehicle kinematically along a LanePath on the planet
+// surface. The lane pose is built in double planet coordinates and stepKinematicAlongLane owns arc length and anchor.
+struct RoadVehicleQuery final : sandbox::vehicle::VehicleSurfaceQuery {
+  double planetRadius() const override { return planet::R; }
+  bool castRay(const sandbox::PlanetAnchor&, const sandbox::vehicle::Vec3&, double,
+               sandbox::vehicle::SurfaceHit&) const override {
+    return false;
+  }
+};
+
+struct Tier1LaneFollower {
+  const RoadNetwork* net = nullptr;
+  LanePath path;
+  sandbox::vehicle::Vehicle car;
+  RoadVehicleQuery query;
+  double s = 0.0;
+  double speed = 0.0;
+  bool active = false;
+
+  static sandbox::vehicle::LanePose samplePose(double sMeters, void* userData) {
+    const Tier1LaneFollower& self = *static_cast<const Tier1LaneFollower*>(userData);
+    sandbox::vehicle::LanePose pose;
+    if (self.net == nullptr || self.path.empty()) return pose;
+    double x = 0, z = 0, tx = 1, tz = 0, nx = 0, nz = 1;
+    self.path.pointAt(sMeters, x, z, tx, tz, nx, nz);
+    const planet::Chart& chart = self.net->chart;
+    const planet::D3 dir = chart.dir(x, z);
+    const double h = self.net->finalLocal(x, z, true);
+    const double r = planet::R + h;
+    pose.pointPlanetM = { dir.x * r, dir.y * r, dir.z * r };
+    const planet::D3 tangent = chart.X * tx + chart.Z * tz;
+    pose.tangentPlanet = { tangent.x, tangent.y, tangent.z };
+    pose.upPlanet = { dir.x, dir.y, dir.z };
+    return pose;
+  }
+
+  bool bind(const RoadNetwork& roadNet, const LanePath& lanePath, double startS, double speedMps, uint64_t id = 0,
+            int body = 0) {
+    net = &roadNet;
+    path = lanePath;
+    active = !path.empty();
+    if (!active) return false;
+    s = std::clamp(std::isfinite(startS) ? startS : 0.0, 0.0, path.length);
+    speed = std::isfinite(speedMps) ? speedMps : 0.0;
+    car.reset(sandbox::PlanetAnchor{ 0, 0, 1, 0 }, sandbox::vehicle::Quat{}, id, body);
+    sandbox::vehicle::stepKinematicAlongLane(car, query, s, 0.0, 1.0, &Tier1LaneFollower::samplePose, this);
+    return true;
+  }
+
+  double step(double dt) {
+    if (!active || !(dt > 0.0) || !std::isfinite(dt)) return s;
+    double callDt = dt;
+    const double remaining = std::max(0.0, path.length - s);
+    if (std::fabs(speed) * dt > remaining) {
+      callDt = std::fabs(speed) > 1e-12 ? remaining / std::fabs(speed) : 0.0;
+    }
+    if (!(callDt > 0.0)) {
+      sandbox::vehicle::stepKinematicAlongLane(car, query, s, 0.0, 1.0, &Tier1LaneFollower::samplePose, this);
+      s = std::min(s, path.length);
+      return s;
+    }
+    sandbox::vehicle::stepKinematicAlongLane(car, query, s, speed, callDt, &Tier1LaneFollower::samplePose, this);
+    if (s >= path.length - 1e-9) {
+      s = path.length;
+      speed = 0.0;
+      sandbox::vehicle::stepKinematicAlongLane(car, query, s, 0.0, 1.0, &Tier1LaneFollower::samplePose, this);
+    }
+    return s;
+  }
+};
+
 // lane driver state: current path distance, next stop bar and remaining stop time
 struct LaneDriver {
   double s = 0, wait = 0;
@@ -3340,7 +3412,7 @@ inline bool trafficSignalGreen(const LaneGraph& g, int node, const V2& travelDir
 }
 
 // IDM: free-road acceleration minus the interaction with the leader ahead
-double trafficIdmAccel(double v, double v0, double gap, double dv, const VehicleProfile& veh,
+inline double trafficIdmAccel(double v, double v0, double gap, double dv, const VehicleProfile& veh,
                        const DriverProfile& drv, double grip) {
   v0 = std::max(0.1, v0);
   const double g = std::clamp(grip, 0.2, 1.5);
@@ -3563,6 +3635,8 @@ struct TrafficAgent {
   double waitTime = 0, travelTime = 0;
   int laneChanges = 0, reroutes = 0;
   int goalNode = -1;
+  Tier1LaneFollower railFollower;  // Tier 1 rail pose, advanced by stepKinematicAlongLane
+  int railBoundEdge = -2, railBoundConnector = -2, railBoundRoute = -2;
 };
 
 // Complete headless traffic world over a RoadNetwork. It owns the lane graph, agents, junction reservations, flow macro
@@ -3659,6 +3733,74 @@ struct TrafficWorld {
       trafficEdgePose(*net, graph, a.edge, a.s, a.w, p);
     a.x = p.x; a.z = p.z; a.y = p.y;
     a.yaw = std::atan2(p.tz, p.tx);
+  }
+
+  bool buildRailPath(const TrafficAgent& a, LanePath& path) const {
+    path = LanePath();
+    if (!net) return false;
+    if (a.connector >= 0) {
+      if (a.connector >= int(graph.connectors.size())) return false;
+      const LaneConnector& c = graph.connectors[size_t(a.connector)];
+      if (c.pts.size() < 2) return false;
+      double length = 0.0;
+      for (size_t i = 0; i < c.pts.size(); i++) {
+        LaneSample s;
+        s.x = c.pts[i].x;
+        s.z = c.pts[i].z;
+        if (i > 0) length += std::hypot(c.pts[i].x - c.pts[i - 1].x, c.pts[i].z - c.pts[i - 1].z);
+        const size_t j = i + 1 < c.pts.size() ? i + 1 : i, k = i + 1 < c.pts.size() ? i : i - 1;
+        double dx = c.pts[j].x - c.pts[k].x, dz = c.pts[j].z - c.pts[k].z, l = std::hypot(dx, dz);
+        if (l > 1e-12) { dx /= l; dz /= l; } else { dx = 1.0; dz = 0.0; }
+        s.tx = dx;
+        s.tz = dz;
+        s.y = (c.node >= 0 && c.node < int(net->nodes.size())) ? net->nodes[size_t(c.node)].h : 0.0;
+        path.samples.push_back(s);
+        path.cum.push_back(length);
+      }
+      path.length = length;
+      path.stopAtEnd = false;
+      return !path.empty();
+    }
+    if (a.edge < 0 || a.edge >= int(graph.edges.size())) return false;
+    return path.build(*net, graph, a.edge, 1, 0);
+  }
+
+  bool advanceRailFollower(TrafficAgent& a, double dt, double targetS) {
+    if (!net || !(dt > 0.0)) return false;
+    if (!a.railFollower.active || a.railBoundEdge != a.edge || a.railBoundConnector != a.connector ||
+        a.railBoundRoute != a.routeIndex) {
+      LanePath path;
+      if (!buildRailPath(a, path)) return false;
+      const double start = a.connector >= 0 ? a.connS : a.s;
+      if (!a.railFollower.bind(*net, path, start, 0.0, uint64_t(a.id), 0)) return false;
+      a.railBoundEdge = a.edge;
+      a.railBoundConnector = a.connector;
+      a.railBoundRoute = a.routeIndex;
+    }
+    const double start = a.connector >= 0 ? a.connS : a.s;
+    const double pathLen = a.railFollower.path.length;
+    a.railFollower.s = std::clamp(start, 0.0, pathLen);
+    const double ds = std::max(0.0, std::min(targetS, pathLen) - a.railFollower.s);
+    a.railFollower.speed = ds / dt;
+    a.railFollower.step(dt);
+    return true;
+  }
+
+  void updateRailPose(TrafficAgent& a) const {
+    if (!net || !a.railFollower.active || a.railFollower.path.empty()) {
+      updatePose(a);
+      return;
+    }
+    const sandbox::PlanetAnchor& an = a.railFollower.car.state().anchor;
+    const planet::D3 dir = planet::unit({ an.nx, an.ny, an.nz });
+    double lx = 0, lz = 0;
+    net->chart.at(dir, lx, lz);
+    double x = 0, z = 0, tx = 1, tz = 0, nx = 0, nz = 1;
+    a.railFollower.path.pointAt(a.railFollower.s, x, z, tx, tz, nx, nz);
+    a.x = lx;
+    a.z = lz;
+    a.y = an.height;
+    a.yaw = std::atan2(tz, tx);
   }
 
   const TrafficAgent* findAgent(int id) const {
@@ -3994,7 +4136,9 @@ struct TrafficWorld {
       }
       a.accel = (nv - a.speed) / std::max(dt, 1e-4);
       a.speed = nv;
-      a.connS = std::clamp(ns, 0.0, len);
+      const double nextConnS = std::clamp(ns, 0.0, len);
+      if (a.tier == kTierRail && advanceRailFollower(a, dt, nextConnS)) a.connS = a.railFollower.s;
+      else a.connS = nextConnS;
       if (a.speed < 0.05) a.waitTime += dt;
       if (a.connS >= len - 1e-4) {
         releaseReservation(a);
@@ -4012,7 +4156,8 @@ struct TrafficWorld {
           a.finished = true; a.speed = 0.0;
         }
       }
-      updatePose(a);
+      if (a.tier == kTierRail && a.connector >= 0) updateRailPose(a);
+      else updatePose(a);
       return;
     }
 
@@ -4097,7 +4242,9 @@ struct TrafficWorld {
     }
     a.accel = (nv - a.speed) / std::max(dt, 1e-4);
     a.speed = nv;
-    a.s = std::clamp(ns, 0.0, segLen);
+    const double nextS = std::clamp(ns, 0.0, segLen);
+    if (a.tier == kTierRail && advanceRailFollower(a, dt, nextS)) a.s = a.railFollower.s;
+    else a.s = nextS;
     if (a.speed < 0.05) a.waitTime += dt;
 
     if (hasNext && a.s >= segLen - 0.06) {
@@ -4115,7 +4262,10 @@ struct TrafficWorld {
       a.finished = true;
       a.speed = 0.0;
     }
-    updatePose(a);
+    if (a.tier == kTierRail && a.connector < 0 && a.railBoundEdge == a.edge && a.railBoundConnector == -1)
+      updateRailPose(a);
+    else
+      updatePose(a);
   }
 
   double edgeDistanceToCamera(int edge) const {

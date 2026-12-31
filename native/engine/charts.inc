@@ -178,7 +178,8 @@ void Game::planetFrame() {
       }
   }
   if (W.chart.id != roadChart) updateRoadMesh();
-  W.fill(p, eye.x, eye.z, eye.y + W.datum, 0);
+  const double altitude = eye.y + W.datum;
+  W.fill(p, eye.x, eye.z, altitude, 0);
   // seasonal fields for the shaders: spin axis, lagged seasonal term, declination, hour angle, cloud and rain
   {
     const double theta = yearAngle(), dec = sandbox::seasons::solarDeclination(theta), H = double(sunAngle) - planet::PI * 0.5;
@@ -193,6 +194,14 @@ void Game::planetFrame() {
     p.build[21] = (float)H;
     p.build[22] = std::clamp(sky.cover, 0.f, 1.f);
     p.build[23] = std::clamp(sky.rain, 0.f, 1.f);
+  }
+  // sky and terrain depth read the same shell and reversed-Z near values as the sandbox models
+  {
+    const sandbox::AtmosphereModel air = sandbox::atmosphereForRadius(planet::R);
+    p.build[24] = (float)air.topAltitudeM;
+    p.build[25] = (float)air.rayleighScaleHeightM;
+    p.build[26] = (float)air.mieScaleHeightM;
+    p.build[27] = (float)sandbox::cameraNearDistanceM(altitude);
   }
 }
 

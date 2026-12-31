@@ -487,6 +487,24 @@ void Game::frame(double dt) {
   g.sea[2] = soak ? 1.f : 0.f;
   g.sea[3] = walls ? -light : light;
   options(g);
+  // Real Solar System: keep the camera in double heliocentric coordinates, subtract it from every body, then cast
+  // the small chart-relative vector to float for the sky and its planet billboards.
+  {
+    using sandbox::solar::Vec3d;
+    sandbox::solar::SolarSystem sys;
+    sys.setPlanetScale(solarPlanetScale);
+    const double t = beach.simTime;
+    const planet::D3 n = under();
+    planet::D3 cx, cz;
+    W.chart.axes(n, cx, cz);
+    const sandbox::solar::Body home = planet::body == 1 ? sandbox::solar::Body::Moon : sandbox::solar::Body::Earth;
+    const sandbox::solar::BodyState hs = sys.state(home, t);
+    const Vec3d up{ n.x, n.y, n.z }, right{ cx.x, cx.y, cx.z }, fwd{ cz.x, cz.y, cz.z };
+    const Vec3d local = up * (planet::R + double(eye.y + W.datum)) + right * double(eye.x) + fwd * double(eye.z);
+    const Vec3d cam = hs.heliocentricM + local;
+    const double arr[3] = { cam.x, cam.y, cam.z };
+    beach.setSolar(arr, cx, n, cz, t);
+  }
   picturePart(g, dt);
   diveNumbers(g);
   beach.things = 0;

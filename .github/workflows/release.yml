@@ -205,6 +205,8 @@ jobs:
   release:
     name: Publish the release
     needs: build
+    # Publish whichever platform archives built even if one matrix leg fails.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

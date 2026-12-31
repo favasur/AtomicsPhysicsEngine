@@ -1,15 +1,25 @@
 // Headless checks for the vehicle core: planet-anchored state, surface queries, suspension, tyres, drivetrain,
 // controls and sleeping. No engine, GPU, window or file access. Exit code 0 means all checks passed.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "adapter.h"
 #include "edit_store.h"
 #include "material.h"
 #include "vehicle.h"
+#include "../engine/road.h"
+#ifdef near
+#undef near
+#endif
 
 namespace {
 
@@ -353,6 +363,77 @@ void testKinematicAlongLane() {
   check(s == before, "stepKinematicAlongLane ignores an invalid time step");
 }
 
+void testRoadTier1LaneFollower() {
+  road::RoadNetwork net;
+  net.chart = planet::Chart::of({ 0, 0, 1 });
+  net.body = 0;
+  const int n0 = net.addNode({ 0, 0 });
+  const int n1 = net.addNode({ 60, 0 });
+  const int seg = net.addSegment(n0, n1, { 20, 35 }, { 40, -35 }, 3.5, 0.2, 1.5, 0);
+  (void)net.build();
+  road::LaneGraph graph;
+  bool built = graph.build(net, 0.5, true);
+  int edge = -1;
+  for (int i = 0; i < int(graph.edges.size()); i++)
+    if (graph.edges[size_t(i)].seg == seg && graph.edges[size_t(i)].forward) { edge = i; break; }
+  road::LanePath path;
+  built = built && edge >= 0 && path.build(net, graph, edge, 1, 0);
+  road::Tier1LaneFollower follower;
+  const bool bound = built && follower.bind(net, path, 2.0, 9.0, 77, 0);
+  bool advanced = false;
+  if (bound) {
+    const double startS = follower.s;
+    const double startX = follower.car.state().anchor.nx;
+    const double startZ = follower.car.state().anchor.nz;
+    for (int i = 0; i < 24; i++) (void)follower.step(0.25);
+    advanced = follower.s > startS + 40.0 &&
+               (std::fabs(follower.car.state().anchor.nx - startX) > 1e-5 ||
+                std::fabs(follower.car.state().anchor.nz - startZ) > 1e-5);
+  }
+  bool onSurface = bound;
+  if (bound) {
+    const sandbox::PlanetAnchor& a = follower.car.state().anchor;
+    const planet::D3 dir = planet::unit({ a.nx, a.ny, a.nz });
+    double lx = 0, lz = 0;
+    net.chart.at(dir, lx, lz);
+    const double surfaceH = net.finalLocal(lx, lz, true);
+    onSurface = std::isfinite(a.height) && near(a.height, surfaceH, 1e-4) &&
+                near(std::sqrt(a.nx * a.nx + a.ny * a.ny + a.nz * a.nz), 1.0, 1e-9);
+  }
+  check(bound && advanced && onSurface,
+        "Tier 1 road lane follower advances along a curved lane and keeps its anchor on the road surface");
+
+  road::TrafficWorld world;
+  const bool worldBuilt = world.build(net, 0.5, true);
+  world.setCamera(600.0, 0.0);
+  const int id = worldBuilt && edge >= 0
+                     ? world.spawn(edge, -1, road::trafficProfile(road::kVehicleCar, 1), 2.0, 9.0)
+                     : -1;
+  bool rail = false, railAdvanced = false, railSurface = false;
+  if (id >= 0) {
+    const road::TrafficAgent* a = world.findAgent(id);
+    rail = a != nullptr && a->tier == road::kTierRail;
+    const double startS = a ? a->s : 0.0;
+    for (int i = 0; i < 60 && a != nullptr; i++) {
+      world.step(0.05);
+      a = world.findAgent(id);
+      if (!a || !a->active) break;
+    }
+    if (a) {
+      rail = rail && a->tier == road::kTierRail && a->railFollower.active && a->railBoundEdge == a->edge;
+      railAdvanced = a->railFollower.s > startS + 20.0 && a->s > startS + 20.0;
+      const sandbox::PlanetAnchor& an = a->railFollower.car.state().anchor;
+      const planet::D3 dir = planet::unit({ an.nx, an.ny, an.nz });
+      double lx = 0, lz = 0;
+      net.chart.at(dir, lx, lz);
+      railSurface = near(an.height, net.finalLocal(lx, lz, true), 1e-4) &&
+                    near(std::sqrt(an.nx * an.nx + an.ny * an.ny + an.nz * an.nz), 1.0, 1e-9);
+    }
+  }
+  check(rail && railAdvanced && railSurface,
+        "Tier 1 rail traffic advances with stepKinematicAlongLane and stays on the lane surface");
+}
+
 void testSteeringRateAckermannAndSpeedSensitivity() {
   const vh::VehicleSpec spec = vh::makePassengerCarSpec();
   const double g = 9.80665, dt = 1.0 / 120.0;
@@ -686,6 +767,7 @@ int main() {
   testSuspensionDampingAndAntiRoll();
   testVehicleCoreFixes();
   testKinematicAlongLane();
+  testRoadTier1LaneFollower();
   testSteeringRateAckermannAndSpeedSensitivity();
   testGripRollingResistanceAndBrakeClamp();
   testDrivetrainReverseAndAutomaticHysteresis();

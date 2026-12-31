@@ -14,6 +14,9 @@
 #include "pack/run.h"  // shader packs use the Windows shader compiler; other systems use the stub in app.cpp
 #endif
 
+// Solar System scale: 1.0 = true 1:1 radii and distances; smaller values speed flight between worlds.
+inline double solarPlanetScale = 1.0;
+
 struct Beach {
   static constexpr int FRAMES = vk::Context::FRAMES;
   vk::Context* vk = nullptr;
@@ -282,6 +285,58 @@ public:
     const VkDeviceSize cells = (16 + (VkDeviceSize)CAVEX * CAVEY * CAVEZ / 2) * 4;
     for (auto& x : caveStage) x = vk->buffer(cells, false);
     CAVE = vk->buffer(cells + (Crafting::MANY * (VkDeviceSize)Crafting::ONE + Crafting::BOARD) * 4, true);
+  }
+
+  void setSolar(const double camHelio[3], const planet::D3& cx, const planet::D3& n, const planet::D3& cz,
+                double secondsSinceJ2000) {
+    sandbox::solar::SolarSystem sys;
+    sys.setPlanetScale(solarPlanetScale);
+    const auto states = sys.states(secondsSinceJ2000);
+    memset(pg.solar, 0, sizeof pg.solar);
+    pg.solarCount[0] = pg.solarCount[1] = pg.solarCount[2] = pg.solarCount[3] = 0;
+    struct Look {
+      sandbox::solar::Body body;
+      float r, g, b, kind, ring;
+    };
+    static constexpr Look LOOK[] = {
+        { sandbox::solar::Body::Mercury, 0.46f, 0.43f, 0.40f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Venus, 0.78f, 0.70f, 0.52f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Mars, 0.58f, 0.27f, 0.16f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Jupiter, 0.72f, 0.60f, 0.45f, 1.0f, 0.0f },
+        { sandbox::solar::Body::Saturn, 0.78f, 0.68f, 0.48f, 1.0f, 1.0f },
+        { sandbox::solar::Body::Uranus, 0.48f, 0.78f, 0.82f, 2.0f, 0.0f },
+        { sandbox::solar::Body::Neptune, 0.20f, 0.32f, 0.78f, 2.0f, 0.0f },
+    };
+    const sandbox::solar::Vec3d cam{ camHelio[0], camHelio[1], camHelio[2] };
+    const sandbox::solar::Vec3d ax{ cx.x, cx.y, cx.z }, ay{ n.x, n.y, n.z }, az{ cz.x, cz.y, cz.z };
+    int m = 0;
+    for (const Look& l : LOOK) {
+      if (m >= 16) break;
+      const int bi = static_cast<int>(l.body);
+      const sandbox::solar::BodyState& s = states[static_cast<std::size_t>(bi)];
+      const sandbox::solar::Vec3d rel = s.heliocentricM - cam;
+      const double dist = sandbox::solar::length(rel);
+      if (!s.valid || !(dist > s.radiusM) || !std::isfinite(dist)) continue;
+      const sandbox::solar::Vec3d dir = rel / dist;
+      const sandbox::solar::Vec3d sun = sandbox::solar::unit(sandbox::solar::Vec3d{ 0, 0, 0 } - s.heliocentricM);
+      float* b = pg.solar[m * 4];
+      b[0] = (float)sandbox::solar::dot(dir, ax);
+      b[1] = (float)sandbox::solar::dot(dir, ay);
+      b[2] = (float)sandbox::solar::dot(dir, az);
+      b[3] = (float)std::clamp(s.radiusM / dist, 0.0, 1.0);  // sin(angular radius); no fixed body-radius cap
+      b[4] = l.r;
+      b[5] = l.g;
+      b[6] = l.b;
+      b[7] = l.kind;
+      b[8] = (float)sandbox::solar::dot(sun, ax);
+      b[9] = (float)sandbox::solar::dot(sun, ay);
+      b[10] = (float)sandbox::solar::dot(sun, az);
+      b[11] = (float)sandbox::solar::inverseSquareSolarFlux(sandbox::solar::length(s.heliocentricM));
+      b[12] = l.ring;
+      b[13] = b[14] = b[15] = 0.0f;
+      ++m;
+    }
+    pg.solarCount[0] = m;
   }
 
   // the strip mesh and terrain-override samples of the roads in view, written by Game::updateRoadMesh (road.inc)

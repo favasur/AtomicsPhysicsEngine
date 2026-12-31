@@ -409,8 +409,8 @@ vec2 windAt(vec2 p) { return pc.g.wind.xy * pc.g.wind.z * gustAt(p); }
 
 #include "planetground.glsl"
 
-// Reversed-Z camera near distance: 1 m on foot and gently larger high above the ground.
-float cameraNear() { return max(1.0, 1.0 + 0.0005 * max(PL.alt, 0.0)); }
+// Reversed-Z camera near distance: 1 m on foot and gently larger high above the ground (cameraNearDistanceM).
+float cameraNear() { return max(1.0, PL.build[27]); }
 
 float SEA() { return PL.sea; }  // height of the still sea
 

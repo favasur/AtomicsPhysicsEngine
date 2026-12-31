@@ -31,10 +31,10 @@ inline double step(double a, double b, double x) {
 }
 
 // Two bodies share these formulas: the planet (body 0) and its moon (body 1). R and FREQ belong to the one you are at; toBody()
-// changes it MOONUP: moonAt in planetground.glsl. MOONWAY: metres between the two middles. MOONG: pull of the moon against the
-// planet's
+// changes it MOONUP: moonAt in planetground.glsl. MOONWAY: metres between the two middles, set so the moon has the real
+// Moon's mean angular radius of 1,737,400 / 384,400,000 rad at the home world. MOONG: pull of the moon against the planet's
 constexpr double RPLANET = ATOMICS_PLANET_RADIUS, RMOON = ATOMICS_MOON_RADIUS, MOONUP = ATOMICS_MOON_UP,
-                 MOONWAY = RMOON / 0.015, MOONG = 1.62 / 9.81;
+                 MOONWAY = RMOON * (384400000.0 / 1737400.0), MOONG = 1.62 / 9.81;
 constexpr double MIN_PLANET_RADIUS = ATOMICS_PLANET_MIN_RADIUS, MAX_PLANET_RADIUS = ATOMICS_PLANET_MAX_RADIUS;
 // The home radius can be chosen before a new sandbox world is made; the moon and outer worlds never change.
 inline double worldRadius = RPLANET;
@@ -866,8 +866,9 @@ struct Gpu {
   float worlds[2][4];
   float floors[48][4];  // survival: what stands on the ground there, x, -, z, how far nothing grows; propN[2] of them
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
-  // then seasons: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain, two spare
-  float build[24];
+  // then seasons: spin axis xyz, sin(theta - lag), sin(declination), hour angle, cloud cover, rain;
+  // then atmosphere top, Rayleigh scale height, Mie scale height, and reversed-Z near distance
+  float build[28];
   // tectonic landforms of the survival planet (tectonicArcs): 16 arcs, four vec4 each (start+style, end+side,
   // height+width, scarp offset+centre+span), and how many are used
   float arc[64][4];
@@ -876,10 +877,13 @@ struct Gpu {
   float volcano[24][4];
   int32_t volcN[4];
   int32_t seed[4];  // world seed, 0 for the default land; XORed into the noise seeds on both sides
+  // Solar System sky bodies as camera-relative float directions in the current chart frame (four vec4 each)
+  int32_t solarCount[4];
+  float solar[64][4];
 };
 
-static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 96 +
-                              64 * 16 + 16 + 24 * 16 + 16 + 16);
+static_assert(sizeof(Gpu) == 7 * 16 + 5 * 16 + 28 * 28 + 6 * 20 + 32 + 208 + 1024 + 32 + 1040 + 528 + 32 + 208 + 384 + 96 + 384 + 16 + 32 + 768 + 112 +
+                              64 * 16 + 16 + 24 * 16 + 16 + 16 + 16 + 1024);
 
 // The trunk of a palm, the same numbers as in shaders/palm.glsl: enough to know how much wood is left beside a notch and what it
 // has to carry
@@ -1860,7 +1864,8 @@ struct World {
     g.build[3] = (float)(Wood::M * 0.63661977);
     for (int k = 0; k < 7; k++) g.build[4 + k] = (float)FPLANET[k];
     for (int k = 0; k < 3; k++) g.build[11 + k] = (float)FPLANET[15 + k];
-    for (int k = 14; k < 24; k++) g.build[k] = 0.0f;
+    for (int k = 14; k < 28; k++) g.build[k] = 0.0f;
+    g.build[27] = 1.0f;
     const int arcCount = wild && !body ? std::min(tectonicArcCount, ARCS) : 0;
     g.arcN[0] = arcCount;
     g.arcN[1] = g.arcN[2] = g.arcN[3] = 0;

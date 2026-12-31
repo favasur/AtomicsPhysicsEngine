@@ -64,10 +64,22 @@ const char* snapLabel(const road::SnapResult& r) {
 }
 
 road::LaneGraph gRoadLaneGraph;
-std::vector<road::TrafficCar> gRoadCars;
-int gRoadCarNext = 0;
+road::TrafficWorld gRoadTraffic;
 bool gRoadTrafficOn = false;
 uint64_t gRoadTrafficSig = 0;
+
+bool startRoadTraffic(const road::RoadNetwork& net, double camX, double camZ) {
+  gRoadTraffic.clear();
+  if (!gRoadTraffic.build(net, 0.5, true)) return false;
+  gRoadTraffic.setCamera(camX, camZ);
+  const int ecount = int(gRoadTraffic.graph.edges.size());
+  if (ecount <= 0) return false;
+  for (int k = 0; k < 2; k++) {
+    const int startEdge = (k * 2) % ecount;
+    gRoadTraffic.spawn(startEdge, -1, road::trafficProfile(road::kVehicleCar, uint32_t(17 + k * 13), 0.5), -1.0, 7.0);
+  }
+  return !gRoadTraffic.agents.empty();
+}
 uint64_t gRoadPortalSig = 0;
 
 // closest perimeter anchor of a node arm to p, within limit metres; the anchor rides the pad edge and stays dynamic
@@ -239,11 +251,10 @@ void Game::updateRoadMesh() {
   }
   // driveable traffic boxes: simple painted bodies at the live traffic car poses
   if (gRoadTrafficOn) {
-    for (const road::TrafficCar& tc : gRoadCars) {
-      if (!tc.active) continue;
-      const road::Vehicle& car = tc.car;
+    for (const road::TrafficAgent& car : gRoadTraffic.agents) {
+      if (!car.active || car.finished) continue;
       const double fx = std::cos(car.yaw), fz = std::sin(car.yaw), lx = -fz, lz = fx;
-      const double bot = car.y - car.restLen + 0.16, top = bot + 1.25;
+      const double bot = car.y + 0.16, top = bot + 1.25;
       const double hb = 2.0, ht = 0.82;
       auto corner = [&](double f, double t, double h) {
         const double x = car.x + fx * f + lx * t, z = car.z + fz * f + lz * t;
@@ -1300,31 +1311,21 @@ void Game::roadTraffic(float dt) {
     in.hit[VK_F10] = false;
     if (plays() || editing || menuOpen || planet::body != 0 || planet::columnWorld() || planet::foreign || !beach.live()) {
       gRoadTrafficOn = false;
-      gRoadCars.clear();
+      gRoadTraffic.clear();
     } else {
       gRoadTrafficOn = !gRoadTrafficOn;
       if (gRoadTrafficOn) {
         road::RoadNetwork& net = road::network();
-        if (!gRoadLaneGraph.build(net, 0.5, true)) {
+        if (!startRoadTraffic(net, eye.x, eye.z)) {
           gRoadTrafficOn = false;
           tell("Road traffic needs at least one road segment.", 2.5f);
         } else {
-          gRoadCars.clear();
-          const int ecount = int(gRoadLaneGraph.edges.size());
-          for (int k = 0; k < 2; k++) {
-            road::TrafficCar tc;
-            const int startEdge = (k * 2) % ecount;
-            if (road::spawnLaneCar(net, gRoadLaneGraph, startEdge, tc, 7.0, 4, k == 0 ? 1 : -1, true)) {
-              tc.active = true;
-              gRoadCars.push_back(tc);
-            }
-          }
           gRoadTrafficSig = road::laneLayoutSignature(net);
           updateRoadMesh();
           tell("Road traffic on: cars follow lanes and stop at crosswalk bars. F10 exits.", 3.f);
         }
       } else {
-        gRoadCars.clear();
+        gRoadTraffic.clear();
         updateRoadMesh();
         tell("Road traffic off.", 2.5f);
       }
@@ -1334,37 +1335,23 @@ void Game::roadTraffic(float dt) {
   road::RoadNetwork& net = road::network();
   if (net.segs.empty()) {
     gRoadTrafficOn = false;
-    gRoadCars.clear();
+    gRoadTraffic.clear();
     return;
   }
   const uint64_t laneSig = road::laneLayoutSignature(net);
   if (laneSig != gRoadTrafficSig) {
     gRoadTrafficSig = laneSig;
-    if (!gRoadLaneGraph.build(net, 0.5, true)) {
+    if (!startRoadTraffic(net, eye.x, eye.z)) {
       gRoadTrafficOn = false;
-      gRoadCars.clear();
+      gRoadTraffic.clear();
       return;
     }
-    gRoadCars.clear();
-    gRoadCars.resize(2);
-    const int ecount = int(gRoadLaneGraph.edges.size());
-    for (size_t k = 0; k < gRoadCars.size(); k++)
-      road::spawnLaneCar(net, gRoadLaneGraph, int((k * 2) % std::max(1, ecount)), gRoadCars[k], 7.0, 4,
-                         k == 0 ? 1 : -1, true);
   }
-  const int ecount = int(gRoadLaneGraph.edges.size());
-  if (ecount <= 0) return;
-  for (road::TrafficCar& tc : gRoadCars) {
-    if (!tc.active) continue;
-    road::stepLaneCar(net, tc, dt);
-    const bool done = tc.driver.stopIndex >= tc.path.stops.size() &&
-                      tc.path.length - tc.driver.s < road::kEndStop + 2.0 && tc.car.v < 0.2;
-    if (done) {
-      const int nextEdge = (gRoadCarNext += 2) % std::max(1, ecount);
-      tc = road::TrafficCar();
-      if (road::spawnLaneCar(net, gRoadLaneGraph, nextEdge, tc, 7.0, 4, gRoadCarNext % 4 == 0 ? -1 : 1, true))
-        tc.active = true;
-    }
-  }
+  gRoadTraffic.setCamera(eye.x, eye.z);
+  gRoadTraffic.step(dt);
+  bool anyLive = false;
+  for (const road::TrafficAgent& a : gRoadTraffic.agents)
+    if (a.active && !a.finished) anyLive = true;
+  if (!anyLive) startRoadTraffic(net, eye.x, eye.z);
   updateRoadMesh();  // keep the traffic boxes and their road surface current
 }
