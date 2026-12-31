@@ -114,7 +114,7 @@ void Game::caveOn(float dt) {  // instead of walking outside
   const float fell = s.caveFall;
   s.cave_.adapted(s.cave_.adapt < 0.02f ? 0 : s.cave_.adapt * std::exp(-dt / 0.8f));
   cave::V q = s.cave_.walk({ s.caveEye.x - c.x, s.caveEye.y - c.y, s.caveEye.z - c.z }, { wx, 0, wz }, dt, s.caveFall,
-                           in.hit[VK_SPACE], crouching() ? 1.05f : 1.7f);
+                           in.hit[VK_SPACE], crouching() ? 1.05f : 1.7f, grav());
   // what stands at the old camp is walked round
   for (const cave::Prop& o : s.cave_.camp) {
     const float dx = q.x - o.x, dz = q.z - o.z, l = std::hypot(dx, dz), r = o.what <= 1 ? 0.55f : 0.3f;

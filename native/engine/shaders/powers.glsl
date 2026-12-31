@@ -76,6 +76,15 @@ vec3 powers(vec3 p, vec3 v, float light, inout float fall) {
   return a;
 }
 
+// How much faster dust fades that close to a black hole: else thousands of puffs circle it, one behind the other, hide it and cost
+// more than all the rest of the picture
+float devoured(vec3 p) {
+  float k = 0.0;
+  for (int i = 0; i < int(pc.g.powN.x); i++)
+    if (int(pc.g.powA[i].w) == HOLE) k = max(k, smoothstep(5.0, 1.8, distance(pc.g.powA[i].xyz, p) / pc.g.powB[i].x));
+  return k;
+}
+
 bool swallowed(vec3 p) {
   for (int i = 0; i < int(pc.g.powN.x); i++)
     if (int(pc.g.powA[i].w) == HOLE && distance(pc.g.powA[i].xyz, p) < 0.30 * pc.g.powB[i].x) return true;

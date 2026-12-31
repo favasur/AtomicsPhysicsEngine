@@ -2,6 +2,7 @@
 #pragma once
 #include "../platform/platform.h"
 #include <string>
+#include <cstdint>
 #include <cstdio>
 #include <array>
 #include <vector>
@@ -14,6 +15,9 @@ double worldRadiusKm();
 void setWorldRadiusKm(double km);
 // is it the survival game that is open?
 bool wild();
+// set the survival world seed before entering; 0 is the default world
+void setSeed(uint32_t seed);
+uint32_t seed();
 // windowed, borderless or full screen, as the Esc menu has it (Settings::WINDOW)
 int window();
 // show it (and start it the first time). changed: the start menu has written new settings; survival: which game
@@ -46,6 +50,7 @@ std::string testSurvival(void (*pump)());  // the survival game: its planet, too
 std::string testTerrain(void (*pump)());
 // every page of the Esc menu, every quality level with its frame rate, clouds from inside and above
 std::string testMenu(void (*pump)());
+std::string testTickets();  // F1 ticket storage, draft typing and PNG thumbnails
 std::string testScenery(void (*pump)());  // palms, dunes, fields, woods and coves, seen from the ground
 // wind, rain, storm, the way to the moon, its ground and its gravity
 std::string testWeather(void (*pump)(), const wchar_t* only);

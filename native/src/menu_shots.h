@@ -60,6 +60,9 @@ struct MenuShots {
       const float w = float(std::min(1.0, wide) / zoom), h = float(std::min(1.0, 1 / wide) / zoom),
                   x = 0.5f - w / 2 + float((s.n & 1 ? 1 : -1) * (age - 0.5) * 0.02), y = 0.5f - h / 2;
       ui.backdrop(k, x, y, x + w, y + h, in * in * (3 - 2 * in));
+      const float part[4] = { x, y, x + w, y + h };
+      std::copy(part, part + 4, ui.behind[k]);
+      if (k) ui.comesIn = shot[0].tex ? in * in * (3 - 2 * in) : 1;
     }
   }
 
@@ -168,7 +171,8 @@ private:
     glBindTexture(GL_TEXTURE_2D, t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, d.w, d.h, 0, GL_BGRA, GL_UNSIGNED_BYTE, d.bgra.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glGenerateMipmap(GL_TEXTURE_2D);  // the frosted glass of the menu looks into the small ones
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);

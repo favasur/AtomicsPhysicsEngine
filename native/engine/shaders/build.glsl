@@ -2,6 +2,7 @@
 // it. All of it is hand work: round poles, split logs, rough stone set in clay, lashings and wedges, so that it stands beside
 // the log floor of gear.glsl. A grid cell is 3 m, a wall runs along x from y = 0 with its front to +z. See gear_family.glsl.
 #include "work.glsl"
+#include "curios.glsl"
 
 // the box round each kind
 void kindBounds(int kind, float pose, out vec3 low, out vec3 high) {
@@ -16,6 +17,12 @@ void kindBounds(int kind, float pose, out vec3 low, out vec3 high) {
   } else if (kind == BK_TARP) {
     low = vec3(-1.14, 0.0, -1.55);
     high = vec3(1.14, 1.40, 1.55);
+  } else if (kind == BK_TARP_POSTS) {
+    float L = clamp(0.5 * pose, 0.85, 2.2);
+    low = vec3(-L - 0.20, 0.0, -0.75);
+    high = vec3(L + 0.20, 2.62, 1.75);
+  } else if (curioBounds(kind, low, high)) {
+    // (curios.glsl)
   } else if (kind == BK_FOUNDATION) {
     low = vec3(-1.54, -1.0, -1.54);
     high = vec3(1.54, 0.23, 1.54);
@@ -460,7 +467,7 @@ void post(vec3 p, float seed) {
   if (d < 0.03) d += 0.007 * (n3(p * vec3(22.0, 7.0, 22.0) + seed) - 0.5) - 0.004 * abs(sin(p.y * 13.0 + 3.0 * n3(p * 9.0)));
   put(d * 0.85, p.y > 2.695 ? MT_END : MT_SPLIT, vec3(0.0, 1.0, 0.0), length(p.xz), seed);
   float stone = cobble(p - vec3(0.0, 0.035, 0.0), vec3(0.19, 0.075, 0.18), gearRand(seed, 7));
-  if (stone < 0.05) stone += 0.025 * (n3(p * 12.0) - 0.5);
+  if (stone < 0.05) stone += knapped(p, 9.0);
   put(stone * 0.8, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, 0.8);
   // a saddle piece on top to take the beam, pinned through
   beam(p, vec3(0.0, 2.645, 0.0), vec3(0.215, 0.055, 0.105), vec3(1.0, 0.0, 0.0), MT_SPLIT, seed + 3.0);
@@ -638,7 +645,7 @@ void tarp(vec3 p, float seed) {
   vec3 s = vec3(abs(p.x), p.y, p.z) - c;
   s.xz = turned(s.xz, 6.0 * r.z);
   float stone = cobble(s, vec3(0.10 + 0.04 * r.y, 0.062 + 0.02 * r.x, 0.085), r);
-  if (stone < 0.05) stone += 0.025 * (n3(p * 14.0) - 0.5);
+  if (stone < 0.05) stone += knapped(p, 11.0);
   put(stone * 0.8, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, r.x * 3.0);
   // inside: a ground sheet of bark and a bed roll
   float mat_ = boxTo(p - vec3(0.02, 0.012, -0.1), vec3(0.55, 0.012, 0.82), 0.008) + 0.008 * (n3(p * vec3(9.0, 2.0, 2.0)) - 0.5);
@@ -707,7 +714,7 @@ void furnace(vec3 p, float seed) {
   vec2 dir = around((i + 0.5 - 0.5 * j) / 3.6);
   vec3 q = vec3(dot(p.xz, vec2(-dir.y, dir.x)), p.y - (j + 0.5) * 0.15, dot(p.xz, dir) - 0.46 + 0.025 * j);
   float stone = cobble(q, vec3(0.098 + 0.02 * r.x, 0.068 + 0.012 * r.y, 0.085), r);
-  if (stone < 0.05) stone += 0.024 * (n3(p * 11.0 + seed) - 0.5) + 0.008 * (n3(p * 37.0) - 0.5);
+  if (stone < 0.05) stone += knapped(p + seed, 10.0) + 0.006 * (n3(p * 37.0) - 0.5);
   float edge = (0.5 - abs(fract(a) - 0.5)) * 0.13 + 0.012;
   stone = min(stone, length(max(vec3(edge, rr - 0.545, p.y - 0.45), 0.0)));
   float open_ = max(mouth(p), -p.z);
@@ -735,7 +742,7 @@ void furnace(vec3 p, float seed) {
   vec2 d2 = around((i2 + 0.5) / 2.0);
   vec3 q2 = vec3(dot(p.xz, vec2(-d2.y, d2.x)), p.y - 1.475 - 0.015 * r2.x, dot(p.xz, d2) - 0.165);
   float rim = cobble(q2, vec3(0.075, 0.035 + 0.012 * r2.y, 0.062), r2);
-  if (rim < 0.04) rim += 0.012 * (n3(p * 19.0) - 0.5);
+  if (rim < 0.04) rim += knapped(p, 14.0);
   put(rim * 0.75, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, r2.x * 2.0 + 0.4);
   // the stones of the arch
   if (p.z > 0.28) {
@@ -746,7 +753,7 @@ void furnace(vec3 p, float seed) {
       vec3 u = p - vec3(0.232 * cos(ang), 0.36 + 0.232 * sin(ang), 0.45 - 0.06 * sin(ang));
       u.xy = turned(u.xy, ang - 1.5708);
       float v = cobble(u, vec3(0.050, 0.058 + 0.008 * rk.x, 0.070), rk);
-      if (v < 0.04) v += 0.016 * (n3(p * 17.0) - 0.5);
+      if (v < 0.04) v += knapped(p, 13.0);
       put(v * 0.75, MT_STONE, vec3(1.0, 0.0, 0.0), 0.0, rk.x * 3.0);
     }
     vec3 u = vec3(abs(p.x) - 0.228, mod(p.y - 0.12, 0.12) - 0.06, p.z - 0.45);
@@ -963,6 +970,34 @@ void stool(vec3 p, float seed) {
   }
 }
 
+// canvas tied near the tops of two posts the player put up, sloping from a lashed ridge down to a low eaves edge
+void tarpBetween(vec3 p, float seed, float span) {
+  const float L = clamp(0.5 * span, 0.85, 2.2);
+  const float zR = 0.0, zE = 1.72, yR = 2.34, yE = 1.44;
+  float u = clamp((p.z - zR) / (zE - zR), 0.0, 1.0);
+  float along = clamp((p.x + L) / (2.0 * L), 0.0, 1.0);
+  float sagX = sin(PI * along), wave = n3(vec3(p.x * 2.3, p.z * 2.4, seed)) - 0.5;
+  float sag = (0.10 + 0.03 * sin(p.z * 5.3 + seed)) * sagX * (0.35 + 0.65 * u) + 0.025 * wave * sagX;
+  float y = mix(yR, yE, u) - sag;
+  float torn = 0.04 * (n3(vec3(p.x * 11.0, p.z * 9.0, seed)) - 0.5);
+  float cloth = max(abs(p.y - y) - 0.009,
+                    max(max(-p.x - L - 0.04, p.x - L - 0.04), max(zR - 0.04 - p.z, p.z - zE - 0.03 - torn)));
+  float patch_ = max(abs(p.y - y) - 0.014,
+                     max(abs(p.x - 0.35 * L) - 0.24, abs(p.z - 0.42) - 0.22));
+  put(min(cloth, patch_) * 0.75, MT_CANVAS, normalize(vec3(0.0, zE - zR, yR - yE)), patch_ < cloth ? 1.0 : 0.0, sign(p.z - zR));
+  // the rope along the ridge, sagging between the two posts
+  float ry = yR - 0.045 * sagX;
+  put(max(length(vec2(p.y - ry, p.z - zR)) - 0.013, abs(p.x) - L - 0.03) * 0.9,
+      MT_ROPE, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
+  vec3 m = vec3(abs(p.x), p.y, abs(p.z));
+  for (int si = 0; si < 2; si++) {
+    float s = si != 0 ? 1.0 : -1.0;
+    lash(m, vec3(L, yR, -zR), vec3(0.0, 1.0, 0.0), 0.055, 0.030);
+    pole(m, vec3(L, yE, zE), vec3(L + 0.22, 0.06, zE + 0.46), 0.007, MT_ROPE, seed + s * 3.0);
+    pole(m, vec3(L + 0.22, 0.0, zE + 0.46), vec3(L + 0.22, 0.18, zE + 0.46), 0.018, MT_SPLIT, seed + s * 5.0);
+  }
+}
+
 float kindDist(int kind, vec3 p, float seed, float pose) {
   // from well outside, the box is near enough and costs nothing
   vec3 low, high;
@@ -975,6 +1010,7 @@ float kindDist(int kind, vec3 p, float seed, float pose) {
   if (kind == BK_LEANTO) leanTo(p, seed);
   else if (kind == BK_DEBRIS) debrisHut(p, seed);
   else if (kind == BK_TARP) tarp(p, seed);
+  else if (kind == BK_TARP_POSTS) tarpBetween(p, seed, pose);
   else if (kind == BK_FOUNDATION) foundation(p, seed);
   else if (kind == BK_PLANKFLOOR) plankFloor(p, seed);
   else if (kind == BK_WATTLE || kind == BK_WATTLEDOOR) wattle(p, seed, kind);
@@ -996,6 +1032,7 @@ float kindDist(int kind, vec3 p, float seed, float pose) {
   else if (kind == BK_WALLTORCH) wallTorch(p, seed);
   else if (kind == BK_TABLE) table_(p, seed);
   else if (kind == BK_GENERATOR) generator(p, seed);
+  else if (kind >= BK_RAINCATCH) curioDist(kind, p, seed, pose);
   else stool(p, seed);
   return gearNear;
 }

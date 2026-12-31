@@ -27,6 +27,7 @@ struct Sound {
   std::atomic<float> thunder{ 0 }, boom{ 0 }, rock{ 0 }, ice{ 0 }, thud{ 0 }, splash{ 0 }, step{ 0 };
   std::atomic<float> creak{ 0 }, chop{ 0 }, clang{ 0 }, hiss{ 0 };
   std::atomic<float> hoof{ 0 }, call{ 0 }, callPan{ 0.5f };  // the animals of the land
+  std::atomic<float> harp{ 0 }, harpHz{ 440 };              // a wind harp near you: how loud, its note
   std::atomic<int> callKind{ 0 };
   std::atomic<bool> stepWet{ false }, stepLeft{ false };
   std::atomic<int> stepOn{ 0 };  // synth::Steps::On
@@ -147,6 +148,7 @@ struct Sound {
       } else night.add(ear, here, now, life, rough, rnd);
       if (tape.has(DIG)) bed(DIG, 1.6f * digTo, 0.5f, 8);
       ping.add(ear);
+      strings.add(ear);
       storm.add(ear, now);
       ground.add(ear, now, tape.has(DIG) ? 0 : digTo, rnd);
       synth::Ear hard;  // the short loud sounds, which come back from the land
@@ -260,6 +262,7 @@ private:
     if (float e = chop.exchange(0); e > 0 && !play(AXE, 0.8f * e, 0.92f, 1.08f, about)) blow.go(e);
     if (float e = creak.exchange(0); e > 0 && !play(CREAK, 0.9f * e, 0.80f, 1.05f, about)) trunk.start(e);
     if (float e = clang.exchange(0); e > 0) anvil.go(e, rnd);
+    strings.want(harp.exchange(0), harpHz);  // (asked anew by the game each time, so it dies away when left)
     if (float e = hiss.exchange(0); e > 0) quench.go(e);
     if (float e = thunder.exchange(0); e > 0 && !play(THUNDER, 0.95f * e, 0.80f, 1.0f, about, 0.35f + 0.65f * e)) storm.strike(e, rnd);
   }
@@ -302,6 +305,7 @@ private:
   synth::Blast blast;
   synth::Thud blow;
   synth::Anvil anvil;
+  synth::Harp strings;
   synth::Quench quench;
   synth::Animals animals;
   synth::Water water;

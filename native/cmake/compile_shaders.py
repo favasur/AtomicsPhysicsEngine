@@ -49,6 +49,10 @@ def main():
     lines.append("}")
     with open(os.path.join(out_dir, "shaders.h"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
+    # the look of the menus, as a string for the start menu
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+    import uimatter
+    uimatter.write(out_dir)
 
 
 if __name__ == "__main__":

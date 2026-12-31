@@ -229,6 +229,26 @@ std::string testMenu(void (*pump)()) {
       pic(L"page" + std::to_wstring(menuPage));
     }
     if (wcsstr(platform::commandLineC(), L" pages")) {  // these only, and one of the survival game
+#ifdef _WIN32
+      // small and narrow windows, and large letters
+      HWND parent = GetAncestor(hwnd, GA_ROOT);
+      RECT full;
+      GetWindowRect(parent, &full);
+      const float size0 = set_.v[S::UISIZE];
+      for (auto [w, h, letters] : { std::tuple{ 1024, 640, 1.f }, { 1280, 720, 1.4f }, { 900, 900, 1.f } }) {
+        SetWindowPos(parent, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        set_.v[S::UISIZE] = letters;
+        for (int q : { (int)S::POWERPAGE, (int)S::WORLDPAGE, (int)S::PICTURE }) {
+          menuPage = q;
+          run(6);
+          pic(L"size" + std::to_wstring(w) + L"_" + std::to_wstring(q));
+        }
+      }
+      set_.v[S::UISIZE] = size0;
+      SetWindowPos(parent, nullptr, 0, 0, full.right - full.left, full.bottom - full.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#endif
+      run(20);
       G.setMenu(false);
       G.mode(true);
       run(60);
@@ -242,6 +262,42 @@ std::string testMenu(void (*pump)()) {
     in.hit[VK_ESCAPE] = true;
     run(1);
     log += !menuOpen && !wantMenu ? "Esc closes it ok\n" : "Esc closes it FAILED\n";
+    {
+      auto sizeOf = [](const std::wstring& p) {
+        FILE* f = platform::fopen(p, "rb");
+        if (!f) return -1;
+        fseek(f, 0, SEEK_END);
+        const long n = ftell(f);
+        fclose(f);
+        return (int)n;
+      };
+      const int id = tickets::nextId();
+      in.hit[VK_F1] = true;
+      run(1);
+      log += G.ticket.open && G.ticket.id == id ? "F1 opens the ticket box ok\n" : "F1 opens the ticket box FAILED\n";
+      log += sizeOf(G.ticket.shot) > 100 ? "F1 writes its screenshot ok\n" : "F1 writes its screenshot FAILED\n";
+      const std::wstring png = G.ticket.shot, txt = tickets::textPath(id);
+      for (wchar_t c : std::wstring(L"Bug x")) G.ticketInput(c);
+      G.ticketInput(8);
+      G.ticket.category = "Visual";
+      log += G.ticket.body == "Bug " ? "ticket typing and Backspace ok\n" : "ticket typing and Backspace FAILED\n";
+      G.ticketInput(13, true);
+      log += !G.ticket.open && sizeOf(txt) > 20 && sizeOf(png) > 100 ? "ticket saved with its PNG ok\n"
+                                                                      : "ticket saved with its PNG FAILED\n";
+      in.hit[VK_F1] = true;
+      run(1);
+      G.ticketInput(L'X');
+      G.ticketInput(27);
+      log += !G.ticket.open && sizeOf(G.ticket.shot) < 0 ? "Esc cancels the ticket and drops the PNG ok\n"
+                                                          : "Esc cancels the ticket and drops the PNG FAILED\n";
+      const bool passed = ticketKey && !ticketKey('W');  // gameplay keys must reach the world when no box is open
+      log += passed ? "game keys pass through when no ticket is open ok\n"
+                    : "game keys pass through when no ticket is open FAILED\n";
+      in.hit[VK_F1] = true;
+      run(1);
+      const bool taken = ticketKey && ticketKey(VK_ESCAPE);
+      log += taken && !G.ticket.open ? "ticket box takes Esc and closes ok\n" : "ticket box takes Esc and closes FAILED\n";
+    }
     for (int l = 0; l < S::LEVELS; l++) {
       set_.preset(l);
       G.give();
@@ -459,7 +515,7 @@ std::string testPeaks(void (*pump)()) {
     }
   {
     const planet::D3 d = top - start;
-    snprintf(b, sizeof b, "the nearest high peak: %.0f m, %.1f km from the landing beach\n", planet::height(top),
+    snprintf(b, sizeof b, "the nearest high peak: %.0f m, %.1f km from the landing engine\n", planet::height(top),
              std::sqrt(planet::dot(d, d)) * planet::R / 1000);
     log += b;
   }

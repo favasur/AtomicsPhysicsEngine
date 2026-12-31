@@ -7,6 +7,13 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
+  { "Version 1.15: On favasur's engine", nullptr },
+  { "Two engines in one",
+    "The planet, its moving plates, seasons, swimming, power and tunnels are favasur's own 26.26. The stars, "
+    "space, houses that break, the laser and the menus stand on top of it." },
+  { "Swimming and earthquakes put right", "You float, dive and drown in deep water again, and an earthquake on the restless planet no "
+    "longer raises walls of kilometres." },
+  { "A planet of 600 km", "The sandbox is five times as wide as it was. It starts a save of its own; the old one is kept." },
   { "Release 26.26: interior physics, plate tectonics, faults and earthquakes, volcanoes, steam vortex rings, landslides, soil liquefaction, seasons, 600 km planet, Ember polish", nullptr },
   { "Planetary interior physics",
     "A headless interior model builds a radial density, pressure, gravity and temperature profile from the planet radius, with crust, mantle and core layers, mantle plumes, melt and four body presets. An Earth-analogue mode keeps Earth-like surface gravity and pressure on any sized world." },
@@ -32,6 +39,73 @@ static constexpr News NEWS[] = {
     "The home planet scales to a 600 km default radius with runtime radius scaling, and the groundwork for a deterministic procedural planet catalog is in place. Ember grass fire and column surface lighting are refined." },
   { "Engine folder rename",
     "native/beach is now native/engine, and all includes across the engine and sandbox follow the rename." },
+  { "Version 1.14: The living planet, by favasur", nullptr },
+  { "Made by favasur",
+    "Swimming, seasons, lava, the generator, the water of real salt and weight, and the restless planet are the work of favasur, "
+    "contributor to this engine." },
+  { "Swim",
+    "In deep water you float. Space takes you up, Ctrl down, Shift swims a fast crawl. Under water your breath runs out, and hard "
+    "swimming tires you." },
+  { "Seasons",
+    "The sun stands higher in summer and lower in winter. Far north and south it snows and the woods go bare. Pick a season under "
+    "Settings, Weather, or let the game follow the date of your computer." },
+  { "Lava", "Key 6 pours it. It glows, crusts over, burns what it touches and steams in water. Ember has more of it." },
+  { "Generator", "Build one in Survival and feed it charcoal. It heats a copper wire, and its lamps light the house." },
+  { "A new look for every menu",
+    "Smooth dark glass with soft shadows, from the main menu to the crafting book. Keys spring up under the mouse, what you "
+    "choose slides into place, and the land stays in sight behind it all." },
+  { "The restless planet",
+    "Survival, Restless planet. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
+    "slide, and earthquakes that crack your house. It has a save of its own; the quiet planet stays as it was." },
+  { "Version 1.13: Moons and rings of other stars", nullptr },
+  { "Every star has its own moon",
+    "Rust, ice, sulphur, coal, copper or rose, small and far away or large and low over the land. Its craters lie elsewhere, and you "
+    "weigh less on a small one. Fly there and land." },
+  { "And its own belt", "Some are thin dust round the planet, others wide fields of rock: coal, stone, iron or dirty ice. Esc, World takes you into it." },
+  { "Small worlds with their own land", "At some stars there are two worlds of cubes, at others one or none. Each has its own name and its own hills." },
+  { "Warm, dry and drowned planets", "How warm a planet is, how much it rains and how high its sea stands now shape the land you walk on." },
+  { "Go on where you were", "Leave the sandbox at another star and it goes on there, where you stood." },
+  { "Version 1.12: Other stars", nullptr },
+  { "Jump to another star",
+    "Fly out into space, look at a star and press T, or pick Another star under Esc, World. Each has a planet of its own: other "
+    "land, another weight, a green, violet or rose sky, woods of gold or red. What you build there is saved." },
+  { "Tornadoes, black holes and earthquakes break houses",
+    "They pull walls, roofs and trees apart, and the planks fly in the wind. In a zero gravity bubble the ruins float. A black hole "
+    "also runs more than twice as fast." },
+  { "Chain reactions", "One blast sets off the cans round it. Bombs tick before they go off, and a nuke takes its time to fall." },
+  { "See where you dig",
+    "A ring on the ground shows where you dig and how wide you pour, how far a power reaches and where a meteor comes down. "
+    "You can turn it off under Settings, Sound and mouse." },
+  { "Air that bends", "The front of a blast ripples the view, and a black hole bends the land behind it." },
+  { "Into the crystal", "Dive into stone or sand down to its atoms: quartz as clouds of electrons. Made by favasur." },
+  { "Metals that behave like metals",
+    "Copper melts at 1085 degrees and iron at 1538. The furnace shows how hot it is, and a bar cools as real iron does. The numbers "
+    "are by favasur." },
+  { "Thinner laser eyes", "The beams no longer fill the screen. The flames when you fly back into the air are gone." },
+  { "Version 1.11: Zaluskia", nullptr },
+  { "The Survival planet in Sandbox",
+    "Zaluskia, a small wild world with all your powers: Esc, World. Its air is thin, so you see the curve of the "
+    "land from not very high up." },
+  { "Trees come down",
+    "Every tree can be felled. Cut a notch and it creaks, tips to that side and falls by its own weight. Trim the crown, then chop "
+    "the trunk into logs. Better axes cut deeper." },
+  { "Cut anything with laser eyes",
+    "Draw the beam across a rock and it falls apart in two exact halves; cut those again and pick up the slices. It goes through "
+    "logs, furniture and whole houses, and in space through an asteroid: fly between the halves." },
+  { "New bark, moss and leaves", "Oaks, birches, firs, willows and redwoods have cracked bark in relief, with moss and lichen on it." },
+  { "Old homesteads", "A few furnished houses stand on the large planet. Esc, World takes you to one. Bombs take it apart." },
+  { "Broken worlds",
+    "Blow up a planet and land on one of the pieces that drift away. There is a belt of loose rocks to visit, and a galaxy in the night." },
+  { "Smoke and fire with depth", "Explosions billow, darken and drift off as dust." },
+  { "Stone that looks like stone",
+    "Cairns, walls, hearths, furnaces and loose rocks break into flat faces with hard edges, and show crystals, beds, cracks and "
+    "lichen. Wet stone goes dark instead of shiny." },
+  { "Sharper up close", "Grain in stone, wood, bark, metal and the dust of the moon, down to a hand's breadth from your eye." },
+  { "New menus", "Slate, bronze and sand, a sign for every power and a globe for every world. All of it is worked out by formulas." },
+  { "Around the camp",
+    "A tarp on two posts, a rain catcher, cairns, a roasting tripod, a snare, a grindstone, a hide cloak, a lantern on a post and "
+    "instruments for wind, shocks, time and weather. Hides dry in the rain only under cover." },
+  { "Cave entrances repaired", "From far off or high up they showed as a dark square on the land." },
   { "Version 1.10: the Construction Update", nullptr },
   { "Furnish your house",
     "33 new things to build in Survival: chairs and beds, shelves and tool racks that show what is on them, rugs, jugs, lanterns, "

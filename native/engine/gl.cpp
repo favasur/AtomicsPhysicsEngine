@@ -26,6 +26,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include "gl.h"
+#include "offers.h"
 
 bool opengl::on = false;
 opengl::Places opengl::at{};
@@ -569,7 +570,9 @@ VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice, const c
   return list(n, e, { one });
 }
 
-void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*) {}
+void VKAPI_CALL GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* f) { vk::offer(*f); }
+
+void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* f) { vk::offer(*f); }
 
 VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice* d) {
   if (!here()) return VK_ERROR_INITIALIZATION_FAILED;
@@ -1373,6 +1376,7 @@ const Function ALL[] = {
   F(GetPhysicalDeviceQueueFamilyProperties),
   F(GetPhysicalDeviceSurfaceSupportKHR),
   F(EnumerateDeviceExtensionProperties),
+  F(GetPhysicalDeviceFeatures),
   F(GetPhysicalDeviceFeatures2),
   F(CreateDevice),
   F(GetDeviceQueue),

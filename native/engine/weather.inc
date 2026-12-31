@@ -118,12 +118,13 @@ void Game::strike(float away, float side) {
 void Game::weather(float dt) {
   const int want = std::clamp((int)set_[Settings::WEATHER], 0, 4);
   if (want) {
-    kind = want;
+    kind = weatherNext = want;
     skyFor = 60;
   } else if (testing) kind = 1;
   else if ((skyFor -= dt) <= 0) {
     static const int next[5][3] = { { 1, 1, 1 }, { 2, 2, 2 }, { 1, 3, 3 }, { 2, 4, 2 }, { 3, 3, 2 } };
-    kind = next[kind][rand() % 3];
+    kind = weatherNext;  // chosen ahead, so that a weather glass can tell of it
+    weatherNext = next[kind][rand() % 3];
     skyFor = kind == 1 ? any(150, 360) : any(70, 170);
   }
   const Sky& t = SKIES[kind];
@@ -190,7 +191,7 @@ void Game::skyNumbers(Globals& g) {
     const float pull = !moon.on    ? 1.f
                        : moon.back ? std::clamp(1 - moon.age / 30, 0.f, 1.f)
                                    : std::clamp(1 - (moon.age - SPLIT - PULL_LATE) / 25, 0.f, 1.f);
-    seaPull += (pull - seaPull) * 0.03f;
+    seaPull += (pull - seaPull) * (1 - std::exp(-1.8f * g.brush[3]));
     if (moon.on && !moon.back && seaPull < 0.05f && !seaTold && !inSpace) tell("Without the moon the sea has come to rest.", 6);
     seaTold = moon.on && seaPull < 0.05f || seaTold && moon.on;
     g.sea[0] *= (0.75f + 0.05f * g.wind[2]) * seaPull * seaPull;

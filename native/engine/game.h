@@ -2,35 +2,6 @@
 // here; the line above them says in which file they are. The order of the data is the order in which it is set up.
 
 // how a thing is turned, x y z w
-struct Quat {
-  float x = 0, y = 0, z = 0, w = 1;
-
-  // from where its three axes point
-  static Quat of(Vec3 X, Vec3 Y, Vec3 Z) {
-    const float t = X.x + Y.y + Z.z;
-    Quat q;
-    if (t > 0) {
-      const float s = 2 * std::sqrt(t + 1);
-      q = { (Y.z - Z.y) / s, (Z.x - X.z) / s, (X.y - Y.x) / s, s / 4 };
-    } else if (X.x > Y.y && X.x > Z.z) {
-      const float s = 2 * std::sqrt(std::max(1e-9f, 1 + X.x - Y.y - Z.z));
-      q = { s / 4, (Y.x + X.y) / s, (Z.x + X.z) / s, (Y.z - Z.y) / s };
-    } else if (Y.y > Z.z) {
-      const float s = 2 * std::sqrt(std::max(1e-9f, 1 + Y.y - X.x - Z.z));
-      q = { (Y.x + X.y) / s, s / 4, (Z.y + Y.z) / s, (Z.x - X.z) / s };
-    } else {
-      const float s = 2 * std::sqrt(std::max(1e-9f, 1 + Z.z - X.x - Y.y));
-      q = { (Z.x + X.z) / s, (Z.y + Y.z) / s, s / 4, (X.y - Y.x) / s };
-    }
-    return q;
-  }
-
-  Vec3 turn(Vec3 v) const {
-    const Vec3 a{ y * v.z - z * v.y + w * v.x, z * v.x - x * v.z + w * v.y, x * v.y - y * v.x + w * v.z };
-    return { v.x + 2 * (y * a.z - z * a.y), v.y + 2 * (z * a.x - x * a.z), v.z + 2 * (x * a.y - y * a.x) };
-  }
-};
-
 struct Herds;  // survival_beasts.inc
 struct BeastAnimal;
 
@@ -47,6 +18,8 @@ struct Game {
   float tool[2] = {};
   bool stamp = false, held = false, mute = false;
   std::wstring shot;
+  tickets::Draft ticket;  // F1 report: screenshot, category and what the player wrote
+  int ticketScroll = 0;
   vk::Buffer* film = nullptr;
   bool cine = false;
   Sound sound;
@@ -60,7 +33,7 @@ struct Game {
   // ---- the editor: the Delete key frees the mouse and opens the panels
   int place = 0, editorPage = 0, editorOffsets[4] = {};
   float tip = 0, sizes[11] = { 0, 0.16f, 0.19f, 0.24f, 0.0785f, 0.30f, 0.135f, 0, 0.15f, 0.048f, 0.36f }, aim[3] = {},
-        speedOfTime = 1, hint = 15;
+        speedOfTime = 1, hint = 25;
   bool wasFly = false, painting = false, dragging = false, reset = false, openAdd = true, openSea = true, openLook = true,
        openPicture = true, openInsp = true, openScene = true;
   bool morphPickup = false, editorBlob = false, blobDrag = false, blobRotate = false;
@@ -78,7 +51,7 @@ struct Game {
   bool hasStick() const { return beach.stateAt(2)[3] == STICK; }
 
   // what the brush piles up (keys 1 to 5, also on the number pad; water only on the planet)
-  static constexpr const char* STUFF[5] = { "Sand", "Dirt", "Gravel", "Moss", "Water" };
+  static constexpr const char* STUFF[6] = { "Sand", "Dirt", "Gravel", "Moss", "Water", "Lava" };
 
   // editor.inc
   void setEdit(bool on);
@@ -111,7 +84,7 @@ struct Game {
   void options(Globals& g);
 
   // what pulls at you: the number from the menu, less on the moon
-  float grav() const { return bubble ? 0.f : set_[Settings::GRAVITY] * (float)planet::PULL[planet::body]; }
+  float grav() const { return bubble ? 0.f : set_[Settings::GRAVITY] * (float)planet::pullOf(planet::body); }
 
   // ---- weather. Each kind is a handful of numbers; what is now runs slowly after them. By itself it goes from one to the next
   // after a minute or more
@@ -209,7 +182,10 @@ struct Game {
     BOLT,
     METEOR,
     MUSHROOM,
-    SPARK
+    SPARK,
+    DUST,   // over the ground, away from a blast
+    PLUME,  // the smoke that stays
+    MARK,   // a ring on what you point at: S 0 to 1 how near it is to going off, blow 1: right where you look
   };
 
   enum Power {
@@ -264,7 +240,7 @@ struct Game {
   };
 
   static constexpr PowerName POWER[POWERS] = {
-    { "Bombs", "Can bomb", "Throw a can that goes off after 2 seconds." },
+    { "Bombs", "Can bomb", "Throw a can that goes off after 2 seconds. Other cans near it go off too." },
     { "Bombs", "Crate bomb", "Throw a crate that goes off after 5 seconds, twice as hard." },
     { "Bombs", "Cluster bomb", "A ball that bursts into eight smaller blasts." },
     { "Bombs", "Implosion", "Pulls everything together, then blows it apart." },
@@ -278,19 +254,19 @@ struct Game {
     { "Hands", "Laser eyes",
       "Hold: burns lines into rock and ground and sets wood, trees and grass on fire. L works at any time. Wheel: width." },
     { "Hands", "Chisel", "Hold: cuts into rock and ground within reach. Wheel: width." },
-    { "Hands", "Axe", "Hold: chops palms. They fall where the notch and their own lean take them. Chop the trunk into logs." },
+    { "Hands", "Axe", "Hold: fells any tree. It falls to the side you cut, by its own weight. Chop the trunk into logs." },
     { "Hands", "Hammer", "Breaks rocks and crates into pieces you can pick up." },
     { "Hands", "Rock cannon", "Hold: a stream of fast rocks." },
     { "Hands", "Grow ray", "Hold on a rock, crate, ball or can." },
     { "Hands", "Shrink ray", "Hold on a rock, crate, ball or can." },
     { "Hands", "Tractor beam", "Hold: loose things come and hang in front of you." },
     { "Hands", "Force push", "Knocks everything in front of you away." },
-    { "Fields", "Black hole", "Swallows sand, water and things for 14 seconds." },
-    { "Fields", "Tornado", "Wanders off and takes loose things along." },
+    { "Fields", "Black hole", "Swallows sand, water, things and houses for 14 seconds." },
+    { "Fields", "Tornado", "Wanders off, takes roofs and trees down and whirls the planks round." },
     { "Fields", "Zero gravity", "A bubble where nothing weighs anything." },
     { "Fields", "Flip gravity", "A bubble where things fall up." },
     { "Fields", "Shield dome", "Keeps rocks, sand and water away from you." },
-    { "Ground", "Earthquake", "Shakes the ground for 8 seconds." },
+    { "Ground", "Earthquake", "Shakes the ground for 8 seconds. Trees fall and houses come apart." },
     { "Ground", "Raise hill", "Pushes the ground up where you look." },
     { "Ground", "Sinkhole", "Lets the ground fall in where you look." },
     { "Ground", "Volcano", "Grows a cone and throws hot rock for 30 seconds." },
@@ -334,6 +310,39 @@ struct Game {
        bubbled = false;
 
   // deed: Globals::act
+  float markFor = 0, markWide = 0;  // seconds that the ring of the brush stays after the wheel changed it; how wide it was
+  void marks(std::vector<Effect>& list, float dt);
+
+  // stars.inc
+  struct Away {
+    bool on = false, seen = false;  // seen: you look at `aim`
+    uint32_t land = 0, homeSeed = 0;
+    universe::V3 here;  // light years from home
+    universe::Star at, to, aim;
+    universe::Planet world;
+    float heat = 0, warp = 0;  // heat: K of the sun here, 0 at home. warp: 0 to 1, how much of the picture the jump has
+    int phase = 0;             // 1: leaving, 2: coming out
+  } star_;
+
+  universe::Sky sky_;
+  bool away() const;
+  bool hidden(planet::D3 d) const;
+  void starsOn(float dt);
+  // which star you are at, kept in a file, so that the sandbox goes on there
+  std::wstring starFile() const { return docs + L"\\..\\saves\\star.txt"; }
+  void keepStar(const std::wstring& file) const;
+  void backToStar(const std::wstring& file);
+  void jumpTo(const universe::Star& s);
+  void jumpAnywhere();
+  void land(const universe::Star& s);
+  void starMarks(int w, int h);
+
+  // fields.inc
+  float ravageIn = 0, tickIn = 0, hitStop = 0;  // hitStop: seconds that the world holds its breath as a nuke lands
+  bool fieldsOn() const;
+  Vec3 fieldAt(Vec3 p, Vec3 v, float light, float& fall, bool& inside) const;
+  void ravage(float t);
+  void chain(Vec3 p, float power);
   float slowTo = 1, etchMode = 0, deed[4] = {}, shotIn = 0, swingIn = 0, toldFor = 0, shakeFor = 0, rumble = 0, picked = 0,
         floatIn = 0;
   char told[140] = {};
@@ -344,7 +353,7 @@ struct Game {
     toldFor = t;
   }
 
-  float timeRate() const { return frozen ? 0.f : speedOfTime * slowTo; }
+  float timeRate() const { return frozen ? 0.f : speedOfTime * slowTo * (hitStop > 0 ? 0.08f : 1.f); }
 
   void start(int kind, Vec3 p, float R, float S, float life, Vec3 c = {}, Vec3 v = {}, float blow = 0, float wait = 0) {
     if (fx.size() >= 60) fx.erase(fx.begin());
@@ -373,6 +382,10 @@ struct Game {
     const float* s = beach.stateAt(18);
     if (s[3] > 0.5f && std::hypot(s[0] - eye.x, s[2] - eye.z) < most) return { s[0], s[1], s[2] };
     if (bubble) return add(eye, fwd(), ahead);
+    if (s[3] > 0.5f) {  // too far away: as far that way as it goes
+      const float k = most / std::hypot(s[0] - eye.x, s[2] - eye.z), x = eye.x + (s[0] - eye.x) * k, z = eye.z + (s[2] - eye.z) * k;
+      return { x, groundAt(x, z), z };
+    }
     const float x = eye.x + std::sin(yaw) * ahead, z = eye.z + std::cos(yaw) * ahead;
     return { x, groundAt(x, z), z };
   }
@@ -407,9 +420,28 @@ struct Game {
   struct Fell {
     std::array<int, 3> who;
     float at, side, kick;
+    bool palm = false;  // felled with the axe
   };
 
   std::vector<Fell> falling;
+
+  struct Tipping {  // a tree on its way down (felling.inc)
+    std::array<int, 3> who;
+    float a, w;  // how far it leans, radians, and how fast
+    int hits = 0;
+  };
+
+  std::vector<Tipping> tipping;
+  std::map<std::array<int, 3>, float> shudder;  // trees that tremble under the axe
+  std::array<int, 3> trimmed{ -1, 0, 0 };       // the fallen tree you work on, and how many blows it had
+  float trims = 0;
+  float axeBite = 1;  // how deep a blow goes against that of a stone axe
+
+  void bite(const planet::Wood::Tree& t, const std::array<int, 3>& who, const float* s);
+  void topple(const planet::Wood::Tree& t, const Fell& f);
+  void tipOn(float dt);
+  void trunkSolids();
+  Vec3 onTrunk(const planet::Wood::Tree& t, const planet::Cut& c, float y, float out = 0) const;
 
   // powers.inc
   const planet::Wood::Tree* palmAt(int place) const;
@@ -506,6 +538,9 @@ struct Game {
 
   std::vector<Moved> moved;
   int cloudHeld = -1, cloudOdd = 0;
+  int cloudNew = 0, cloudBody = -1, cloudChart = -1;  // frames in which the clouds are made anew, and where they belong
+  uint32_t cloudWorld = 0;
+  planet::D3 cloudPlace;
   double cloudWide = 900;
 
   planet::D3 wind() const { return W.drift; }
@@ -532,6 +567,11 @@ struct Game {
   // panels.inc
   void panels();
   void marker(int w, int h);
+  void ticketDialog(UI& ui, int W, int H);
+  void ticketInput(wchar_t ch, bool submit = false);
+  void ticketSave();
+  void ticketCancel();
+  void ticketOpen();
 
   // ---- the Pull tool: the ground you took hold of follows the mouse, in the upright plane that faces you
   static constexpr int PULL = 20;
@@ -593,12 +633,24 @@ struct Game {
   // ---- jumping, and flying far out, where there is no up: the mouse turns you about your own axes, Q and E roll, and you go
   // where you look
   bool airborne = false, inSpace = false;
+  static constexpr float LEDGE = 1.3f;  // m: ground that is this far below your feet is not walked down but fallen down
+  // half the weight of a litre of water times the area and the shape of a body, against 75 kg, feet first (1/m)
+  static constexpr float SWIM_DRAG = 0.5f * 1000 * 0.9f * 0.12f / 75;
+
+  // how fast you get on in water `deep` metres deep. Your legs push as hard as on land, m k (v0 - v), the water holds you back with
+  // rho Cd A v^2 / 2 over what it covers of you; where the two are equal lies the speed
+  static float wading(float v0, float deep) {
+    const float c = 0.5f * 1000 * 1.0f * 0.60f / (75 * 8.f) * std::clamp(deep / 1.8f, 0.f, 1.f);
+    return c * v0 < 1e-4f ? v0 : (std::sqrt(1 + 4 * c * v0) - 1) / (2 * c);
+  }
+
   float jump = 0, roll = 0, pace = 1, turnX = 0, turnY = 0;
 
   // space.inc
   Vec3 right() const;
   bool deep() const;
   planet::D3 moonPosition() const;
+  planet::D3 starMoon() const;
   planet::D3 moonWay() const;
 
   // from the middle of the body you are at
@@ -611,8 +663,9 @@ struct Game {
   planet::D3 middle(int b) const {
     if (b == 1) return moonPosition();
     if (b == 0) return {};
-    const planet::D3 d = b == 2 ? planet::D3{ -0.62, 0.40, -0.55 } : planet::D3{ 0.70, 0.34, -0.48 };
-    return planet::unit(home[0] * d.x + home[1] * d.y + home[2] * d.z) * (b == 2 ? 3.0e6 : 3.8e6);
+    if (b == planet::ROCK) return { planet::rock.x, planet::rock.y, planet::rock.z };
+    const planet::D3 d = planet::sys.at[b - 2];
+    return planet::unit(home[0] * d.x + home[1] * d.y + home[2] * d.z) * planet::sys.far_[b - 2];
   }
 
   planet::D3 wayTo(int b) const { return middle(b) - middle(planet::body) - standAt(); }
@@ -620,6 +673,7 @@ struct Game {
   // to one of the bodies, onto a place worth seeing
   void travel(int b);
   void travelPage();
+  std::string bodyName(int b) const;
 
   struct Frame3 {
     planet::D3 F, U, R, V;
@@ -631,6 +685,41 @@ struct Game {
   void spaceMove(float dt, float f, float r);
   void nextBody();
   void goTo(int b);
+
+  // loose rocks near you, the nearest first. Where they are is a formula of the place in space, so they are always the same
+  std::vector<planet::Loose> rocks;
+  planet::D3 moonWas{};  // where the moon was a frame ago (spaceMove)
+
+  // those the laser cut in two (space.inc). n: across the cut, off: how far it passes from the middle, in radii; gap: how far each
+  // half has drifted from it by now, in radii
+  struct SlicedRock {
+    uint32_t seed;
+    planet::D3 n;
+    double off = 0, gap = 0;
+    float age = 0;
+  };
+
+  std::vector<SlicedRock> slicedRocks;
+  std::vector<std::pair<uint32_t, planet::D3>> beamRocks_;  // the beam is crossing it: where it came in, seen from you
+  bool beamRockWas = false;
+  void beamRocks(float dt);
+  SlicedRock* slicedRock(uint32_t seed) {
+    for (SlicedRock& o : slicedRocks)
+      if (o.seed == seed) return &o;
+    return nullptr;
+  }
+  planet::D3 rocksAt{ 1e30, 0, 0 };
+  float rocksT = -1e9f;
+  void findRocks();
+  void rockNumbers();
+  double toRock(const planet::Loose& l) const {  // from you to its middle (m)
+    const planet::D3 d = planet::D3{ l.x, l.y, l.z } - middle(planet::body) - standAt();
+    return std::sqrt(planet::dot(d, d));
+  }
+
+  // coming down through the air: how hot the gas in front of you is (K), and how hard it presses (m/s2)
+  float entryPress = 0;  // m/s2
+  void entry(float dt);
 
   bool moonTurn = false, hadWorld = false, saidEarly = false;
   planet::D3 wasAt;
@@ -687,6 +776,11 @@ struct Game {
 
   // ---- the survival game (survival.h); null in the sandbox
   Survival* surv = nullptr;
+
+  // Sandbox has one too, for what stands about there (homestead.inc); only in the survival game somebody plays it
+  bool plays() const { return surv && playing_; }
+
+  bool playing_ = false;
   static inline Survival* clearedBy = nullptr;
 
   // ---- the survival planet's live interior and planet-scale tectonics (survival_tectonics.inc). Runtime only: the
@@ -765,6 +859,8 @@ struct Game {
     int kind;
     float seed, pose, glow;
     float size = 1;
+    const Survival::Piece::Cut* cut = nullptr;  // where the laser went through it
+    int cuts = 0;
   };
 
   std::vector<Shown> gallery;
@@ -785,9 +881,57 @@ struct Game {
 
 
   // survival.inc
-  void mode(bool survival);
+  void mode(bool survival, bool zaluskia = false);
+
+  // homestead.inc
+  struct Farm {
+    planet::D3 n, f;
+    double worth = -1e9;
+    int tries = 0;
+    bool up = false;
+  };
+
+  std::map<uint64_t, Farm> farms;
+  std::wstring guestFile() const;
+  void makeGuest();
+  void lookOn(float dt);
+  void farmsOn();
+  void raiseFarm(Farm& o);
+  bool toFarm();
+  uint64_t farmOf(const Farm* o) const;
+
+  // wreck.inc
+  void shatter(int shape, Vec3 at, float turn, float mid, Vec3 box, Vec3 from, float push);
+  void wrecksOn(float dt);
+  void blastBuilt(Vec3 p, float R, float push = -1);
+
+  struct BeamOn {  // a piece of a house the laser is crossing: where it came in and where it is now
+    Survival::Piece piece;
+    Vec3 in, out;
+    bool edge, now;
+    bool free_ = false;  // not a piece but something that stands about: that is `thing`
+    Survival::Thing thing;
+  };
+
+  std::vector<BeamOn> beamOn;
+  bool beamWas = false;
+  float beamFar = 0;
+  void beamBuilt(float dt, float reach);
+  bool slicePiece(const BeamOn& o);
+  // the trunk the beam is on: which tree, where it stands, on which side of it the beam came in, how long it has rested there
+  struct BeamTree {
+    std::array<int, 3> who{ -1, 0, 0 };
+    Vec3 at;
+    float in = 0, high = 0, rest = 0;
+  } beamTree;
+  void beamWood(float dt);
+  bool sliceThing(const BeamOn& o);
+  void afterSlice();
+  void tearDown(const std::vector<bool>& piece, const std::vector<bool>& thing, Vec3 from, float push);
   void startSurvival();
   std::wstring survivalFile() const;
+  // the file surv came from. By the time a world is saved the seed may already be the one of the next world
+  std::wstring survIn;
   void saveSurvival();
   Vec3 localOf(planet::D3 n, float y) const;
   void poseOf(const Survival::Find& f, Vec3& p, Quat& q) const;
@@ -810,10 +954,14 @@ struct Game {
   bool lookedAt(int& piece, int& thing, float reach);
   void takeDown(int piece, int thing);
   void buildTick(float dt);
+  void fallsOn(float dt);
   void settleFalls();
   void buildSolids();
   std::vector<Shown> buildShown();
   float shelterHere();                    // 0..1: a roof above you, walls round you
+  bool coveredAt(Vec3 p) const;           // a roof or a hung cloth over it
+  bool driesAt(Vec3 p) const;
+  bool dryRack(uint64_t key) const;       // the rack stands under one
   bool nearThing(int shape, float r) const;  // is a workbench, a furnace ... within r metres?
   void buildHud(int w, int h);
   void spill(const Survival::Thing& t);  // what a station held comes back to you
@@ -850,6 +998,29 @@ struct Game {
   int openWindows() const;
   void mapPage();
 
+  // survival_curios.inc: the things of the camp that work
+  static constexpr float TRIPOD_TIME = 7;  // seconds to roast what hangs there
+
+  struct Swing {  // a pendulum or a needle: its angle and how fast it turns
+    float at = 0, speed = 0;
+  };
+
+  std::unordered_map<uint64_t, Swing> swings;                 // by where the thing stands
+  std::unordered_map<uint64_t, std::pair<bool, planet::D3>> hollows;  // the cave each needle points to
+  int weatherNext = 2;                                       // the sky that comes after this one
+  Survival::Thing curioPlaced(int shape, Vec3 to, bool& fits, const char*& why);
+  Vec3 skyAxis() const;
+  float curioPose(const Survival::Thing& t);
+  float gust() const;
+  static void harpNote(float speed, int& string, float& hz, float& loud_);
+  float glassPressure() const;
+  const planet::D3* hollowNear(const Survival::Thing& t);
+  std::string bearingWord(float dx, float dz) const;
+  bool curioUse(bool doIt, std::string& words);
+  void curioTick(float dt);
+  void curioHud(int w, int h);
+  void shockFelt(Vec3 p, float strength);
+
   // survival_beasts.inc: the animals of the land
   std::shared_ptr<Herds> herds;
   void beastsOn(float dt);
@@ -875,6 +1046,9 @@ struct Game {
   void lookRound();
   bool headUnderWater() const;
   bool inDeepWater() const;
+  float waterTop() const;
+  float waterBed() const;
+  bool deepWater(float dt);
   void flyBirds(float dt);
   void swimFish(float dt);
   void flyThings(float dt);
@@ -887,6 +1061,7 @@ struct Game {
   void drinkUp();
   void craft(int i);
   void survive(float dt, const Input& mine);
+  void chartOn();
   void creative(float dt);
   void stage(Globals& g);
   // survival_hands.inc: what the hands hold, put into the list stage is making
@@ -1010,6 +1185,7 @@ struct Game {
 
   // sandbox.inc
   void sandboxInit();
+  void toLand(uint32_t seed);
   void sandboxControl(float dt);
   void sandboxFrame(Globals& g, float dt);
   void sandboxHudWords(int W, int H);

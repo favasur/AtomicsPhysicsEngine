@@ -56,7 +56,7 @@ void Game::packPart(Globals& g) {
   const double interiorTempK = interior.sampleInterior(interiorHere, 0.0).temperatureK;
   beach.packAt.height = up;
   beach.packAt.cold = planet::body == 2 || (planet::body == 0 && (planet::clime(n).cold > 0.5 || interiorTempK < 273.15));
-  beach.packed = !wet && !inSpace && !dive.on && !(surv && surv->inCave) && planet::body != 1 && up < 3000;
+  beach.packed = !wet && !inSpace && !dive.on && !(surv && surv->inCave) && planet::body != 1 && planet::body != planet::ROCK && up < 3000;
   if (!beach.packed) return;
   // what it does itself, or does not know: our mirrors, contact shade, rays, mist and clouds
   g.opt[1][2] = g.opt[2][0] = g.opt[2][2] = g.opt[3][0] = g.opt[9][0] = 0;
@@ -282,7 +282,7 @@ void Game::frame(double dt) {
   }
   if (reset) {
     beach.forget(beach.pg.win, nullptr);
-    beach.toolsNew = !planet::wild;
+    beach.toolsNew = !plays();
     reset = false;
     beach.fresh = true;
     bigWave = -100;
@@ -384,6 +384,10 @@ void Game::frame(double dt) {
       const planet::D3 v = wayTo(beach.pg.blockOn[1 + i]);
       const double l = std::sqrt(planet::dot(v, v));
       float* p = beach.pg.worlds[i];
+      if (!planet::has(beach.pg.blockOn[1 + i])) {
+        std::fill_n(p, 4, 0.f);
+        continue;
+      }
       p[0] = float(planet::dot(v, cx) / l);
       p[1] = float(planet::dot(v, n) / l);
       p[2] = float(planet::dot(v, cz) / l);
@@ -404,6 +408,7 @@ void Game::frame(double dt) {
     g.brush[3] = 1;
   }
   if (shovel) memcpy(g.paint, loadMat, 12);
+  else if (stuff == 5) g.paint[1] = 2;  // lava is gravel that glows (isLavaPaint in common.glsl)
   else if (stuff) g.paint[stuff - 1] = 1;
   powerNumbers(g, (float)std::min(dt, 0.05) * timeRate());
   g.grab[0] = 120.f + clump;
@@ -486,7 +491,7 @@ void Game::frame(double dt) {
   diveNumbers(g);
   beach.things = 0;
   beach.inCave = false;
-  if (surv) stage(g);
+  if (surv && !planet::body && !bubble && eye.y + W.datum < 1500) stage(g);
   yaw = yaw0;
   pitch = pitch0;
   beach.record(c, g, dive.on ? 0 : dt * timeRate());

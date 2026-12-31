@@ -5,6 +5,7 @@ void Game::boom(Vec3 p, float power) {
   blastAt = p;
   blast = power;
   blastSeen(p, power);
+  chain(p, power);
   float* k = beach.pg.knock;
   k[0] = p.x;
   k[1] = p.y;

@@ -65,7 +65,7 @@ layout(buffer_reference, scalar) buffer Planet {
   vec4 blockN[12], blockT[12];
   ivec4 blockI[6];
   ivec4 blockNow[24];  // per face and level: the first column kept, now and the frame before
-  ivec4 blockOn;  // 1 = this is one; which bodies the next two are
+  ivec4 blockOn;  // 1 = this is one; which bodies the next two are; what is mixed into their land at another star
   vec4 worlds[2];  // other bodies in the sky, besides g.moon: the way there, sine of half their width
   vec4 floors[48];  // survival: what somebody built on the ground, x, -, z, how far round it nothing grows; propN.z of them
   // runtime planet scale: radius, macro growth, detail growth, farm turn; then the seven planet octaves and three cloud octaves;
@@ -79,4 +79,9 @@ layout(buffer_reference, scalar) buffer Planet {
   // radius+height+crater+depression), and how many are used
   vec4 volcano[24];
   ivec4 volcN;
+  // x: world seed, 0 for the default land; XORed into the noise seeds on both sides. The rest is 0 at home, and packed in bytes at
+  // another star. y: which air (0 away from the planet), how much the land is raised (m, signed), heat (hundredths, signed).
+  // z: which leaves (0 away from the planet), rain (hundredths, signed), then air and leaves once more, for the planet in the sky.
+  // w: the moon. 3 bits colour, 5 how its great craters are turned, 10 its size (thousandths), 4 how many great craters
+  ivec4 seed;
 };

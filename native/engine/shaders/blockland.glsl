@@ -30,7 +30,7 @@ BLOCKFN uint blockHash(uint v) {
 
 // a number from 0 to 1 for a square of the lattice
 BLOCKFN float blockRnd(int x, int y, int s) {
-  return float(blockHash(uint(x) * 0x9e3779b9u ^ blockHash(uint(y) * 0x85ebca6bu ^ uint(s) * 0xc2b2ae35u)) >> 8) / 16777216.0;
+  return float(blockHash(uint(x) * 0x9e3779b9u ^ blockHash(uint(y) * 0x85ebca6bu ^ uint(s) * 0xc2b2ae35u ^ blockSalt())) >> 8) / 16777216.0;
 }
 
 BLOCKFN float blockEase(float t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
@@ -44,7 +44,7 @@ BLOCKFN float blockNoise(float x, float y, float z, float size, int s) {
   int ix = int(fx), iy = int(fy), iz = int(fz);
   float u = blockEase(x - fx), v = blockEase(y - fy), w = blockEase(z - fz);
   for (int c = 0; c < 2; c++) {
-    uint hz = blockHash(uint(iz + c) + uint(s) * 0x9e3779b9u);
+    uint hz = blockHash(uint(iz + c) + uint(s) * 0x9e3779b9u ^ blockSalt());
     for (int b = 0; b < 2; b++) {
       uint hy = blockHash(uint(iy + b) * 0x85ebca6bu ^ hz);
       float m0 = float(blockHash(uint(ix) * 0xc2b2ae35u ^ hy) >> 8), m1 = float(blockHash(uint(ix + 1) * 0xc2b2ae35u ^ hy) >> 8);

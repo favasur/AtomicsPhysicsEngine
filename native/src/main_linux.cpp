@@ -169,6 +169,7 @@ static void menu() {
   ui.end();
   SDL_GL_SwapWindow(window);
   if (go == StartMenu::QUIT) running = false;
+  if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) app::setSeed(startMenu.seedHash());
   if (go == StartMenu::PLAY || go == StartMenu::SURVIVAL) play(go == StartMenu::SURVIVAL);
 }
 

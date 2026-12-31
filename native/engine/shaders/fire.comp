@@ -150,7 +150,10 @@ void ground_() {
     ivec2 d = ivec2(k % 3, k / 3) - 1;
     if (scorchCell(c + d).x >= 1.0) {
       vec2 o = -normalize(vec2(d));
-      q += max(0.12, 0.55 + 1.5 * dot(o, wind)) * ((k & 1) == 0 ? 0.7 : 1.0);
+      // flames lean over what lies uphill of them and dry it: with the square of the slope, as measured in grass
+      float up = clamp((y - pc.g.S[pc.s].d[idx(c + d)].x) / (DX * length(vec2(d))), -1.0, 1.0);
+      q += max(0.12, 0.55 + 1.5 * dot(o, wind)) * (up > 0.0 ? 1.0 + 3.0 * up * up : 1.0 / (1.0 + 1.5 * up * up)) *
+           ((k & 1) == 0 ? 0.7 : 1.0);
     }
     if (isLavaPaint(pc.g.M[pc.s].d[idx(c + d)].xyz)) q += 3.0;
   }

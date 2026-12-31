@@ -59,10 +59,12 @@ struct Survival {
     SCRAP,
     JERKY,
     HERBS,
+    LIGHTER,  // a fire steel: flint and iron, struck for a light that never goes out
+    CLOAK,    // worn as soon as you own it: the cold and the rain take your warmth more slowly
     ITEMS
   };
 
-  static bool held(int item) { return item >= KNIFE && item <= ROD || item >= CLUB && item <= LANTERN; }
+  static bool held(int item) { return item >= KNIFE && item <= ROD || item >= CLUB && item <= LANTERN || item == LIGHTER; }
 
   static constexpr const char* NAME[ITEMS] = { "Stick",      "Stone",         "Flint",       "Fibre",        "Log",
                                                "Feather",    "Coal",          "Iron ore",      "Crystal",      "Raw meat",
@@ -73,7 +75,7 @@ struct Survival {
                                                "Nails",      "Club",          "Hammer",      "Copper axe",   "Copper pickaxe",
                                                "Iron knife", "Iron axe",      "Iron pickaxe", "Iron sword",  "Iron spear",
                                                "Crossbow",   "Lantern",       "Sand",        "Glass",       "Canvas",
-                                               "Scrap metal", "Dried meat",   "Herbs" };
+                                               "Scrap metal", "Dried meat",   "Herbs",       "Fire steel", "Hide cloak" };
 
   // the numbers of shaders/gear.glsl and life.glsl
   enum Shape {
@@ -150,7 +152,19 @@ struct Survival {
     B_WALLTORCH,
     B_TABLE,
     B_STOOL,
-    B_GENERATOR  // burns charcoal, its hot wire dims the light
+    B_GENERATOR,  // burns charcoal, its hot wire dims the light
+    B_TARP_POSTS = 153,  // canvas hung between two posts you put up
+    // things of the camp that work (survival_curios.inc). 154 to 169 are kept free
+    B_RAINCATCH = 170,
+    B_CAIRN,
+    B_TRIPOD,
+    B_HARP,
+    B_SEISMO,
+    B_SUNDIAL,
+    B_GLASSJAR,
+    B_LODESTONE,
+    B_SNARE,
+    B_GRINDSTONE
   };
 
   // what makes a house a home (shaders/home.glsl)
@@ -323,7 +337,7 @@ struct Survival {
     return shape == B_CHEST || shape == H_SHELF || shape >= H_CRATE && shape <= H_BASKET || shape == S_DRUM || shape == S_CRATE;
   }
 
-  static constexpr int OWN = 34, RECIPES = OWN + HOME_KINDS;
+  static constexpr int OWN = 36, RECIPES = OWN + HOME_KINDS;
   static constexpr Recipe OWN_BOOK[OWN] = {
     { KNIFE, 1, { { FLINT, 1 }, { STICK, 1 }, { FIBRE, 1 } }, false, 3, "Cuts reeds and game, carves wood", HANDS },
     { SPEAR, 1, { { STICK, 2 } }, true, 5, "Carved from a stick. LMB thrust, RMB throw", HANDS },
@@ -343,12 +357,14 @@ struct Survival {
     { CLUB, 1, { { LOG, 1 } }, true, 6, "Carved from a log. Slow, and it hits hard", HANDS },
     { ROPE, 1, { { FIBRE, 3 } }, false, 3, "Twisted fibre: binds better tools", HANDS },
     { ARROW, 4, { { STICK, 2 }, { BONE, 1 }, { FEATHER, 1 } }, true, 4, "Four, with points of bone", HANDS },
+    { CLOAK, 1, { { HIDE, 2 }, { FIBRE, 4 } }, false, 6, "Worn over your shoulders. Cold and rain take half as much", HANDS },
     // the workbench
     { PLANK, 4, { { LOG, 1 } }, false, 3, "Split with an axe", BENCH },
     { HAMMER, 1, { { COPPER, 1 }, { STICK, 1 }, { ROPE, 1 } }, false, 5, "For the anvil, where iron is shaped", BENCH },
     { COPPER_AXE, 1, { { COPPER, 2 }, { STICK, 1 }, { ROPE, 1 } }, false, 6, "Fells faster than stone", BENCH },
     { COPPER_PICK, 1, { { COPPER, 2 }, { STICK, 2 }, { ROPE, 1 } }, false, 6, "Hard enough for iron ore", BENCH },
     { CROSSBOW, 1, { { PLANK, 3 }, { IRON_BAR, 1 }, { ROPE, 2 } }, false, 8, "Hold LMB to span, let go to shoot. Arrows", BENCH },
+    { LIGHTER, 1, { { FLINT, 1 }, { IRON_BAR, 1 } }, false, 5, "Strike it for a light that never goes out", BENCH },
     // the furnace: these are not made here, you feed it by hand
     { COPPER, 1, { { COPPER_ORE, 2 }, { CHARCOAL, 1 } }, false, 18, "Green ore of the first chambers", FURNACE },
     { IRON_BAR, 1, { { IRON, 2 }, { CHARCOAL, 2 } }, false, 25, "Ore of the deep", FURNACE },
@@ -435,8 +451,9 @@ struct Survival {
                                             S_MEAT,  S_MEAT, S_ARROW, M_KNIFE, S_SPEAR, S_BOW,   M_AXE,  M_PICK,     S_TORCH,
                                             S_ROD };
     if (item <= ROD) return FIRST[item];
+    if (item == LIGHTER) return S_FLINT;
     if (item >= SAND) {
-      static constexpr int LAST[ITEMS - SAND] = { H_SACK, H_GLASS, H_CANVAS, S_DRUM, H_DRYLINE, H_BUNDLE };
+      static constexpr int LAST[ITEMS - SAND] = { H_SACK, H_GLASS, H_CANVAS, S_DRUM, H_DRYLINE, H_BUNDLE, S_FLINT, A_HIDE };
       return LAST[item - SAND];
     }
     if (item >= CLUB) return M_CLUB + item - CLUB;
@@ -708,6 +725,18 @@ struct Survival {
     bool open = false;  // a door
     float integrity = 1.f;  // 1: whole, 0: broken by an earthquake
 
+    // where the laser went through it (wreck.inc): the plane n * x = d in its own axes. side 0: a slit, both parts stay as they
+    // are; 1: only what lies below the plane (n * x < d) is left; hot: seconds until it has cooled
+    struct Cut {
+      Vec3 n;
+      float d = 0;
+      int side = 0;
+      float hot = 0;
+    };
+    Cut cut[2];
+    int cuts = 0;
+    bool topless() const { return cuts > 0 && cut[0].side || cuts > 1 && cut[1].side; }  // its upper part is gone: it carries nothing
+
     enum { FLOORS, EDGES, ROOFS, GABLES, STAIRS, POSTS };
 
     bool operator==(const Piece& o) const {
@@ -757,7 +786,25 @@ struct Survival {
     Piece p;
     Thing t;
     float in = 0;
+    bool blown = false;  // a blast took what held it: it breaks when it comes down
   };
+
+  // a loose part of something that broke (wreck.inc): a stiff box
+  struct Wreck {
+    Vec3 p, v, w, h{ 0.1f, 0.1f, 0.1f };  // w: how it turns, radians a second. h: half its sizes
+    Quat q;
+    int item = STONE, shape = 0;
+    float size = 1, seed = 0, age = 0, calm = 0;
+    // a whole part of a house that the laser took off: where the foot of the piece is from the middle of the body, and its cuts
+    bool whole = false;
+    Vec3 foot;
+    Piece::Cut cut[2];
+    int cuts = 0;
+    float gx = 1e9f, gz = 1e9f, gy = 0, sx = 0, sz = 0;  // the ground under it, and its slope
+    bool rests = false, touch = false;
+  };
+
+  std::vector<Wreck> wrecks;
 
   static constexpr float WIDE = 3.0f, HIGH = 2.7f, SILL = 0.2f;  // SILL: the top of a floor, where walls stand
   std::vector<House> houses;
@@ -766,6 +813,8 @@ struct Survival {
   std::vector<Fall> falls;
   int building = -1;  // index in PIECES (survival_build.inc), -1: not building
   int ghostTurn = 0, lastPiece = 1;
+  int keen[ITEMS] = {};  // blows a tool still has from the grindstone
+  static constexpr int KEEN = 60;
   float rested = 0;  // seconds the good of an evening by your own hearth still lasts
   float restT = 0;   // how long you have been sitting there
   float warmth = 1;  // night and rain outside take it, fire, torch and a roof give it back
@@ -898,11 +947,14 @@ struct Survival {
 
   // the lantern is taken before the torch: in your hand, or by itself in a cave
   bool lantern() const {
-    return have[LANTERN] > 0 && (lanternLeft > 0 || have[CHARCOAL] > 0) && (hand == LANTERN || freeLeft() && hand != TORCH);
+    return have[LANTERN] > 0 && (lanternLeft > 0 || have[CHARCOAL] > 0) && (hand == LANTERN || freeLeft() && hand != TORCH && hand != LIGHTER);
   }
 
   // a torch burns in your left hand: when you chose it, and in a cave beside any tool that needs only the right one
-  bool lit() const { return !lantern() && have[TORCH] > 0 && (hand == TORCH || freeLeft()); }
+  bool lit() const { return !lantern() && have[TORCH] > 0 && (hand == TORCH || freeLeft() && hand != LIGHTER); }
+
+  // the fire steel: a light that never wears out, taken after the lantern and the torch
+  bool lighter() const { return !lantern() && !lit() && have[LIGHTER] > 0 && (hand == LIGHTER || freeLeft()); }
 
   Vec3 chipAt, chipV;  // where the edge is, and which way it cuts
   int making = -1;  // index in BOOK
@@ -987,12 +1039,19 @@ struct Survival {
       fprintf(h, "thing %d %.15g %.15g %.15g %.9g %.9g\n", o.shape, o.n.x, o.n.y, o.n.z, o.y, o.turn);
     for (size_t i = 0; i < pieces.size(); i++)
       if (pieces[i].half || pieces[i].open) fprintf(h, "state %d %d %d\n", (int)i, pieces[i].half, (int)pieces[i].open);
+    for (size_t i = 0; i < pieces.size(); i++)
+      for (int c = 0; c < pieces[i].cuts; c++) {
+        const Piece::Cut& o = pieces[i].cut[c];
+        fprintf(h, "cut %d %d %.6g %.6g %.6g %.6g\n", (int)i, o.side, o.n.x, o.n.y, o.n.z, o.d);
+      }
     fprintf(h, "warm %g\n", warmth);
     fprintf(h, "caves %d\n", CAVES);
     for (size_t i = 0; i < things.size(); i++)
       if (const Thing& o = things[i]; o.marked())
         fprintf(h, "home %d %g %d %d %g %d %d %d %d\n", (int)i, o.how, o.a, o.b, o.t, o.hold[0], o.hold[1], o.hold[2], o.hold[3]);
     if (rested > 0) fprintf(h, "rested %g\n", rested);
+    for (int i = 0; i < ITEMS; i++)
+      if (keen[i] > 0) fprintf(h, "keen %d %d\n", i, keen[i]);
     for (size_t i = 0; i < pieces.size(); i++)
       if (pieces[i].integrity < 0.999f) fprintf(h, "pinteg %d %g\n", (int)i, pieces[i].integrity);
     for (size_t i = 0; i < things.size(); i++)
@@ -1084,17 +1143,25 @@ struct Survival {
         int half, open;
         good = fscanf(h, "%d %d %d", &n, &half, &open) == 3;
         if (good && n >= 0 && n < (int)pieces.size()) pieces[n].half = half, pieces[n].open = open != 0;
+      } else if (!strcmp(k, "cut")) {
+        Piece::Cut o;
+        good = fscanf(h, "%d %d %f %f %f %f", &n, &o.side, &o.n.x, &o.n.y, &o.n.z, &o.d) == 6;
+        if (good && n >= 0 && n < (int)pieces.size() && pieces[n].cuts < 2) pieces[n].cut[pieces[n].cuts++] = o;
       } else if (!strcmp(k, "home")) {
         Thing o;
         good = fscanf(h, "%d %f %d %d %f %d %d %d %d", &n, &o.how, &o.a, &o.b, &o.t, &o.hold[0], &o.hold[1], &o.hold[2],
                       &o.hold[3]) == 9;
         if (good && n >= 0 && n < (int)things.size()) {
           Thing& t = things[n];
-          t.how = std::clamp(o.how, 0.f, 1.f), t.a = std::clamp(o.a, 0, 99), t.b = std::clamp(o.b, 0, 99), t.t = o.t;
+          // (a tarp keeps its span here, in metres)
+          t.how = std::clamp(o.how, 0.f, t.shape == B_TARP_POSTS ? 4.4f : 1.f), t.a = std::clamp(o.a, 0, 99), t.b = std::clamp(o.b, 0, 99), t.t = o.t;
           for (int i = 0; i < 4; i++) t.hold[i] = o.hold[i] >= 0 && held(o.hold[i]) ? o.hold[i] : -1;
         }
       } else if (!strcmp(k, "rested")) good = fscanf(h, "%f", &rested) == 1;
-      else if (!strcmp(k, "warm")) good = fscanf(h, "%f", &warmth) == 1;
+      else if (!strcmp(k, "keen")) {
+        good = fscanf(h, "%d %d", &n, &v) == 2;
+        if (good && n >= 0 && n < ITEMS) keen[n] = std::clamp(v, 0, KEEN);
+      } else if (!strcmp(k, "warm")) good = fscanf(h, "%f", &warmth) == 1;
       else if (!strcmp(k, "furnaceT")) {
         double t = 0, m = 0;
         good = fscanf(h, "%llu %lf %lf", &id, &t, &m) == 3;

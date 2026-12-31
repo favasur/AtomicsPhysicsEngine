@@ -7,7 +7,20 @@ vec3 moonFar(vec2 p, out vec3 at) {
   vec3 N = toEye(normalize(up - g));
   float mu = dot(U, S);
   packLit(N, max(dot(N, S), 0.0));
-  return moonColour(0.5 * eF[0] + 0.5 * eF[1] + 0.4 * eF[2]) / PI *
+  float tiny = 0.5 * eF[0] + 0.5 * eF[1] + 0.4 * eF[2];
+  // small craters, too many to be land: two sizes, each as long as it is wider than a few pixels
+  if (!BLOCK && px < 2.0) {
+    vec3 P = vec3(p.x, eHere.y + PL.sea, p.y);
+    [[dont_unroll]] for (int k = 0; k < 2; k++) {
+      float size = k == 0 ? 11.0 : 2.3, w = clamp(1.6 - 7.0 * px / size, 0.0, 1.0);
+      if (w <= 0.0) break;
+      vec4 h = pitsAt(P / size + 5.0 * float(k), 0.24);
+      N = normalize(N - 0.30 * w * (h.xyz - N * dot(N, h.xyz)));
+      tiny -= 0.25 * w * h.w;
+    }
+  }
+  vec4 c = ROCKY ? rockHere(tiny) : vec4(moonColour(tiny), 0.0);
+  return vec3(6.5, 1.55, 0.22) * c.a * c.a + c.rgb / PI *
          (litSun(mu + 0.02) * max(dot(N, S), 0.0) *
               dustShine(dot(N, S), dot(N, normalize(pc.g.cam - at)), dot(S, normalize(pc.g.cam - at))) +
           litAmb(mu) * (0.6 + 0.4 * dot(N, U)));
@@ -45,6 +58,8 @@ void crowns(vec2 p, float k, inout vec3 alb, inout vec3 N) {
 // The sea at p from afar, right after planetFar's earthHere(p). up: straight up there, h: how deep it is, alb: colour of its
 // floor, mu: how high the sun S stands, at: where its surface is
 vec3 seaFar(vec3 up, vec2 p, Sea s, float h, vec3 alb, vec3 S, float mu, vec3 sunC, vec3 amb, vec3 at) {
+  // Silt lies over the bed of a river where it is deep. Without it every patch of soil and gravel down there showed from the air
+  alb = mix(alb, vec3(0.105, 0.098, 0.066), 0.85 * eHere.calm * smoothstep(0.15, 1.1, h) * smoothstep(0.03, 0.15, px));
   // ripples fade by themselves when a pixel is wider than they are
   vec3 V = normalize(pc.g.cam - at), U = toEye(up);
   vec2 rg;

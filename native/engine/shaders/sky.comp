@@ -6,7 +6,7 @@
 #include "cloud.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 const float RE = 6360e3, RA = 6420e3, BM = 6e-6;
-const vec3 BR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
+#define BR (0.2 * AIRS[PL.seed.y & 255])  // five times as high as in view.glsl, and as thin
 
 float exitDist(vec3 o, vec3 d) {
   float b = dot(o, d);
@@ -44,7 +44,7 @@ vec3 sky(vec3 d) {
   float pr = 3.0 / (16.0 * PI) * (1.0 + mu * mu),
         pm = 3.0 / (8.0 * PI) * (1.0 - g * g) * (1.0 + mu * mu) / ((2.0 + g * g) * raised(1.0 + g * g - 2.0 * g * mu, 1.5));
   // r2: light scattered more than once arrives from all round and is dimmed less
-  return 20.0 * (r * BR * pr + m * BM * pm + r2 * BR * 0.035);
+  return sunWhite() / vec3(1.0, 0.97, 0.92) * (r * BR * pr + m * BM * pm + r2 * BR * 0.035);
 }
 
 void cloudsAt(ivec2 c) {
@@ -84,7 +84,7 @@ void cloudsAt(ivec2 c) {
     }
   }
   vec4 was = pc.g.CLD.d[slot];
-  pc.g.CLD.d[slot] = mix(was, res, was.a == 0.0 && was.r == 0.0 || pc.g.opt[9].w > 0.5 ? 1.0 : 0.30);
+  pc.g.CLD.d[slot] = mix(was, res, was.a == 0.0 && was.r == 0.0 || pc.g.opt[9].w > 0.5 ? 1.0 : 0.18);
 }
 
 void main() {
@@ -101,7 +101,7 @@ void main() {
         s += airAlongFrom(2.0, S, vec3(r * cos(a), y, r * sin(a)), 1e7, 20, T) * y;
         n += 1.0;
       }
-    vec3 amb = s / n * 2.0 * PI, sun = 20.0 * sunThrough(0.0, mu);
+    vec3 amb = s / n * 2.0 * PI, sun = sunWhite() / vec3(1.0, 0.97, 0.92) * sunThrough(0.0, mu);
     amb += (amb + sun * max(mu, 0.0)) * vec3(0.30, 0.31, 0.27) * 0.24;
     pc.g.SKY.d[SKW * SKH + 2 + c.x] = vec4(amb + vec3(0.045, 0.062, 0.098), 1);
     pc.g.SKY.d[SKW * SKH + 34 + c.x] = vec4(sun, 1);
@@ -157,7 +157,7 @@ void main() {
       n += solid;
     }
   }
-  vec3 amb = s / n * 2.0 * PI, sun = 20.0 * through(airTo(vec3(0, RE + 2.0, 0), pc.g.sun)) * smoothstep(-0.02, 0.03, pc.g.sun.y),
+  vec3 amb = s / n * 2.0 * PI, sun = sunWhite() / vec3(1.0, 0.97, 0.92) * through(airTo(vec3(0, RE + 2.0, 0), pc.g.sun)) * smoothstep(-0.02, 0.03, pc.g.sun.y),
        ground = amb + sun * max(pc.g.sun.y, 0.0);
   amb += ground * vec3(0.40, 0.34, 0.26) * 0.28;  // light that bounces up off the beach
   // w: exposure, like an eye that adapts about half way

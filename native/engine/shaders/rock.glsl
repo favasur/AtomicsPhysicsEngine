@@ -79,7 +79,7 @@ void rockFace(vec3 dl, vec3 up, float y, float foot, inout vec3 N, out vec3 alb,
     if (sz[k] <= 0.0) break;
     int o = O_FINE + k;
     float id, st;
-    vec4 b = blocks(PL.I[o], PL.F[o] + PL.f[o] * q, OSEED[o] ^ 0x3c6ef372u, id, st);
+    vec4 b = blocks(PL.I[o], PL.F[o] + PL.f[o] * q, gseed(o) ^ 0x3c6ef372u, id, st);
     float a = sz[k] * (k < 2 ? show : 0.40 + 0.60 * show);
     // a block that sticks out shades the one beside it
     gh += a * am[k] * b.yzw;

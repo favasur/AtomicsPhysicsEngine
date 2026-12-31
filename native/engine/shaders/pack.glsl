@@ -4,7 +4,7 @@
 layout(location = 1) out vec4 packWay;  // the way it faces, how much of the sun reaches it
 layout(location = 2) out vec4 packWet;  // metres of water before it as you look, kind (0 other, 1 leaves, 2 grass), fire, sky
 vec3 packN = vec3(0.0, 1.0, 0.0);
-float packSun = 1.0, packKind = 0.0, packFire = 0.0, packDeep = 0.0;
+float packSun = 1.0, packKind = 0.0, packFire = 0.0, packDeep = 0.0, packSky = 1.0;
 
 void packSeen(vec3 N, float sun, float kind) {
   packN = N;

@@ -9,6 +9,9 @@ layout(location = 0) out vec4 o;
 // the other body: a ball in the sky with the same ground as when you stand on it. wide: sine of half its width
 vec3 toWorld(vec3 v) { return PL.cx * v.x + PL.cn * v.y + PL.cz * v.z; }
 
+// the air of the planet in the sky against the one of home
+vec3 farAir() { return AIRS[(PL.seed.z >> 16) & 255] / AIRS[0]; }
+
 // n: the place on it, as a direction from its middle; S: the sun and d: the way you look, t: how far, in widths of the ball, all
 // in its own frame
 // which: the body it is
@@ -23,8 +26,8 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
     return mix(alb / PI * (19.0 * max(dot(N, Sw), 0.0) * smoothstep(-0.05, 0.05, mu) + 1.0 * day) + glow, air * 1.8 * day, 0.08 + 0.72 * haze);
   }
   if (which == 1) {  // the moon: Lommel-Seeliger regolith, a ghost of planetshine at new moon, and red umbra shade
-    Earth e = moonAt(true, w, t * angle * RMOON / facing);
-    vec3 g = e.g / RMOON;
+    Earth e = moonAt(true, w, t * angle * moonBig() / facing);
+    vec3 g = e.g / moonBig();
     g -= w * dot(w, g);
     vec3 N = normalize(w - g), Vw = -toWorld(d), alb = moonColour(0.0) / PI;
     float k = pc.g.moonState[2].y, planetLit = pc.g.moonState[2].z;
@@ -34,6 +37,7 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
     float lommel = min(1.10 * sun / (sun + home + 0.04), 5.0);
     float regolith = mix(sun, lommel, 0.80) * (0.50 + 0.22 * max(phase, 0.0) + 0.38 * exp(-9.0 * (1.0 - phase)));
     vec3 sunlit = alb * vec3(20.0, 19.4, 18.4) * regolith * smoothstep(-0.03, 0.02, mu);
+    sunlit *= sunWhite() / vec3(20.0, 19.4, 18.4);  // under another star
     // New moon: only a faint planetshine bounce, weighted by the sunlit fraction of the planet seen from the moon
     float ghost = (1.0 - k) * (1.0 - k) * planetLit;
     vec3 earthshine = alb * vec3(0.42, 0.58, 0.86) * (0.012 + 0.020 * ghost) * (0.35 + 0.65 * home) * (0.35 + 0.65 * k);
@@ -53,15 +57,17 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
   // the live planet frequencies, uploaded from the same scaled table as planet.h
   const float F[7] = float[](PL.build[4], PL.build[5], PL.build[6], PL.build[7], PL.build[8], PL.build[9], PL.build[10]),
               A[7] = float[](170.667, 85.333, 42.667, 21.333, 28.0, 10.0, 3.0);
-  float foot = t * angle / facing, y = 0.0, o[7];
+  float foot = t * angle / facing, y = landRaise(), o[7];
   for (int k = 0; k < 7; k++) {
     float s = clamp(1.0 / (F[k] * 3.0 * foot) - 0.6, 0.0, 1.0);
-    o[k] = s > 0.0 ? latNoise(ivec3(0), w * F[k], F[k], OSEED[k]).x * s : 0.0;
+    o[k] = s > 0.0 ? latNoise(ivec3(0), w * F[k], F[k], landSeed(k)).x * s : 0.0;
     y += A[k] * o[k];
   }
   float high = smoothstep(-0.06, 0.50, 0.85 * o[3] + 0.35 * o[2]) * smoothstep(12.0, 60.0, y),
-        cold = smoothstep(0.80, 0.95, abs(w.y) + 0.10 * o[3]);
-  vec3 land = mix(mix(vec3(0.46, 0.38, 0.25), vec3(0.075, 0.125, 0.040), smoothstep(2.0, 14.0, y)), vec3(0.22, 0.20, 0.17), high);
+        cold = smoothstep(0.80, 0.95, abs(w.y) + 0.10 * o[3] - 0.69 * landHeat());
+  int leaf = (PL.seed.z >> 24) & 7;
+  vec3 green = leaf == 0 ? vec3(0.075, 0.125, 0.040) : 0.104 * LEAVES[leaf];
+  vec3 land = mix(mix(vec3(0.46, 0.38, 0.25), green, smoothstep(2.0, 14.0, y) * (1.0 - 0.85 * smoothstep(0.10, 0.40, landRain()))), vec3(0.22, 0.20, 0.17), high);
   land = mix(land, vec3(0.80), smoothstep(0.55, 0.85, high));
   vec3 sea = mix(vec3(0.010, 0.040, 0.085), vec3(0.030, 0.150, 0.170), smoothstep(-18.0, 0.0, y)),
        alb = mix(sea, land, smoothstep(-1.0, 1.0, y));
@@ -73,18 +79,19 @@ vec3 bodyLook(int which, vec3 n, vec3 S, vec3 d, float t, float angle) {
              0.187 * latNoise(ivec3(0), c * CF[2], CF[2], OSEED[17]).x * clamp(1.0 / (3.0 * CF[2] * foot) - 0.6, 0.0, 1.0);
   alb = mix(alb, vec3(0.78), 0.9 * smoothstep(0.55, 0.85, n0 + 0.35 * pc.g.opt[3].y));
   float day = smoothstep(-0.12, 0.15, mu);
-  vec3 sun = 19.0 * vec3(1.0, 0.93 - 0.35 * (1.0 - smoothstep(0.0, 0.35, mu)), 0.85 - 0.6 * (1.0 - smoothstep(0.0, 0.35, mu))) *
+  vec3 sun = 0.95 * sunWhite() * vec3(1.0, 0.93 - 0.35 * (1.0 - smoothstep(0.0, 0.35, mu)), 0.85 - 0.6 * (1.0 - smoothstep(0.0, 0.35, mu))) *
              max(mu, 0.0),
        H = normalize(S - d);
   float glint = raised(max(dot(n, H), 0.0), 90.0) * smoothstep(0.0, -2.0, y) * (1.0 - smoothstep(0.55, 0.85, n0));
   vec3 col = alb / PI * (sun + 1.2 * day) + vec3(1.0, 0.85, 0.65) * 2.5 * glint * day;
   float haze = raised(1.0 - facing, 2.5);
-  return mix(col, vec3(0.30, 0.62, 1.35) * 2.2 * day, 0.12 + 0.75 * haze);
+  return mix(col, farAir() * vec3(0.30, 0.62, 1.35) * 2.2 * day, 0.12 + 0.75 * haze);
 }
 
-vec3 ballLook(vec3 n, vec3 S, vec3 d, float t, float angle) { return bodyLook(LUNA ? 0 : 1, n, S, d, t, angle); }
+vec3 ballLook(vec3 n, vec3 S, vec3 d, float t, float angle) { return bodyLook(LUNA && PL.ices.w != 3 ? 0 : 1, n, S, d, t, angle); }
 
 #include "doom.glsl"
+#include "deep.glsl"
 
 vec4 otherBall(int which, vec3 d, vec3 M, float wide) {
   float angle = 2.0 / (pc.g.fy * pc.g.res.y), away = length(cross(d, M));
@@ -98,7 +105,7 @@ vec3 blueRim(vec3 d, vec3 M, float wide) {
   float over = length(cross(d, M)) / wide - 1.0;
   if (over < 0.0 || dot(d, M) < 0.0) return vec3(0.0);
   vec3 side = normalize(d - M * dot(d, M));
-  return vec3(0.25, 0.55, 1.30) * 1.6 * exp(-over * 22.0) * smoothstep(-0.5, 0.4, dot(side, pc.g.day.xyz));
+  return farAir() * vec3(0.25, 0.55, 1.30) * 1.6 * exp(-over * 22.0) * smoothstep(-0.5, 0.4, dot(side, pc.g.day.xyz));
 }
 
 // Solar eclipse: a soft white-gold corona for a total eclipse, or a thin ring of fire for an annular one
@@ -187,12 +194,17 @@ void main() {
     vec3 w = PL.cx * d.x + PL.cn * d.y + PL.cz * d.z, g = w * 260.0;
     ivec3 i = ivec3(floor(g));
     vec3 h = hash3(i.xy, i.z + 4000), f = fract(g) - 0.5 - (h.yzx - 0.5) * 0.5;
-    float space = AIRLESS ? 1.0 : smoothstep(8000.0, 50000.0, PL.alt);
+    float space = AIRLESS ? 1.0 : (WILD ? smoothstep(1500.0, 6000.0, PL.alt) : smoothstep(8000.0, 50000.0, PL.alt));
     if (h.x > mix(0.988, 0.965, space))
       c += (1.0 + 7.0 * space) * T * vec3(0.9 + 0.2 * h.y, 1.0, 1.1 - 0.2 * h.y) * 0.9 * raised(h.z, 3.0) *
            smoothstep(0.22, 0.05, length(f)) * smoothstep(0.35, 0.0, dot(c, vec3(0.4))) *
            starTwinkle(vec3(i), pc.g.time, 0.30);
-    c += 20.0 * T * (smoothstep(0.99996, 0.99999, m) * 40.0 + 0.02 * raised(max(m, 0.0), 900.0)) * open;
+    {
+      // only where it is dark enough to be seen
+      float see = smoothstep(0.30, 0.02, dot(c, vec3(0.4))) * open * dot(T, vec3(0.3333));
+      if (see > 0.01) c += T * (deepSky(w, see) * (0.55 + 0.75 * space) + beltGlow(w) * see * mix(0.22, 1.0, space));
+    }
+    c += sunWhite() * T * (smoothstep(0.99996, 0.99999, m) * 40.0 + 0.02 * raised(max(m, 0.0), 900.0)) * open;
     vec3 M = pc.g.moon.xyz;
     float mm = dot(d, M), wide = pc.g.moon.w;
     {
@@ -200,14 +212,14 @@ void main() {
       bool broken = pc.g.gone.x > 0.0;
       vec4 b = broken ? brokenBall(d, M, wide, glow) : vec4(0.0);
       if (b.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * b.rgb, b.a);
-      if (LUNA && !broken) c += blueRim(d, M, wide);
+      if (LUNA && PL.ices.w != 3 && !broken) c += blueRim(d, M, wide);
       if (broken) c += T * glow + vec3(1.0, 0.9, 0.75) * pc.g.gone.z * (0.25 + 1.2 * raised(max(mm, 0.0), 6.0));
     }
     // the moon or the planet, and the other worlds
     [[dont_unroll]] for (int i = pc.g.gone.x > 0.0 ? 1 : 0; i < 3; i++) {
       vec4 q = i == 0 ? vec4(M, wide) : PL.worlds[i - 1];
       if (dot(d, q.xyz) <= 0.0) continue;
-      vec4 b = otherBall(i == 0 ? (LUNA ? 0 : 1) : PL.blockOn[i], d, q.xyz, q.w);
+      vec4 b = otherBall(i == 0 ? (LUNA && PL.ices.w != 3 ? 0 : 1) : PL.blockOn[i], d, q.xyz, q.w);
       if (b.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * b.rgb, b.a);
     }
     float solarCov = pc.g.moonState[1].z, solarTotal = pc.g.moonState[1].x, solarAnnular = pc.g.moonState[1].y;
@@ -217,6 +229,10 @@ void main() {
                           smoothstep(-0.2, 0.8, dot(d, pc.g.day.xyz)));
       c = mix(c, twilight + c * 0.07, solarTotal * 0.92);
       c += solarCorona(d, M, wide, solarTotal, solarAnnular);
+    }
+    if (PL.propN.w > 0) {
+      vec4 r = looseRocks(d, 2.0 / (pc.g.fy * pc.g.res.y));
+      if (r.a > 0.0) c = mix(c, (AIRLESS || PL.alt > 12000.0 ? vec3(0.0) : airAlong(d, 1e7, 8, T)) + T * r.rgb, r.a);
     }
     if (PL.falls.w == 2) {
       // northern lights over Rime: curtains that wander, green below and violet above

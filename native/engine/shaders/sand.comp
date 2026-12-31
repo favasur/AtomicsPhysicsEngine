@@ -51,6 +51,7 @@ Sd load(ivec2 c) {
   float sandMu = sandDryMu + (sandSatMu - sandDryMu) * sat + sandCapMu * 4.0 * sat * (1.0 - sat);
   o.stand = grit * sandMu + m.x * mix(mix(0.85, 0.38, soaked), 2.3, damp) + m.y * 0.80 +
             m.z * mix(2.0, 1.2, soaked);
+  if (isLavaPaint(m.xyz)) o.stand = 0.09;  // it runs until it lies nearly flat
   o.stand *= pc.g.opt[0].y;
   // bulk density from sandProperties: wet sand displaces more mass, so a body in it presses harder
   float sandDryRho = coldCell ? 1590.610976 : pc.g.sandA.w;

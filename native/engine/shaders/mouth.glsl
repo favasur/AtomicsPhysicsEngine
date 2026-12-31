@@ -160,7 +160,7 @@ void lifeMouth(vec3 p, float seed, float pose) {
     d = min(d, max(max(p.y - g - 1.0, max(-0.75 - p.z, ow * 0.72 - 0.6 - abs(p.x))), 0.12));
   // ---- scree: stones of all sizes strewn before it, one to a square, thinner the farther out
   float over = p.y - g;
-  if (over < 0.45 && px < 0.035) {
+  if (over < 0.55 && px < 0.035) {
     const float EACH = 0.62;
     vec2 cell = floor(p.xz / EACH);
     vec3 r = hash3(ivec2(cell) + ivec2(64 + int(seed) % 97, 64), 1459);
@@ -175,7 +175,7 @@ void lifeMouth(vec3 p, float seed, float pose) {
       stone = min(stone, length(q) > size * 1.5 ? length(q) - size * 1.2 : mouthBlock(q, size, r.zxy));
     }
     d = min(d, stone);
-  } else if (over >= 0.45)
+  } else if (px < 0.035)  // (far off there is no scree, and nothing to slow down for)
     d = min(d, over - 0.37);
   // ---- the way in
   if (abs(p.x) < ow + 2.5 && p.y < oh + 1.0 && p.z < 4.5) {  // (only there is any of the passage)
@@ -235,12 +235,18 @@ void mouthLook(vec3 p, vec3 n, float seed, float pose, float foot, inout GearLoo
   // lichen on the weathered faces: pale crusts and ochre freckles
   col = mix(col, vec3(0.36, 0.38, 0.31), 0.55 * smoothstep(0.60, 0.70, n3(w * 3.7 + 3.0)) * smoothstep(0.35, 0.65, grain));
   col = mix(col, vec3(0.30, 0.22, 0.06), 0.3 * smoothstep(0.72, 0.82, n3(w * 9.0 + 41.0)) * fine);
+  col *= gearSpeck(w, 0.0060, foot) * gearSpeck(w + 3.0, 0.0028, foot);
+  col *= 1.0 - 0.40 * smoothstep(0.70, 0.78, gearFine(w, 52.0, foot));
   g.alb = col;
   g.rough = 0.86;
   if (foot < 0.03) {  // small breaks, as shading (asked once, where the ray met the rock)
     vec3 q = w * 5.3, k_ = q + 0.0;
     float here = abs(n3(q) - 0.5);
     vec3 grad = vec3(abs(n3(k_ + vec3(0.2, 0, 0)) - 0.5), abs(n3(k_ + vec3(0, 0.2, 0)) - 0.5), abs(n3(k_ + vec3(0, 0, 0.2)) - 0.5)) - here;
+    if (foot < 0.010) {  // and the grain of the stone itself
+      vec3 r = w * 41.0;
+      grad += 0.42 * smoothstep(0.010, 0.005, foot) * (vec3(n3(r + vec3(0.25, 0, 0)), n3(r + vec3(0, 0.25, 0)), n3(r + vec3(0, 0, 0.25))) - n3(r));
+    }
     g.bump = (grad - n * dot(grad, n)) * 2.2;
   }
   // earth and pale stones at its foot

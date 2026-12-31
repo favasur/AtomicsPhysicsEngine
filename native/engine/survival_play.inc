@@ -49,6 +49,11 @@ void Game::lookRound() {
   trunks.clear();
   near_.clear();
   if (s.inCave) return;
+  if (!planet::wild) {  // an old homestead on the large planet: nothing else of that game is there
+    buildSolids();
+    trunkSolids();
+    return;
+  }
   const planet::D3 n = under();
   s.budget = 90;
   auto solid = [&](Vec3 c, float turn, float hx, float hz, float low, float high) {
@@ -106,6 +111,7 @@ void Game::lookRound() {
       put_(*p, false);
     });
   buildSolids();  // what you built
+  trunkSolids();
   // trunks, for what flies: x, how thick, z
   if (!s.shots.empty() || !s.birds.empty()) {
     const auto& wood = W.wood;
@@ -152,7 +158,7 @@ void Game::flyBirds(float dt) {
     b.t -= dt;
     const bool small_ = b.shape == Sv::S_SONGBIRD;
     if (b.does == B::FALLS) {
-      b.v.y -= 9.81f * dt;
+      b.v.y -= grav() * dt;
       const float drag = std::exp(-0.5f * dt);
       b.v = { b.v.x * drag, b.v.y * drag, b.v.z * drag };
       b.p = add(b.p, b.v, dt);
@@ -294,6 +300,7 @@ void Game::swimFish(float dt) {
 
 void Game::flyThings(float dt) {
   Sv& s = *surv;
+  if (!s.inCave) wrecksOn(dt * timeRate());
   using B = Sv::Bird;
   const float level = float(-W.datum);
   for (Sv::Shot& o : s.shots) {
@@ -305,7 +312,7 @@ void Game::flyThings(float dt) {
     // a slender thing: little drag, and it turns into its way
     const bool wet = !s.inCave && o.p.y < level;
     const float fast = leng(o.v), drag = std::exp(-(wet ? 5.f : (o.item == Sv::ARROW ? 0.0022f : 0.0012f) * fast) * dt);
-    o.v = { o.v.x * drag, o.v.y * drag - 9.81f * dt * (wet ? 0.15f : 1.f), o.v.z * drag };
+    o.v = { o.v.x * drag, o.v.y * drag - grav() * dt * (wet ? 0.15f : 1.f), o.v.z * drag };
     const Vec3 from = o.p, to = add(o.p, o.v, dt), tip = add(to, unit(o.v), 0.3f);
     for (size_t i = 0; i < s.birds.size(); i++) {
       B& b = s.birds[i];
@@ -349,7 +356,7 @@ void Game::flyThings(float dt) {
   for (Sv::Chip& o : s.chips) {
     o.age += dt;
     if (o.rests) continue;
-    o.v.y -= 9.81f * dt;
+    o.v.y -= grav() * dt;
     o.v = add({}, o.v, std::exp(-3.2f * dt));
     o.p = add(o.p, o.v, dt);
     o.turn += o.spin * dt;
@@ -369,7 +376,7 @@ void Game::flyThings(float dt) {
   for (Sv::Lump& o : s.lumps) {
     o.age += dt;
     if (o.rests || !s.inCave) continue;
-    o.v.y -= 9.81f * dt;
+    o.v.y -= grav() * dt;
     const cave::V c = s.cave_.corner;
     const float r = 0.13f * o.size + 0.02f;
     o.p = add(o.p, o.v, dt);
@@ -393,7 +400,7 @@ void Game::flyThings(float dt) {
   std::erase_if(s.lumps, [](const Sv::Lump& o) { return o.age > 600; });
   if (s.cast) {
     if (s.bob.y > level + 0.02f || s.bobV.y > 0) {
-      s.bobV.y -= 9.81f * dt;
+      s.bobV.y -= grav() * dt;
       s.bob = add(s.bob, s.bobV, dt);
       const float g = float(planet::height(W.chart.dir(s.bob.x, s.bob.z)) - W.datum);
       if (g > level - 0.25f && s.bob.y < std::max(g, level) + 0.03f) {
@@ -434,7 +441,11 @@ void Game::strike() {
   const Vec3 e = s.inCave ? s.caveEye : eye, d = fwd();
   Vec3 at;
   int what;
-  const Sv::Tool tool = Sv::tool(s.hand);
+  Sv::Tool tool = Sv::tool(s.hand);
+  if (s.hand >= 0 && s.keen[s.hand] > 0) {  // fresh from the grindstone
+    s.keen[s.hand]--;
+    tool.damage *= 1.3f, tool.chop *= 1.35f;
+  }
   const float reach = tool.reach;
   if (forgeBlow()) return;
   if (hitBeast(e, d, reach, tool.damage)) {
@@ -475,9 +486,11 @@ void Game::strike() {
     const size_t down = falling.size();
     const float* t = beach.stateAt(23);
     const bool tree = t[0] > 0.5f && t[3] < 3;
+    axeBite = std::max(1.f, tool.chop);  // copper, iron and a fresh edge go deeper
     swing();
+    axeBite = 1;
     if (tree && rand() % 3 == 0) gain(Sv::STICK, 1);
-    if (falling.size() > down) gain(Sv::LOG, 6);
+    if (falling.size() > down && falling.back().palm) gain(Sv::LOG, 6);  // other trees are cut up where they lie
     return;
   }
   if (!blocked(e, add(e, d, reach), at, what)) {
@@ -553,6 +566,7 @@ bool Game::reachFor(bool doIt, std::string& words) {
     if (doIt) getUp();
     return true;
   }
+  if (curioUse(doIt, words)) return true;
   if (homeUse(doIt, words)) return true;
   if (s.inCave) {
     const float foot = e.y - 1.7f;
@@ -804,6 +818,27 @@ void Game::creative(float dt) {
   s.lanternLeft = 600;
 }
 
+// the ground has another map now: what moves comes along
+void Game::chartOn() {
+  Sv& s = *surv;
+  if (s.chart != W.chart.id) {
+    if (s.chart && s.on.id == s.chart) {
+      auto over = [&](Vec3& p, float d) {
+        double x, z;
+        W.chart.at(s.on.dir(p.x, p.z), x, z);
+        p = { (float)x, p.y + d, (float)z };
+      };
+      for (auto& b : s.birds) over(b.p, 0), over(b.goal, 0);
+      for (auto& f : s.fish) over(f.p, 0), over(f.goal, 0);
+      for (auto& o : s.shots) over(o.p, 0);
+      for (auto& o : s.wrecks) over(o.p, 0), o.gx = 1e9f;
+    }
+    s.cast = false;
+    s.on = W.chart;
+    s.chart = W.chart.id;
+  }
+}
+
 // one frame of the player's hands. mine: the keys as they were pressed, taken from the sandbox
 void Game::survive(float dt, const Input& mine) {
   Sv& s = *surv;
@@ -817,10 +852,10 @@ void Game::survive(float dt, const Input& mine) {
   s.drink = std::max(0.f, s.drink - dt / 900 * (runs ? 1.8f : 1) * slow);
   // ---- swimming: one stroke oscillator drives posture, surge, breath stamina and drowning
   const sandbox::SwimParams& sw = sandbox::defaultSwimParams();
-  const bool deepNow = !s.inCave && !fly && groundAt(eye.x, eye.z) < -1.8f;
+  const bool deepNow = inDeepWater();
   double headDepthM = 0.0;
   if (deepNow)
-    headDepthM = std::max(0.0, double(-eye.y));
+    headDepthM = std::max(0.0, double(waterTop() - eye.y));
   else if (s.inCave && s.cave_.water > -1e8f)
     headDepthM = std::max(0.0, double(s.cave_.water - s.caveEye.y));
   const bool under = headDepthM > 0.02;
@@ -867,21 +902,7 @@ void Game::survive(float dt, const Input& mine) {
   } else if (!under && s.food > 0.3f && s.drink > 0.3f) s.health = std::min(1.f, s.health + dt / 150);
   for (Sv::Fire& f : s.fires) f.left -= dt;
   std::erase_if(s.fires, [](const Sv::Fire& f) { return f.left < -120 && !f.logs && !f.coal; });
-  if (s.chart != W.chart.id) {  // the ground has another map now: what moves comes along
-    if (s.chart && s.on.id == s.chart) {
-      auto over = [&](Vec3& p, float d) {
-        double x, z;
-        W.chart.at(s.on.dir(p.x, p.z), x, z);
-        p = { (float)x, p.y + d, (float)z };
-      };
-      for (auto& b : s.birds) over(b.p, 0), over(b.goal, 0);
-      for (auto& f : s.fish) over(f.p, 0), over(f.goal, 0);
-      for (auto& o : s.shots) over(o.p, 0);
-    }
-    s.cast = false;
-    s.on = W.chart;
-    s.chart = W.chart.id;
-  }
+  chartOn();
   lookRound();
   if (!s.inCave) {
     prepareCave();
@@ -916,6 +937,7 @@ void Game::survive(float dt, const Input& mine) {
   }
   s.swing = std::max(0.f, s.swing - dt / Sv::tool(s.hand).time);
   homeTick(dt);
+  curioTick(dt);
   buildTick(dt);
   craftTick(dt);
   if (menuOpen || editing) return;
@@ -944,7 +966,7 @@ void Game::survive(float dt, const Input& mine) {
   }
 
   // ---- a mark of your own in the grip of a weapon
-  if (mine.hit['C'] && s.making < 0 && s.hand >= Sv::KNIFE && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.knife()) {
+  if (mine.hit['C'] && s.making < 0 && s.hand >= Sv::KNIFE && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.hand != Sv::LIGHTER && s.knife()) {
     for (int i = 0; i < Sv::RECIPES; i++)
       if (Sv::BOOK[i].makes == Sv::NOTCH) s.making = i, s.makeT = 0, s.building = -1;
     s.notching = s.hand;
@@ -1067,7 +1089,7 @@ void Game::survive(float dt, const Input& mine) {
       }
       s.cast = s.bites = false;
     }
-  } else if (s.hand >= 0 && s.hand != Sv::TORCH && s.hand != Sv::LANTERN) {
+  } else if (s.hand >= 0 && s.hand != Sv::TORCH && s.hand != Sv::LANTERN && s.hand != Sv::LIGHTER) {
     if (L && s.swing <= 0) {
       s.swing = 1;
       s.struck = false;
@@ -1099,6 +1121,7 @@ void Game::stage(Globals& g) {
   };
 
   static_assert(sizeof(Out) == 48);
+  static constexpr uint32_t SLICES = 96;
   uint8_t* m = (uint8_t*)beach.GEAR[beach.vk->frame % vk::Context::FRAMES].map;
   uint32_t* head = (uint32_t*)m;
   float* lamp = (float*)(m + 16);
@@ -1107,9 +1130,28 @@ void Game::stage(Globals& g) {
   uint32_t n = 0, lamps = 0;
   const Vec3 e = g.cam;
   auto put_ = [&](Vec3 p, Quat q, int kind, float size, float seed, float pose = 0, float glow = 0) {
-    if (n >= (uint32_t)Beach::THINGS) return;
+    if (n >= (uint32_t)Beach::THINGS - SLICES) return;
     Out& o = out[n++];
     o = { { p.x, p.y, p.z }, (uint32_t)kind, { q.x, q.y, q.z, q.w }, size, seed, pose, glow };
+  };
+  // The laser's cuts through the last thing put: two planes in one of the last places of the list, which are never drawn. How long
+  // the thing's quaternion is says which place (gearwalk.glsl)
+  uint32_t slices = 0;
+  auto cutBy = [&](const Sv::Piece::Cut* c, int many) {
+    if (!many || !n || slices >= SLICES) return;
+    Out o{};
+    memcpy(o.at, &c[0].n, 12);
+    o.size = c[0].d;
+    o.seed = c[0].side ? 1.f : 2.f;
+    if (many > 1) {
+      memcpy(o.turn, &c[1].n, 12);
+      o.turn[3] = c[1].d;
+      o.pose = c[1].side ? 1.f : 2.f;
+    }
+    o.glow = std::clamp(std::max(c[0].hot, many > 1 ? c[1].hot : 0.f) / 5, 0.f, 1.f);
+    memcpy(m + 160 + sizeof(Out) * (Beach::THINGS - 1 - slices), &o, sizeof o);
+    for (float& q : out[n - 1].turn) q *= 2.f + slices;
+    slices++;
   };
   auto light = [&](Vec3 p, float w) {
     if (lamps >= 8) return;
@@ -1140,6 +1182,13 @@ void Game::stage(Globals& g) {
       const float a = 0.5f * o.turn, b = o.seed;
       put_(o.p, Quat{ std::sin(a) * std::cos(b), std::sin(a) * std::sin(b), 0, std::cos(a) }, Sv::S_CHIP, 1.3f, o.seed);
     }
+  if (!s.inCave)
+    for (const Sv::Wreck& o : s.wrecks)
+      if (seen(o.p, o.h.x + 0.1f) && leng(add(o.p, e, -1)) < 60 + 80 * o.h.x) {
+        const float gone_ = std::clamp((o.age - 400) / 20, 0.f, 1.f);  // at last it sinks into the ground
+        put_(add(add(o.p, { 0, -0.4f * gone_, 0 }), o.q.turn(o.foot)), o.q, o.shape, o.size, o.seed);
+        cutBy(o.cut, o.cuts);
+      }
   for (const Sv::Lump& o : s.lumps)
     if (o.age < 600 && seen(o.p, 0.4f)) {
       const float a = o.turn / 2;
@@ -1182,8 +1231,10 @@ void Game::stage(Globals& g) {
     if (s.cast) put_(s.bob, upright({ 0, 0, 1 }, { 0, 1, 0 }), Sv::S_FEATHER, 1.2f, 3);
     const std::vector<Shown> built = buildShown();
     for (const Shown& o : built)
-      if (leng(add(o.p, e, -1)) < 160 && seen(add(o.p, { 0, 1, 0 }), 2.4f)) {
+      if (leng(add(o.p, e, -1)) < (planet::wild ? 160 : 320) && seen(add(o.p, { 0, 1, 0 }), 2.4f)) {
+        const uint32_t was = n;
         put_(o.p, o.q, o.kind, o.size, o.seed, o.pose, o.glow);
+        if (n > was) cutBy(o.cut, o.cuts);
       }
     // the nearest eight lights, whether their flame is in the picture or behind you
     struct Burns {
@@ -1247,7 +1298,9 @@ void Game::stage(Globals& g) {
   float* c = lamp + 32;
   c[0] = s.inCave ? s.cave_.water : -1e9f;
   c[1] = std::clamp((sunUp(sunAngle) + 0.1f) * 3, 0.03f, 1.f);
-  c[2] = c[3] = 0;
+  beach.roofed += ((beach.indoors ? 1.f : 0.f) - beach.roofed) * (1 - std::exp(-5 * g.brush[3]));
+  c[2] = beach.roofed;
+  c[3] = 0;
   beach.families = 0;
   for (uint32_t i = 0; i < n; i++) beach.families |= 1u << std::min(out[i].kind / 100, 4u);
   beach.things = n;
@@ -1270,39 +1323,25 @@ void Game::survivalWords(int w, int h) {
   const int extraRows = int(showBreath) + int(showStamina);
   const float bw = 150, x0 = 16, y0 = h - (74.f + 19.f * extraRows);
 
-  struct Bar {
-    const char* name;
-    float v, r, g, b;
-  } const bars[3] = { { "Health", s.health, 0.80f, 0.26f, 0.22f },
-                      { "Food", s.food, 0.82f, 0.60f, 0.24f },
-                      { "Water", s.drink, 0.30f, 0.60f, 0.84f } };
-
-  ui.chip(x0 - 8, y0 - 8, bw + 78.f, 70.f + 19.f * extraRows, 0.5f);
+  ui.chip(x0 - 8, y0 - 9, bw + 82.f, 72.f + 19.f * extraRows, 0.5f);
   if (s.creative) {
     ui.text(x0, y0 - 2, "Creative mode", 1, 0.92f, 0.70f, 0.95f);
     ui.text(x0, y0 + 17, s.inCave ? "Everything is free" : fly ? "F: land" : "Space twice: fly", 0.86f, 0.88f, 0.86f, 0.9f);
   }
-  for (int i = 0; i < 3 && !s.creative; i++) {
-    const float y = y0 + 19 * i;
-    ui.text(x0, y - 2, bars[i].name, 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(bars[i].v, 0.f, 1.f), 6, bars[i].r, bars[i].g, bars[i].b,
-            bars[i].v < 0.2f ? 0.6f + 0.4f * std::sin(6 * (float)s.lived) : 0.95f);
+  // one line: its name and how much there is. It throbs when little is left
+  float at = y0;
+  const auto bar = [&](const char* name, float v, UI::Fill what, float low) {
+    ui.text(x0 + 2, at - 2, name, 0.90f, 0.93f, 0.90f, 0.95f);
+    ui.meter(x0 + 60, at + 3, bw, 8, v, what, v < low ? 0.65f + 0.35f * std::sin(7 * (float)s.lived) : 1);
+    at += 19;
+  };
+  if (!s.creative) {
+    bar("Health", s.health, UI::HEALTH, 0.2f);
+    bar("Food", s.food, UI::FOOD, 0.2f);
+    bar("Water", s.drink, UI::WATER, 0.2f);
   }
-  if (showBreath) {
-    const float y = y0 + 57;
-    ui.text(x0, y - 2, "Breath", 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.breath, 0.f, 1.f), 6, 0.55f, 0.82f, 0.96f,
-            s.breath < 0.25f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
-  }
-  if (showStamina) {
-    const float y = y0 + 57 + (showBreath ? 19.f : 0.f);
-    ui.text(x0, y - 2, "Stamina", 0.86f, 0.88f, 0.86f, 0.9f);
-    ui.rect(x0 + 58, y + 4, bw, 6, 0, 0, 0, 0.5f);
-    ui.rect(x0 + 58, y + 4, bw * std::clamp(s.stamina, 0.f, 1.f), 6, 0.90f, 0.74f, 0.36f,
-            s.stamina < 0.2f ? 0.6f + 0.4f * std::sin(8 * (float)s.lived) : 0.95f);
-  }
+  if (showBreath) bar("Breath", s.breath, UI::BREATH, 0.25f);
+  if (showStamina) bar("Stamina", s.stamina, UI::STAMINA, 0.2f);
   // what you own, by number
   float x = x0 + bw + 88, up = 0;
   int k = 0;
@@ -1314,11 +1353,14 @@ void Game::survivalWords(int w, int h) {
     const float l = ui.textW(t) + 16.f;
     if (x + l > w - 8) x = x0 + bw + 88, up += ui.lineH + 12;
     const float y = h - ui.lineH - 14.f - up;
-    ui.chip(x, y, l, ui.lineH + 8.f, s.hand == i ? 0.85f : 0.4f);
-    ui.text(x + 8, y + 4, t, 1, s.hand == i ? 0.92f : 0.96f, s.hand == i ? 0.70f : 0.96f, s.hand == i ? 1 : 0.75f);
+    // what you hold stands out in sand
+    const float g = ui.spring(0x4a4du + i * 8, s.hand == i ? 1.f : 0.f), lit = std::clamp(g, 0.f, 1.f);
+    ui.chip(x, y, l, ui.lineH + 8.f, 0.45f);
+    if (lit > 0.01f) ui.matter(x, y, l, ui.lineH + 8.f, UI::SAND, 0, lit, 9, 1.5f * g);
+    ui.text(x + 8, y + 4, t, UI::mix({ 0.92f, 0.95f, 0.93f }, UI::INK, lit));
     x += l + 6;
   }
-  if (const char* g = goalWords(); g && s.making < 0 && !s.inCave && !s.creative) {
+  if (const char* g = goalWords(); g && s.making < 0 && !s.inCave && !s.creative && !fly) {
     const std::string next = std::string("Next: ") + g;
     ui.chip(10, 10, ui.textW(next.c_str()) + 20.f, ui.lineH + 10.f, 0.35f);
     ui.text(20, 15, next.c_str(), 0.86f, 0.88f, 0.86f, 0.85f);
@@ -1329,10 +1371,11 @@ void Game::survivalWords(int w, int h) {
                      : s.hand == Sv::ROD   ? s.bites  ? "It bites!  LMB"
                                              : s.cast ? "Wait for the float to dip"
                                                       : "LMB cast"
-                     : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
+                     : s.hand == Sv::LIGHTER ? "It lights the way. Never wears out"
+                      : !k                  ? "Tab: make things.  B: build.  Look for flint, sticks and fibre (ferns, reeds).  E picks up"
                                            : "";
   std::string line = !prompt.empty() ? prompt : help;
-  if (prompt.empty() && !s.inCave && groundAt(eye.x, eye.z) < -1.8f)
+  if (prompt.empty() && inDeepWater())
     line = "Space  swim up     Ctrl  dive     Shift  sprint     WASD  stroke";
   if (s.hand == Sv::BOW || s.hand == Sv::CROSSBOW) line += "   " + std::to_string(s.have[Sv::ARROW]) + " arrows";
   if (s.making >= 0) {
@@ -1340,11 +1383,10 @@ void Game::survivalWords(int w, int h) {
     line = std::string(r.carved ? "Carving: " : "Making: ") + Sv::nameOf(r.makes);
     if (r.carved) line = std::string("Hold LMB to carve: ") + Sv::nameOf(r.makes) + "   RMB stop";
     const float l = 220, cx = (w - l) / 2, cy = h * 0.885f;
-    ui.rect(cx, cy, l, 5, 0, 0, 0, 0.5f);
-    ui.rect(cx, cy, l * std::min(1.f, s.makeT / (r.carved ? Sv::STROKES * Sv::STROKE : r.seconds)), 5, 0.92f, 0.80f, 0.52f,
-            0.95f);
+    ui.meter(cx, cy, l, 8, s.makeT / (r.carved ? Sv::STROKES * Sv::STROKE : r.seconds), UI::GOLD);
   }
   if (roastFor > 0) line = "Roasting...";
+  curioHud(w, h);
   buildHud(w, h);
   if (s.building >= 0) line.clear();
   if (!line.empty()) {
