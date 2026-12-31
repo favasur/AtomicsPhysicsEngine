@@ -1,0 +1,358 @@
+// Headless, data-driven vehicle core for the sandbox.
+// The chassis is planet-anchored: a double-precision unit radial direction, height over sea, a body-to-planet
+// quaternion, and body-local linear and angular velocity. All forces are solved in the local planet tangent frame.
+// A vehicle takes any surface query that returns height, normal and material friction/sink, so the same solver works
+// on the live heightfield, tunnel floors, or synthetic test surfaces.
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+#include "adapter.h"
+#include "edit_store.h"
+#include "material.h"
+
+namespace sandbox::vehicle {
+
+inline constexpr double StandardGravityMps2 = 9.80665;
+
+// ---- small double-precision vector and quaternion math (body axes: +x forward, +y right, +z up) ----
+struct Vec3 {
+  double x = 0, y = 0, z = 0;
+};
+
+inline Vec3 operator+(Vec3 a, Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+inline Vec3 operator-(Vec3 a, Vec3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+inline Vec3 operator-(Vec3 a) { return { -a.x, -a.y, -a.z }; }
+inline Vec3 operator*(Vec3 a, double s) { return { a.x * s, a.y * s, a.z * s }; }
+inline Vec3 operator*(double s, Vec3 a) { return a * s; }
+inline Vec3 operator/(Vec3 a, double s) { return s != 0.0 ? a * (1.0 / s) : Vec3{}; }
+inline Vec3& operator+=(Vec3& a, Vec3 b) { a = a + b; return a; }
+inline double dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 cross(Vec3 a, Vec3 b) {
+  return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+inline double lengthOf(Vec3 a) { return std::sqrt(dot(a, a)); }
+inline double length(Vec3 a) { return lengthOf(a); }
+inline Vec3 normalized(Vec3 a) {
+  const double l = lengthOf(a);
+  return l > 1e-12 ? a / l : Vec3{ 0, 0, 1 };
+}
+
+struct Quat {
+  double w = 1, x = 0, y = 0, z = 0;
+};
+
+inline Quat normalized(Quat q) {
+  const double l = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+  if (!(l > 1e-15)) return Quat{};
+  return { q.w / l, q.x / l, q.y / l, q.z / l };
+}
+
+inline Quat multiply(Quat a, Quat b) {
+  return { a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+           a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+           a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+           a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w };
+}
+
+inline Quat conjugate(Quat q) { return { q.w, -q.x, -q.y, -q.z }; }
+
+inline Vec3 rotate(const Quat& q, Vec3 v) {
+  const Vec3 u{ q.x, q.y, q.z };
+  return u * (2.0 * dot(u, v)) + v * (q.w * q.w - dot(u, u)) + cross(u, v) * (2.0 * q.w);
+}
+
+inline Quat quatFromAxisAngle(Vec3 axis, double angleRad) {
+  axis = normalized(axis);
+  const double h = 0.5 * angleRad, s = std::sin(h);
+  return normalized(Quat{ std::cos(h), axis.x * s, axis.y * s, axis.z * s });
+}
+
+// Body-to-planet quaternion from an up vector (radial n) and a forward tangent direction.
+inline Quat orientationFromUpForward(Vec3 up, Vec3 forward) {
+  up = normalized(up);
+  forward = forward - up * dot(forward, up);
+  if (lengthOf(forward) < 1e-9) {
+    const Vec3 hint = std::fabs(up.x) < 0.8 ? Vec3{ 1, 0, 0 } : Vec3{ 0, 1, 0 };
+    forward = hint - up * dot(hint, up);
+  }
+  forward = normalized(forward);
+  const Vec3 right = normalized(cross(up, forward));
+  // Columns of the rotation matrix are local x (forward), y (right), z (up).
+  const double m00 = forward.x, m01 = right.x, m02 = up.x;
+  const double m10 = forward.y, m11 = right.y, m12 = up.y;
+  const double m20 = forward.z, m21 = right.z, m22 = up.z;
+  const double tr = m00 + m11 + m22;
+  Quat q;
+  if (tr > 0.0) {
+    const double s = std::sqrt(tr + 1.0) * 2.0;
+    q = { 0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s };
+  } else if (m00 > m11 && m00 > m22) {
+    const double s = std::sqrt(1.0 + m00 - m11 - m22) * 2.0;
+    q = { (m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s };
+  } else if (m11 > m22) {
+    const double s = std::sqrt(1.0 + m11 - m00 - m22) * 2.0;
+    q = { (m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s };
+  } else {
+    const double s = std::sqrt(1.0 + m22 - m00 - m11) * 2.0;
+    q = { (m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s };
+  }
+  return normalized(q);
+}
+
+// Local tangent frame at an anchor: +up is radial n, +forward is the body forward projected onto the tangent plane,
+// and +right is up x forward.
+struct TangentFrame {
+  Vec3 forward, right, up;
+};
+
+inline TangentFrame tangentFrame(const PlanetAnchor& anchor, const Quat& orientation) {
+  Vec3 up = normalized(Vec3{ anchor.nx, anchor.ny, anchor.nz });
+  Vec3 forward = rotate(orientation, Vec3{ 1, 0, 0 });
+  forward = forward - up * dot(forward, up);
+  if (lengthOf(forward) < 1e-9) forward = Vec3{ 1, 0, 0 } - up * up.x;
+  if (lengthOf(forward) < 1e-9) forward = Vec3{ 0, 1, 0 } - up * up.y;
+  forward = normalized(forward);
+  return { forward, normalized(cross(up, forward)), up };
+}
+
+// ---- surface queries and material friction / sink ----
+struct SurfaceConditions {
+  double wetness = 0.0;  // 0 dry .. 1 rain-soaked
+  double snow = 0.0;     // 0 none .. 1 snow cover
+  double ice = 0.0;      // 0 none .. 1 ice sheet
+};
+
+struct SurfaceProperties {
+  double friction = 0.8;          // peak dry grip coefficient
+  double sink = 0.0;              // 0 hard ground .. 1 soft sand or muck
+  double rollingResistance = 0.015;
+};
+
+SurfaceProperties surfacePropertiesFor(Material material, const SurfaceConditions& conditions = {});
+
+struct SurfaceHit {
+  bool hit = false;
+  double distance = 0;  // metres from the ray origin to the surface point
+  double height = 0;    // metres over sea at the hit
+  Vec3 normal{ 0, 0, 1 };
+  double friction = 0.8;
+  double sink = 0.0;
+  double rollingResistance = 0.015;
+  Material material = Material::None;
+};
+
+// The only world input the vehicle solver needs. A query casts a ray from a planet anchor along a planet-space
+// direction and returns the nearest ground (heightfield or tunnel floor) with its normal, friction and sink.
+class VehicleSurfaceQuery {
+ public:
+  virtual ~VehicleSurfaceQuery() = default;
+  virtual double planetRadius() const = 0;
+  virtual bool castRay(const PlanetAnchor& origin, const Vec3& directionPlanet, double maxDistance,
+                       SurfaceHit& hit) const = 0;
+};
+
+// Surface query backed by WorldAdapter::groundHeight / raycastGround plus optional tunnel floor records.
+class WorldSurfaceQuery final : public VehicleSurfaceQuery {
+ public:
+  explicit WorldSurfaceQuery(const WorldAdapter& world, const EditStore* store = nullptr,
+                             const std::vector<ExcavationRecord>* extraTunnels = nullptr);
+  double planetRadius() const override;
+  bool castRay(const PlanetAnchor& origin, const Vec3& directionPlanet, double maxDistance,
+               SurfaceHit& hit) const override;
+
+  SurfaceConditions conditions;
+
+ private:
+  const WorldAdapter& world_;
+  const EditStore* store_ = nullptr;
+  const std::vector<ExcavationRecord>* extraTunnels_ = nullptr;
+};
+
+// Local gravity in m/s^2 toward -n. Depth 0 reads the world adapter's surface gravity (so the moon is 1.62 m/s^2);
+// a positive depth reads PlanetaryInterior::sampleInterior at that depth.
+double gravityAt(const WorldAdapter& world, const PlanetAnchor& anchor, double depth = 0.0);
+
+// ---- vehicle data: plain SI structs ----
+struct ChassisSpec {
+  double massKg = 1500.0;
+  double Ixx = 2200.0, Iyy = 2800.0, Izz = 1500.0;  // body inertia about +forward, +right, +up
+  Vec3 comLocal{ 0.0, 0.0, -0.25 };  // centre of mass relative to the chassis origin; lower z reduces roll torque
+  double dragCdA = 0.70;             // Cd * A, m^2
+  double downforceCdA = 0.0;         // Cd * A for downforce, m^2
+  double airDensity = 1.225;         // kg/m^3
+  double antiRollK = 12000.0;        // N/m per left/right axle pair
+  double maxSteerAngle = 0.55;       // rad at low speed
+  double minSteerAngle = 0.08;       // rad at high speed
+  double steerRate = 2.4;            // rad/s when steering away from centre
+  double steerReturnRate = 3.2;      // rad/s when returning toward centre
+  double speedSteerGain = 0.012;     // max angle scale = 1 / (1 + gain * speed^2)
+  double sleepDelay = 1.0;           // s settled before a parked vehicle becomes a static record
+  double sleepSpeed = 0.05;          // m/s
+  double sleepAngularSpeed = 0.05;   // rad/s
+};
+
+struct WheelSpec {
+  Vec3 hardpointLocal{ 0, 0, 0 };  // suspension mount relative to chassis origin
+  double radius = 0.35;            // wheel radius, m
+  double restLen = 0.55;           // hardpoint to contact at full extension, m
+  double travel = 0.20;            // maximum compression travel, m
+  double springK = 25000.0;        // N/m
+  double damperBump = 2200.0;      // N*s/m under compression
+  double damperRebound = 3200.0;   // N*s/m under extension (stiffer to stop pogo bounce)
+  double wheelInertiaKgM2 = 12.0;  // rotational inertia of wheel and hub
+  bool steerable = false;
+};
+
+struct EngineTorquePoint {
+  double rpm = 800.0, torqueNm = 0.0;
+};
+
+struct DrivetrainSpec {
+  std::vector<EngineTorquePoint> torqueCurve;
+  double idleRpm = 800.0, redlineRpm = 6500.0;
+  // Index 0 is reverse. Indices 1..N are forward gears in order.
+  std::vector<double> gearRatios;
+  double finalDriveRatio = 3.7;
+  std::vector<double> driveSplit;       // one per wheel, 0..1 torque share (FWD, RWD, AWD, 6x6)
+  std::vector<double> brakeTorque;      // one per wheel, N*m at full service brake
+  std::vector<double> handbrakeTorque;  // one per wheel, N*m at full handbrake (empty = rear/non-steered wheels)
+  double engineBrakeTorque = 40.0;      // N*m at zero throttle
+  double engineInertiaKgM2 = 0.22;
+  double drivetrainEfficiency = 0.9;
+  double shiftDelay = 0.35;             // s between automatic shifts
+  double upshiftRpm = 5200.0;           // must exceed downshiftRpm (hysteresis gap)
+  double downshiftRpm = 2600.0;
+};
+
+struct VehicleSpec {
+  ChassisSpec chassis;
+  std::vector<WheelSpec> wheels;
+  DrivetrainSpec drivetrain;
+};
+
+// Ready-to-tune passenger car: four steerable front wheels, rear-wheel drive and a rear handbrake.
+VehicleSpec makePassengerCarSpec();
+
+// Normalized controls. Keyboard, gamepad and tests fill the same struct.
+struct VehicleControlInput {
+  double throttle = 0.0;   // 0..1
+  double brake = 0.0;      // 0..1
+  double steer = 0.0;      // -1..1, +1 steers left
+  double handbrake = 0.0;  // 0..1
+  int gearRequest = 0;     // 0 automatic, -1 reverse, 1..N forward gear
+};
+
+// Planet-anchored chassis state. The anchor points to the centre of mass; velocity and angular velocity are
+// body-local (+forward, +right, +up).
+struct ChassisState {
+  PlanetAnchor anchor;
+  Quat orientation;
+  Vec3 velocityLocal;
+  Vec3 angularVelocityLocal;
+};
+
+struct WheelContact {
+  bool grounded = false;
+  double compression = 0.0;
+  double compressionSpeed = 0.0;
+  double normalForce = 0.0;
+  double slipRatio = 0.0;
+  double slipAngle = 0.0;
+  double longitudinalForce = 0.0;  // tyre friction force along the wheel forward tangent, N
+  double lateralForce = 0.0;       // tyre friction force along the wheel lateral tangent, N
+  double rollingResistance = 0.0;  // N force magnitude
+  double wheelAngularSpeed = 0.0;  // rad/s
+  double steerAngle = 0.0;         // rad, + is left
+  Vec3 contactPointPlanet;
+  Vec3 contactNormalPlanet;
+};
+
+// Forces and torques in planet space and in the local tangent frame (+forward, +right, +up) at the anchor.
+struct VehicleForces {
+  Vec3 forcePlanet;
+  Vec3 torquePlanet;
+  Vec3 forceLocal;
+  Vec3 torqueLocal;
+};
+
+// Static record kept while a parked vehicle sleeps, like placed log records: no live physics slot is used.
+struct VehicleStaticRecord {
+  uint64_t id = 0;
+  uint8_t body = 0;
+  PlanetAnchor anchor;
+  Quat orientation;
+  bool valid = false;
+};
+
+class Vehicle {
+ public:
+  Vehicle() = default;
+  explicit Vehicle(const VehicleSpec& spec);
+
+  void setSpec(const VehicleSpec& spec);
+  const VehicleSpec& spec() const { return spec_; }
+
+  void reset(const PlanetAnchor& anchor, const Quat& orientation, uint64_t id = 0, int body = 0);
+  void setFixedStep(double seconds);  // clamped to 120..240 Hz
+  double fixedStep() const { return fixedStep_; }
+
+  // Integrate frameDt in fixed substeps (default 1/120 s).
+  VehicleForces step(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double gravityMps2,
+                     double frameDt);
+  // One fixed substep, exposed for deterministic tests.
+  VehicleForces substep(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double gravityMps2,
+                        double dt);
+
+  const ChassisState& state() const { return state_; }
+  const VehicleForces& lastForces() const { return lastForces_; }
+  const std::vector<WheelContact>& contacts() const { return contacts_; }
+  const std::vector<double>& wheelSteerAngles() const { return wheelSteerAngles_; }
+
+  void setVelocityLocal(Vec3 v) { state_.velocityLocal = v; }
+  void setAngularVelocityLocal(Vec3 w) { state_.angularVelocityLocal = w; }
+
+  bool asleep() const { return asleep_; }
+  bool wake();
+  // External bump or player entry: wakes the vehicle and applies a planet-space impulse at a planet-space offset
+  // from the centre of mass.
+  void bump(const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
+  const VehicleStaticRecord& parkedRecord() const { return parkedRecord_; }
+
+  int gear() const { return gear_; }
+  double engineRpm() const { return engineRpm_; }
+  double steerAngle() const { return steerAngle_; }  // current base front steer angle, rad, + is left
+
+ private:
+  double gearRatio() const;
+  double forwardGearCount() const;
+  double engineTorqueAt(double rpm) const;
+  void updateSteering(const VehicleControlInput& control, double dt);
+  void updateGear(const VehicleControlInput& control, double forwardSpeed, double dt);
+  bool inputActive(const VehicleControlInput& control) const;
+  void rebuildContactStorage();
+
+  VehicleSpec spec_;
+  ChassisState state_;
+  VehicleForces lastForces_;
+  std::vector<WheelContact> contacts_;
+  std::vector<double> wheelSteerAngles_;
+  std::vector<double> wheelAngularSpeed_;
+  std::vector<double> prevCompression_;
+  std::vector<char> prevCompressionValid_;
+  double steerAngle_ = 0.0;
+  int gear_ = 1;
+  double engineRpm_ = 800.0;
+  double shiftTimer_ = 0.0;
+  double accumulator_ = 0.0;
+  double fixedStep_ = 1.0 / 120.0;
+  bool asleep_ = false;
+  double sleepTimer_ = 0.0;
+  uint64_t id_ = 0;
+  int body_ = 0;
+  VehicleStaticRecord parkedRecord_;
+};
+
+}  // namespace sandbox::vehicle

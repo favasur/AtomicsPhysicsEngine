@@ -25,6 +25,7 @@ add_library(sandbox STATIC
   volcanoes.cpp
   vortex_rings.cpp
   swimming.cpp
+  vehicle.cpp
 )
 
 target_include_directories(sandbox PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -52,4 +53,8 @@ if (BUILD_TESTING)
   target_link_libraries(universe_tests PRIVATE sandbox)
   add_test(NAME universe_tests COMMAND universe_tests)
   set_tests_properties(universe_tests PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:universe_tests>")
+  add_executable(vehicle_tests tests/vehicle_tests.cpp)
+  target_link_libraries(vehicle_tests PRIVATE sandbox)
+  add_test(NAME vehicle_tests COMMAND vehicle_tests)
+  set_tests_properties(vehicle_tests PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:vehicle_tests>")
 endif()

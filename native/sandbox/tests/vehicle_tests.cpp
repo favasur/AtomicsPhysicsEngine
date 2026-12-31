@@ -1,0 +1,583 @@
+// Headless checks for the vehicle core: planet-anchored state, surface queries, suspension, tyres, drivetrain,
+// controls and sleeping. No engine, GPU, window or file access. Exit code 0 means all checks passed.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "adapter.h"
+#include "edit_store.h"
+#include "material.h"
+#include "vehicle.h"
+
+namespace {
+
+int checks = 0;
+int failures = 0;
+
+void check(bool ok, const char* what) {
+  checks++;
+  if (!ok) {
+    failures++;
+    std::printf("FAIL: %s\n", what);
+  }
+}
+
+bool near(double a, double b, double eps = 1e-6) { return std::fabs(a - b) <= eps; }
+
+namespace vh = sandbox::vehicle;
+
+sandbox::PlanetAnchor makeAnchor(double x, double y, double z, double height = 0.0) {
+  const double l = std::sqrt(x * x + y * y + z * z);
+  return sandbox::PlanetAnchor{ x / l, y / l, z / l, height };
+}
+
+sandbox::PlanetAnchor toSandbox(const sandbox::PlanetAnchor& a) {
+  return sandbox::PlanetAnchor{ a.nx, a.ny, a.nz, a.height };
+}
+
+vh::Vec3 anchorUp(const sandbox::PlanetAnchor& a) { return vh::normalized(vh::Vec3{ a.nx, a.ny, a.nz }); }
+
+// Spherical ground with a constant material across the whole planet. The hit distance follows the real curved
+// heightfield, so radial gravity, ray geometry and settlement are exercised without a full world adapter.
+class SphereQuery final : public vh::VehicleSurfaceQuery {
+ public:
+  explicit SphereQuery(double radius = 600000.0, double ground = 0.0, double mu = 0.9, double sink = 0.0,
+                       double rolling = 0.02)
+      : radius_(radius), ground_(ground), mu_(mu), sink_(sink), rolling_(rolling) {}
+
+  double planetRadius() const override { return radius_; }
+
+  bool castRay(const sandbox::PlanetAnchor& origin, const vh::Vec3& directionPlanet, double maxDistance,
+               vh::SurfaceHit& hit) const override {
+    hit = vh::SurfaceHit{};
+    const vh::Vec3 d = vh::normalized(directionPlanet);
+    const vh::Vec3 p0 = anchorUp(origin) * (radius_ + origin.height);
+    const double b = vh::dot(p0, d);
+    const double target = radius_ + ground_;
+    const double c = vh::dot(p0, p0) - target * target;
+    const double disc = b * b - c;
+    if (disc < 0.0) return false;
+    const double t = -b - std::sqrt(disc);
+    if (!(t >= 0.0) || t > maxDistance || !std::isfinite(t)) return false;
+    const vh::Vec3 p = p0 + d * t;
+    const double r = vh::lengthOf(p);
+    if (!(r > 1e-9)) return false;
+    hit.hit = true;
+    hit.distance = t;
+    hit.height = ground_;
+    hit.normal = p / r;
+    hit.friction = mu_;
+    hit.sink = sink_;
+    hit.rollingResistance = rolling_;
+    hit.material = sandbox::Material::StoneShard;
+    return true;
+  }
+
+ private:
+  double radius_, ground_, mu_, sink_, rolling_;
+};
+
+double staticHeightAboveGround(const vh::VehicleSpec& spec, double gravity) {
+  const size_t n = spec.wheels.size();
+  const double comp = spec.chassis.massKg * gravity / (double(n) * spec.wheels[0].springK);
+  const double hardpointAboveCom = spec.wheels[0].hardpointLocal.z - spec.chassis.comLocal.z;
+  return spec.wheels[0].restLen - comp - hardpointAboveCom;
+}
+
+vh::Vehicle placedCar(const vh::VehicleSpec& spec, const sandbox::PlanetAnchor& anchor, const vh::Quat& q,
+                      double gravity, uint64_t id = 0, int body = 0) {
+  vh::Vehicle v(spec);
+  sandbox::PlanetAnchor a = makeAnchor(anchor.nx, anchor.ny, anchor.nz, anchor.height);
+  v.reset(a, q, id, body);
+  return v;
+}
+
+void testSurfaceProperties() {
+  using sandbox::Material;
+  const vh::SurfaceProperties dryStone = vh::surfacePropertiesFor(Material::StoneShard);
+  const vh::SurfaceProperties drySand = vh::surfacePropertiesFor(Material::Sand);
+  check(drySand.sink > dryStone.sink + 0.4, "sand sinks much more than stone");
+  check(drySand.rollingResistance > dryStone.rollingResistance, "sand has higher rolling resistance than stone");
+  check(dryStone.friction > drySand.friction, "stone has more dry grip than sand");
+
+  vh::SurfaceConditions wet;
+  wet.wetness = 1.0;
+  const vh::SurfaceProperties wetStone = vh::surfacePropertiesFor(Material::StoneShard, wet);
+  check(wetStone.friction < dryStone.friction * 0.85, "wet rock drops peak grip");
+
+  vh::SurfaceConditions ice;
+  ice.ice = 1.0;
+  const vh::SurfaceProperties iceStone = vh::surfacePropertiesFor(Material::StoneShard, ice);
+  check(iceStone.friction < wetStone.friction * 0.7, "ice drops grip sharply below wet rock");
+
+  vh::SurfaceConditions snow;
+  snow.snow = 1.0;
+  const vh::SurfaceProperties snowStone = vh::surfacePropertiesFor(Material::StoneShard, snow);
+  check(snowStone.friction < dryStone.friction * 0.7 && snowStone.sink > 0.1, "snow cuts grip and adds sink");
+}
+
+void testGravityQueriesAndPlanetAnchors() {
+  sandbox::AnalyticAdapter planet(0);
+  sandbox::AnalyticAdapter moon(1);
+  const sandbox::PlanetAnchor probe = makeAnchor(0.3, 0.7, 0.64, 0.0);
+  const double gp = vh::gravityAt(planet, probe);
+  const double gm = vh::gravityAt(moon, probe);
+  check(near(gp, 9.80665, 0.01), "the home planet has standard gravity");
+  check(near(gm, 1.62, 0.05), "the moon has about 1.62 m/s^2 gravity");
+
+  vh::WorldSurfaceQuery pq(planet);
+  vh::WorldSurfaceQuery mq(moon);
+  check(near(pq.planetRadius(), planet.radius(), 1e-9), "world surface query reports the planet radius");
+  check(near(mq.planetRadius(), moon.radius(), 1e-9), "world surface query reports the moon radius");
+  check(mq.planetRadius() < pq.planetRadius(), "the moon is smaller than the home planet");
+}
+
+void testOrientationAndTangentFrame() {
+  const vh::Vec3 up = vh::normalized(vh::Vec3{ 0.3, 0.7, 0.64 });
+  vh::Vec3 hint{ 1, 0, 0 };
+  hint = vh::normalized(hint - up * vh::dot(hint, up));
+  const vh::Quat q = vh::orientationFromUpForward(up, hint);
+  const vh::Vec3 rotUp = vh::rotate(q, vh::Vec3{ 0, 0, 1 });
+  const vh::Vec3 rotFwd = vh::rotate(q, vh::Vec3{ 1, 0, 0 });
+  check(vh::dot(rotUp, up) > 1.0 - 1e-9, "orientation maps body up to the planet radial");
+  check(vh::dot(rotFwd, hint) > 1.0 - 1e-9, "orientation maps body forward to the tangent heading");
+  const sandbox::PlanetAnchor a{ up.x, up.y, up.z, 2.0 };
+  const vh::TangentFrame frame = vh::tangentFrame(a, q);
+  check(vh::dot(frame.up, up) > 1.0 - 1e-9, "tangent frame up is the radial");
+  check(near(vh::dot(frame.forward, frame.right), 0.0, 1e-9) && near(vh::dot(frame.forward, frame.up), 0.0, 1e-9),
+        "tangent frame axes are square");
+  check(vh::dot(vh::cross(frame.up, frame.forward), frame.right) > 1.0 - 1e-9, "tangent frame is right-handed");
+}
+
+void testSixWheelContact() {
+  vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  // Add two middle wheels: the wall is not hardcoded to four wheels.
+  vh::WheelSpec middle = spec.wheels[2];
+  middle.hardpointLocal.x = 0.0;
+  middle.steerable = false;
+  spec.wheels.push_back(middle);
+  middle.hardpointLocal.y = 0.8;
+  spec.wheels.push_back(middle);
+  spec.drivetrain.driveSplit.assign(6, 0.0);
+  spec.drivetrain.brakeTorque.assign(6, 1000.0);
+  spec.drivetrain.handbrakeTorque.assign(6, 0.0);
+  spec.drivetrain.driveSplit[2] = 1.0 / 3.0;
+  spec.drivetrain.driveSplit[3] = 1.0 / 3.0;
+  spec.drivetrain.driveSplit[4] = 1.0 / 3.0;
+  const double g = 9.80665;
+  SphereQuery surface;
+  const sandbox::PlanetAnchor anchor{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::Vehicle v(spec);
+  v.reset(anchor, vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 }));
+  vh::VehicleControlInput in;
+  in.brake = 1.0;
+  v.substep(in, surface, g, 1.0 / 120.0);
+  check(v.contacts().size() == 6, "all six wheel contact slots exist");
+  double sumN = 0.0;
+  bool allGrounded = v.contacts().size() == 6;
+  for (const vh::WheelContact& c : v.contacts()) {
+    if (!c.grounded) allGrounded = false;
+    sumN += c.normalForce;
+  }
+  check(allGrounded, "all six wheels are grounded on flat ground");
+  check(near(sumN, spec.chassis.massKg * g, 2.0), "six-wheel spring loads support the chassis weight");
+}
+
+void testSuspensionDampingAndAntiRoll() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665;
+  SphereQuery surface;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+
+  // Start from rest, initialise the compression history, then move down: bump damping adds force.
+  vh::Vehicle bump = placedCar(spec, rest, level, g);
+  vh::VehicleControlInput held;
+  held.brake = 1.0;
+  bump.substep(held, surface, g, 1.0 / 120.0);
+  bump.setVelocityLocal({ 0, 0, -0.5 });
+  bump.substep(held, surface, g, 1.0 / 120.0);
+  bump.substep(held, surface, g, 1.0 / 120.0);
+  bool bumpSigns = true, bumpDamp = true;
+  for (const vh::WheelContact& c : bump.contacts()) {
+    if (!(c.compressionSpeed > 0.05)) bumpSigns = false;
+    if (!(c.normalForce > spec.wheels[0].springK * c.compression)) bumpDamp = false;
+  }
+  check(bumpSigns && bumpDamp, "compression speed adds bump damping force above the spring force");
+  check(spec.wheels[0].damperRebound > spec.wheels[0].damperBump, "rebound damping is stiffer than bump damping");
+
+  // Move up from rest: rebound damping subtracts force and the contact stays compressed enough to hold.
+  vh::Vehicle rebound = placedCar(spec, rest, level, g);
+  rebound.substep(held, surface, g, 1.0 / 120.0);
+  rebound.setVelocityLocal({ 0, 0, 0.5 });
+  rebound.substep(held, surface, g, 1.0 / 120.0);
+  rebound.substep(held, surface, g, 1.0 / 120.0);
+  bool reboundSigns = true, reboundDamp = true;
+  for (const vh::WheelContact& c : rebound.contacts()) {
+    if (!(c.compressionSpeed < -0.05)) reboundSigns = false;
+    if (!(c.normalForce < spec.wheels[0].springK * c.compression)) reboundDamp = false;
+  }
+  check(reboundSigns && reboundDamp, "extension speed subtracts rebound damping force from the spring force");
+
+  // Rolled chassis: the compressed left side pushes up more. An anti-roll bar adds a restoring roll torque.
+  const vh::Quat rolled = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.08), level);
+  auto rolledSubstep = [&](double arb) {
+    vh::VehicleSpec s = spec;
+    s.chassis.antiRollK = arb;
+    vh::Vehicle v = placedCar(s, rest, rolled, g);
+    v.substep(held, surface, g, 1.0 / 120.0);
+    return v;
+  };
+  const vh::Vehicle noBar = rolledSubstep(0.0);
+  const vh::Vehicle withBar = rolledSubstep(25000.0);
+  check(withBar.contacts()[0].compression > withBar.contacts()[1].compression,
+        "the rolled left wheel compresses more than the right wheel");
+  const double diffNoBar = noBar.contacts()[0].normalForce - noBar.contacts()[1].normalForce;
+  const double diffWithBar = withBar.contacts()[0].normalForce - withBar.contacts()[1].normalForce;
+  check(diffWithBar > diffNoBar + 10.0, "anti-roll transfer raises the load on the compressed side");
+  check(withBar.lastForces().torqueLocal.x < noBar.lastForces().torqueLocal.x - 10.0,
+        "anti-roll adds a restoring roll torque toward the unloaded side");
+}
+
+void testSteeringRateAckermannAndSpeedSensitivity() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  SphereQuery surface;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::Vehicle v = placedCar(spec, rest, level, g);
+  vh::VehicleControlInput in;
+  in.brake = 1.0;
+  in.steer = 1.0;
+  v.substep(in, surface, g, dt);
+  check(v.steerAngle() > 0.0 && v.steerAngle() <= spec.chassis.steerRate * dt + 1e-9,
+        "steering angle is rate limited on the first step");
+  for (int i = 0; i < 9; i++) v.substep(in, surface, g, dt);
+  const double midAngle = v.steerAngle();
+  check(midAngle > 0.15 && midAngle < spec.chassis.maxSteerAngle, "steering angle rises toward its target at the rate limit");
+  check(v.wheelSteerAngles().size() == 4 && v.wheelSteerAngles()[0] > v.wheelSteerAngles()[1] &&
+            v.wheelSteerAngles()[1] > 0.0,
+        "Ackermann makes the inner left wheel turn sharper than the outer right wheel");
+  check(near(v.wheelSteerAngles()[2], 0.0, 1e-12) && near(v.wheelSteerAngles()[3], 0.0, 1e-12),
+        "non-steered rear wheels keep zero steering angle");
+  for (int i = 0; i < 30; i++) v.substep(in, surface, g, dt);
+  const double lowSpeedAngle = v.steerAngle();
+  check(near(lowSpeedAngle, spec.chassis.maxSteerAngle, 1e-9), "holding steer at rest reaches full low-speed lock");
+
+  // Release: steering returns toward the centre at the return rate.
+  vh::VehicleControlInput release;
+  release.brake = 1.0;
+  v.substep(release, surface, g, dt);
+  check(v.steerAngle() < lowSpeedAngle && v.steerAngle() >= 0.0, "releasing steer moves the angle back toward centre");
+
+  // Same raw input at highway speed: maximum angle is scaled down by speed.
+  vh::Vehicle fast = placedCar(spec, rest, level, g);
+  fast.setVelocityLocal({ 30, 0, 0 });
+  vh::VehicleControlInput fastIn;
+  fastIn.steer = 1.0;
+  for (int i = 0; i < 60; i++) fast.substep(fastIn, surface, g, dt);
+  check(fast.steerAngle() > 0.0 && fast.steerAngle() < lowSpeedAngle * 0.25,
+        "speed-sensitive steering scales the maximum angle down at highway speed");
+}
+
+void testGripRollingResistanceAndBrakeClamp() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  SphereQuery highGrip(600000.0, 0.0, 0.95);
+  SphereQuery lowGrip(600000.0, 0.0, 0.20);
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+
+  vh::Vehicle sliding = placedCar(spec, rest, level, g);
+  sliding.setVelocityLocal({ 10.0, 5.0, 0.0 });
+  vh::VehicleControlInput coast;
+  sliding.substep(coast, highGrip, g, dt);
+  bool circleOk = true, lateralOk = true;
+  for (const vh::WheelContact& c : sliding.contacts()) {
+    if (!c.grounded) circleOk = false;
+    const double f = std::hypot(c.longitudinalForce, c.lateralForce);
+    if (f > 0.95 * c.normalForce + 1e-6) circleOk = false;
+    if (!(c.lateralForce < 0.0)) lateralOk = false;  // sliding right needs a leftward force
+  }
+  check(circleOk, "combined tyre force stays inside the friction circle");
+  check(lateralOk, "lateral sliding generates an opposing lateral force");
+
+  // High grip accelerates faster than low grip with the same car, engine and controls.
+  vh::Vehicle fast = placedCar(spec, rest, level, g);
+  vh::Vehicle slow = placedCar(spec, rest, level, g);
+  vh::VehicleControlInput launch;
+  launch.throttle = 1.0;
+  for (int i = 0; i < 240; i++) {
+    fast.substep(launch, highGrip, g, dt);
+    slow.substep(launch, lowGrip, g, dt);
+  }
+  check(fast.state().velocityLocal.x > slow.state().velocityLocal.x + 1.0,
+        "high-grip ground gives more launch acceleration than low-grip ground");
+
+  // Sand sinks and resists rolling more than stone.
+  SphereQuery sand(600000.0, 0.0, 0.55, 0.65, 0.05);
+  SphereQuery stone(600000.0, 0.0, 0.90, 0.0, 0.012);
+  vh::Vehicle onSand = placedCar(spec, rest, level, g);
+  vh::Vehicle onStone = placedCar(spec, rest, level, g);
+  onSand.setVelocityLocal({ 8, 0, 0 });
+  onStone.setVelocityLocal({ 8, 0, 0 });
+  onSand.substep(coast, sand, g, dt);
+  onStone.substep(coast, stone, g, dt);
+  double sandRoll = 0, stoneRoll = 0;
+  for (const vh::WheelContact& c : onSand.contacts()) sandRoll += c.rollingResistance;
+  for (const vh::WheelContact& c : onStone.contacts()) stoneRoll += c.rollingResistance;
+  check(sandRoll > stoneRoll * 1.5, "sinking sand adds large rolling resistance");
+
+  // Service brakes stop wheel spin and clamp at zero: wheels never rotate backward from braking.
+  vh::Vehicle braking = placedCar(spec, rest, level, g);
+  braking.setVelocityLocal({ 10, 0, 0 });
+  vh::VehicleControlInput brake;
+  brake.brake = 1.0;
+  for (int i = 0; i < 360; i++) braking.substep(brake, highGrip, g, dt);
+  const double speed = std::fabs(braking.state().velocityLocal.x);
+  bool noReverseWheel = true;
+  for (const vh::WheelContact& c : braking.contacts()) {
+    if (c.wheelAngularSpeed < -1e-9) noReverseWheel = false;
+  }
+  check(speed < 0.3, "service brakes bring the vehicle to rest");
+  check(noReverseWheel, "brakes clamp wheel spin at zero instead of spinning wheels backward");
+}
+
+void testDrivetrainReverseAndAutomaticHysteresis() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  SphereQuery surface(600000.0, 0.0, 0.95);
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+
+  {
+    const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+    const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+    vh::Vehicle reverse = placedCar(spec, rest, level, g);
+    vh::VehicleControlInput in;
+    in.throttle = 1.0;
+    in.gearRequest = -1;
+    for (int i = 0; i < 240; i++) reverse.substep(in, surface, g, dt);
+    check(reverse.gear() == -1, "explicit reverse gear request engages reverse");
+    check(reverse.state().velocityLocal.x < -0.5, "reverse gear drives the vehicle backward");
+    check(reverse.engineRpm() >= spec.drivetrain.idleRpm - 1e-6 &&
+              reverse.engineRpm() <= spec.drivetrain.redlineRpm + 1e-6,
+          "engine RPM stays clamped between idle and redline in reverse");
+  }
+
+  {
+    vh::VehicleSpec spec = vh::makePassengerCarSpec();
+    spec.chassis.massKg = 1000.0;
+    spec.chassis.dragCdA = 0.5;
+    spec.drivetrain.torqueCurve = { { 800, 180 }, { 2200, 210 }, { 3500, 190 }, { 4000, 170 } };
+    spec.drivetrain.idleRpm = 800.0;
+    spec.drivetrain.redlineRpm = 4000.0;
+    spec.drivetrain.gearRatios = { -3.0, 2.5, 1.5 };
+    spec.drivetrain.finalDriveRatio = 3.0;
+    spec.drivetrain.upshiftRpm = 2200.0;
+    spec.drivetrain.downshiftRpm = 1000.0;
+    spec.drivetrain.shiftDelay = 0.5;
+    const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+    vh::Vehicle v = placedCar(spec, rest, level, g);
+    vh::VehicleControlInput in;
+    in.throttle = 1.0;
+    double shiftTime = -1.0, downTime = -1.0;
+    bool upshifted = false, downshifted = false, rpmOk = true, stayedOffUntilDelay = true;
+    const int steps = int(12.0 / dt);
+    for (int i = 0; i < steps; i++) {
+      v.substep(in, surface, g, dt);
+      const double t = double(i + 1) * dt;
+      if (v.engineRpm() < spec.drivetrain.idleRpm - 1e-6 || v.engineRpm() > spec.drivetrain.redlineRpm + 1e-6)
+        rpmOk = false;
+      if (v.gear() >= 2 && !upshifted) {
+        upshifted = true;
+        shiftTime = t;
+        // A short full-throttle burst right after the shift must not shift again before the delay elapses.
+        in.throttle = 1.0;
+        for (int k = 0; k < 30; k++) {
+          v.substep(in, surface, g, dt);
+          if (v.gear() != 2) stayedOffUntilDelay = false;
+        }
+        vh::VehicleControlInput slow;
+        slow.brake = 0.6;
+        in = slow;
+        continue;
+      }
+      if (upshifted && !downshifted && v.gear() == 1) {
+        downshifted = true;
+        downTime = t;
+        break;
+      }
+    }
+    check(upshifted, "automatic gearbox upshifts under full throttle");
+    check(downshifted, "automatic gearbox downshifts when braking slows the car");
+    check(rpmOk, "engine RPM stays between idle and redline during automatic shifts");
+    check(stayedOffUntilDelay, "shift delay prevents an immediate second shift");
+    check(downTime > shiftTime && downTime - shiftTime >= spec.drivetrain.shiftDelay - dt - 0.02,
+          "downshift waits for the shift delay after the upshift");
+    check(spec.drivetrain.upshiftRpm > spec.drivetrain.downshiftRpm, "upshift threshold sits above downshift threshold");
+  }
+
+  // Engine braking/spin under held brakes never sends RPM outside its clamp.
+  {
+    const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+    const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+    vh::Vehicle v = placedCar(spec, rest, level, g);
+    vh::VehicleControlInput in;
+    in.throttle = 1.0;
+    in.brake = 1.0;
+    for (int i = 0; i < 240; i++) v.substep(in, surface, g, dt);
+    check(v.engineRpm() >= spec.drivetrain.idleRpm - 1e-6 &&
+              v.engineRpm() <= spec.drivetrain.redlineRpm + 1e-6,
+          "held brakes with full throttle keep engine RPM clamped");
+    check(std::fabs(v.state().velocityLocal.x) < 0.1, "brakes hold the car against full throttle");
+    bool noReverseWheel = true;
+    for (const vh::WheelContact& c : v.contacts()) if (c.wheelAngularSpeed < -1e-9) noReverseWheel = false;
+    check(noReverseWheel, "wheel spin stays clamped at zero against brakes and throttle");
+  }
+}
+
+void testSleepWakeAndStaticRecord() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  SphereQuery surface;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::Vehicle v = placedCar(spec, rest, level, g, 42, 7);
+  vh::VehicleControlInput idle;
+  for (int i = 0; i < 3; i++) v.step(idle, surface, g, 0.25);
+  check(!v.asleep(), "a settled car is still active before the sleep delay");
+  for (int i = 0; i < 3; i++) v.step(idle, surface, g, 0.25);
+  check(v.asleep(), "a settled parked car sleeps after the sleep delay");
+  check(v.parkedRecord().valid && v.parkedRecord().id == 42 && v.parkedRecord().body == 7,
+        "sleeping car keeps a static record with its id and body");
+  check(near(v.parkedRecord().anchor.nx, v.state().anchor.nx, 1e-12) &&
+            near(v.parkedRecord().anchor.height, v.state().anchor.height, 1e-9),
+        "static record keeps the full double planet anchor");
+  const vh::VehicleForces sleepingForces = v.step(idle, surface, g, 0.25);
+  check(sleepingForces.forcePlanet.x == 0 && sleepingForces.forcePlanet.y == 0 &&
+            sleepingForces.forcePlanet.z == 0,
+        "sleeping car outputs no forces and uses no solver step");
+  check(v.asleep() && v.state().velocityLocal.x == 0 && v.state().angularVelocityLocal.x == 0,
+        "sleeping car stays asleep and motionless under zero input");
+
+  // A bump wakes it and imparts linear and angular velocity; the static record is invalidated.
+  v.bump({ spec.chassis.massKg * 2.0, 0.0, 0.0 }, { 0.0, 0.0, 1.0 });
+  check(!v.asleep(), "a bump wakes a sleeping car");
+  check(near(v.state().velocityLocal.x, 2.0, 1e-6), "bump impulse changes body-local velocity");
+  check(v.state().angularVelocityLocal.y > 0.0, "an offset bump adds angular velocity");
+  check(!v.parkedRecord().valid, "waking clears the static record");
+
+  // Control input also wakes a parked car.
+  vh::Vehicle w = placedCar(spec, rest, level, g, 43, 2);
+  for (int i = 0; i < 6; i++) w.step(idle, surface, g, 0.25);
+  check(w.asleep(), "second parked car sleeps");
+  vh::VehicleControlInput drive;
+  drive.throttle = 0.4;
+  for (int i = 0; i < 2; i++) w.step(drive, surface, g, 0.25);
+  check(!w.asleep(), "control input wakes a sleeping car");
+  check(w.state().velocityLocal.x > 0.05, "woken car accelerates from control input");
+  check(!w.parkedRecord().valid, "woken car no longer has a static record");
+}
+
+void testCurvedPlanetDriveAndMoonGravity() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double dt = 1.0 / 120.0;
+  const double R = 600000.0;
+  SphereQuery surface(R);
+  // Start far from the +Y pole. Forward is a tangent direction, not global +Y.
+  const sandbox::PlanetAnchor rest = makeAnchor(0.3, 0.7, 0.64, 0.0);
+  vh::Vec3 up = anchorUp(rest);
+  vh::Vec3 forward = vh::normalized(vh::Vec3{ -0.7, 0.3, 0.0 } - up * vh::dot(vh::Vec3{ -0.7, 0.3, 0.0 }, up));
+  const vh::Quat q = vh::orientationFromUpForward(up, forward);
+  const sandbox::PlanetAnchor start{ up.x, up.y, up.z, staticHeightAboveGround(spec, 9.80665) };
+  vh::Vehicle v = placedCar(spec, start, q, 9.80665);
+  vh::VehicleControlInput in;
+  in.throttle = 1.0;
+  for (int i = 0; i < 240; i++) v.substep(in, surface, 9.80665, dt);
+  check(v.state().velocityLocal.x > 2.0, "the car accelerates in body forward on a curved planet");
+  const vh::Vec3 newUp = anchorUp(v.state().anchor);
+  check(vh::dot(newUp, up) < 1.0 - 1e-13, "driving moves the anchor to a new radial direction");
+  check(std::fabs(v.state().anchor.height - start.height) < 0.4, "the car stays close to the ground while driving");
+  check(vh::dot(vh::rotate(v.state().orientation, { 0, 0, 1 }), newUp) > 0.98,
+        "the chassis stays aligned with the local radial up while driving");
+  // Gravity points along -n: after a free-fall step the body-local up velocity is negative and height drops.
+  vh::Vehicle planetFall = placedCar(spec, sandbox::PlanetAnchor{ up.x, up.y, up.z, 8.0 }, q, 9.80665);
+  vh::Vehicle moonFall = placedCar(spec, sandbox::PlanetAnchor{ up.x, up.y, up.z, 8.0 }, q, 9.80665);
+  vh::VehicleControlInput none;
+  for (int i = 0; i < 60; i++) {
+    planetFall.substep(none, surface, 9.80665, dt);
+    moonFall.substep(none, surface, 1.62, dt);
+  }
+  check(planetFall.state().velocityLocal.z < -2.0 && planetFall.state().anchor.height < 7.9,
+        "planet gravity pulls the chassis toward -n");
+  check(moonFall.state().velocityLocal.z < 0.0 && moonFall.state().velocityLocal.z > planetFall.state().velocityLocal.z,
+        "moon gravity pulls less than planet gravity on the same chassis");
+  check(moonFall.state().anchor.height > planetFall.state().anchor.height,
+        "the same chassis falls slower on the moon");
+}
+
+void testWorldSurfaceQueryAndTunnels() {
+  sandbox::AnalyticAdapter world(0);
+  const sandbox::PlanetAnchor flat = makeAnchor(0.2, 0.9, 0.3, 0.0);
+  sandbox::PlanetAnchor ground{ flat.nx, flat.ny, flat.nz, world.groundHeight(toSandbox(flat)) };
+  vh::WorldSurfaceQuery q(world);
+  check(near(q.planetRadius(), world.radius(), 1e-9), "WorldSurfaceQuery exposes the adapter radius");
+  sandbox::PlanetAnchor above = ground;
+  above.height += 2.0;
+  vh::SurfaceHit hit;
+  const bool ok = q.castRay(above, -anchorUp(above), 10.0, hit);
+  check(ok && hit.hit, "WorldSurfaceQuery hits the live heightfield");
+  if (ok) {
+    check(near(hit.distance, 2.0, 0.25), "heightfield hit distance is about the height above ground");
+    check(near(hit.height, ground.height, 0.25), "heightfield hit reports the ground height over sea");
+    check(hit.friction > 0.0 && hit.friction <= 2.0 && hit.sink >= 0.0 && hit.sink <= 1.0,
+          "heightfield hit reports material friction and sink");
+    vh::SurfaceHit wetHit;
+    q.conditions.wetness = 1.0;
+    q.castRay(above, -anchorUp(above), 10.0, wetHit);
+    check(wetHit.hit && wetHit.friction < hit.friction, "wetness lowers the queried surface friction");
+    q.conditions = vh::SurfaceConditions{};
+  }
+
+  // A tunnel floor below untouched ground: the heightfield is above it, but a ray from inside the bore hits the floor.
+  std::vector<sandbox::ExcavationRecord> nodes;
+  sandbox::ExcavationRecord node;
+  node.id = 5;
+  node.body = 0;
+  node.nx = flat.nx; node.ny = flat.ny; node.nz = flat.nz;
+  node.radius = 3.0;
+  node.height = ground.height - 8.0;
+  node.kind = static_cast<uint8_t>(sandbox::ExcavationKind::Tunnel);
+  nodes.push_back(node);
+  const double floor = node.height - node.radius;
+  sandbox::PlanetAnchor inBore{ flat.nx, flat.ny, flat.nz, floor + 1.5 };
+  vh::WorldSurfaceQuery tq(world, nullptr, &nodes);
+  vh::SurfaceHit thit;
+  const bool tok = tq.castRay(inBore, -anchorUp(inBore), 8.0, thit);
+  check(tok && thit.hit, "WorldSurfaceQuery hits a tunnel floor from inside the bore");
+  if (tok) {
+    check(near(thit.height, floor, 0.05), "tunnel floor hit reports the tunnel floor height");
+    check(near(thit.distance, 1.5, 0.05), "tunnel floor hit distance matches the height above the floor");
+    check(vh::dot(thit.normal, anchorUp(inBore)) > 0.99, "tunnel floor normal points outward along the radial");
+    check(thit.friction > 0.0 && thit.material != sandbox::Material::None, "tunnel floor carries rock friction and material");
+  }
+}
+
+}  // namespace
+
+int main() {
+  testSurfaceProperties();
+  testGravityQueriesAndPlanetAnchors();
+  testOrientationAndTangentFrame();
+  testSixWheelContact();
+  testSuspensionDampingAndAntiRoll();
+  testSteeringRateAckermannAndSpeedSensitivity();
+  testGripRollingResistanceAndBrakeClamp();
+  testDrivetrainReverseAndAutomaticHysteresis();
+  testSleepWakeAndStaticRecord();
+  testCurvedPlanetDriveAndMoonGravity();
+  testWorldSurfaceQueryAndTunnels();
+  std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
+  return failures == 0 ? 0 : 1;
+}
