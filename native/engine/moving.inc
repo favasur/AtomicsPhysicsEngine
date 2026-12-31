@@ -61,7 +61,8 @@ void Game::control(float dt) {
   jolt *= std::exp(-4.5f * dt);
   play();
   if (!plays()) {
-    roadTool(dt);          // F6 road placement; consumes its clicks before the sandbox does
+    roadTool(dt);          // F6 road placement, F8 marking editor; consumes its clicks before the sandbox does
+    roadTraffic(dt);       // F10 lane-graph traffic
     sandboxControl(dt);    // the survival game has its own ways to dig and to carry
   }
   if (menuOpen) {

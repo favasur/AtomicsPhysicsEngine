@@ -998,6 +998,11 @@ void Game::powerPanels(int w, int h) {
     ui.chip(x - 10, y - 5, ui.textW(told) + 20.f, ui.lineH + 10.f, 0.75f * std::clamp(toldFor * 2, 0.f, 1.f));
     ui.text(x, y, told, 1, 1, 1, std::clamp(toldFor * 2, 0.f, 1.f));
   }
+  if (roadToolInfo[0]) {
+    const float x = 16.f, y = h - ui.lineH - 14.f, tw = ui.textW(roadToolInfo);
+    ui.chip(x, y, tw + 16.f, ui.lineH + 8.f, 0.72f);
+    ui.text(x + 8.f, y + 4.f, roadToolInfo, 0.95f, 0.98f, 1.f);
+  }
   char t[260];
   if (picked > 0) snprintf(t, sizeof t, "%s: %s   Y = use   O / I = other   Tab = list", POWER[power].name, POWER[power].what);
   else snprintf(t, sizeof t, "Y  %s%s", POWER[power].name, frozen ? "   time stands still" : slowTo < 1 ? "   slow motion" : "");

@@ -286,7 +286,7 @@ public:
 
   // the strip mesh and terrain-override samples of the roads in view, written by Game::updateRoadMesh (road.inc)
   void setRoads(const std::vector<road::Vertex>& v, const std::vector<road::GpuSample>& s, double minX, double minZ,
-                double maxX, double maxZ) {
+                double maxX, double maxZ, uint32_t markStart = 0, uint32_t markCount = 0) {
     if (!ROADVstage.b || !ROADGstage.b) return;
     const size_t n = std::min<size_t>(v.size(), ROAD_VERTS);
     if (n) memcpy(ROADVstage.map, v.data(), n * sizeof(road::Vertex));
@@ -298,7 +298,9 @@ public:
     f[2] = (float)maxX;
     f[3] = (float)maxZ;
     f[4] = (float)m;
-    f[5] = f[6] = f[7] = 0;
+    f[5] = (float)markStart;
+    f[6] = (float)markCount;
+    f[7] = 0;
     if (m) memcpy(f + 8, s.data(), m * sizeof(road::GpuSample));
     roadRevision++;
   }

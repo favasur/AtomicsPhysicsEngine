@@ -393,10 +393,13 @@ struct Game {
   bool roadToolOn = false, roadHasStart = false, roadToolPrevL = false, roadToolPrevR = false;
   double roadStartX = 0, roadStartZ = 0;
   uint32_t roadMarkPreset = road::kMarkAll;  // marking rule for new junctions and split nodes
+  char roadToolInfo[200] = {};  // live preview line for the road tool HUD
   void makeRoads();
   void updateRoadMesh();
   bool roadRaycast(double& x, double& z, float maxDist = 140.f) const;  // ray onto H_final in the view chart
-  void roadTool(float dt);  // two-click spline placement tool (F6)
+  void updateRoadPreview();  // live snapped point, snap type, elevation and pending geometry
+  void roadTool(float dt);  // road placement and edit tool (F6) and marking editor (F8)
+  void roadTraffic(float dt);  // lane-graph autonomous traffic (F10)
 
   bool playable() const { return beach.live() && (beach.liveFrames > 4); }
 

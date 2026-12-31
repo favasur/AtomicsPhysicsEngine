@@ -428,9 +428,32 @@ float roadSurface(vec2 p, float hTerrain) {
     const vec4 a0 = pc.g.ROADG.d[2 + 2 * i];
     const vec4 b0 = pc.g.ROADG.d[3 + 2 * i];
     float w = 0.0, deck = 0.0, W = b0.y, reps = b0.z;
-    bool has = false;
+    bool has = false, bridge = false, wall = false;
+    if (b0.w <= -4.5) {
+      i++;  // custom marking records (-10..-15) do not change the terrain
+      continue;
+    }
+    if (b0.w <= -3.5) {
+      // flat roadside lot pad: (centre x, z, cos yaw, sin yaw), (half length, half width, height, -4)
+      const vec2 d = p - a0.xy;
+      const vec2 t = a0.zw, side = vec2(-t.y, t.x);
+      const vec2 l = vec2(dot(d, t), dot(d, side));
+      if (abs(l.x) <= b0.x && abs(l.y) <= b0.y) {
+        sumW += 1.0;
+        sumH += b0.z;
+        maxW = max(maxW, 1.0);
+        fullW += 1.0;
+        fullH += b0.z;
+      }
+      i++;
+      continue;
+    }
+    if (b0.w < -2.5) {
+      i++;  // pad arm records (-3) are read by their pad header
+      continue;
+    }
     if (b0.w < -1.5) {
-      i++;  // junction polygon vertex records are read by their pad header
+      i++;  // junction polygon vertex records (-2) are read by their pad header
       continue;
     }
     if (b0.w < -0.5) {
@@ -456,7 +479,7 @@ float roadSurface(vec2 p, float hTerrain) {
       // nearest sample pair of this segment only: one deck contribution per segment and junction pad
       const float code = b0.w;
       vec4 a = a0, b = b0;
-      float bestD2 = 1e30, bestOver = 1e30;
+      float bestD2 = 1e30, bestOver = 1e30, flag = 0.0;
       int j = i;
       while (j + 1 < n) {
         const vec4 a2 = pc.g.ROADG.d[2 + 2 * (j + 1)];
@@ -479,16 +502,24 @@ float roadSurface(vec2 p, float hTerrain) {
           bestOver = over;
           w = dot(diff, normal);
           deck = mix(b.x, b2.x, t);
+          flag = mix(b.z, b2.z, t);
         }
         a = a2;
         b = b2;
         j++;
       }
       has = bestD2 < 1e30 && bestOver <= 0.5;
+      if (has && flag <= -500.0) has = false;  // tunnel: the hillside surface stays intact overhead
+      if (has && flag < -0.5) {  // decode the mode flag stored in the sign of repose
+        bridge = flag > -50.0;
+        wall = !bridge;
+        reps = bridge ? -flag : -(flag + 50.0);
+      }
       i = j + 1;
     }
     if (!has) continue;
-    const float aw = abs(w), E = min(reps * abs(deck - hTerrain), 80.0);
+    const float aw = abs(w);
+    const float E = bridge ? 0.0 : wall ? 0.45 : min(reps * abs(deck - hTerrain), 80.0);
     float wt = 0.0;
     if (aw <= W) {
       wt = 1.0;

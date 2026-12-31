@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace road {
@@ -43,6 +45,77 @@ enum Marking : uint32_t {
   kMarkAll = kMarkTurnArcs | kMarkStopBars | kMarkHatch,
 };
 
+// surface mode of a road sample: fill cuts/fills the terrain, a bridge keeps the terrain untouched and adds piers, a tunnel
+// leaves the hillside surface intact and adds an inward arch shell
+enum SurfaceMode : uint8_t { kSurfaceFill = 0, kSurfaceBridge = 1, kSurfaceTunnel = 2 };
+
+// road placement tools and snapping options
+enum RoadPlacementMode : int { kPlaceFreeform = 0, kPlaceStraight = 1, kPlaceCurved = 2, kPlaceGrid = 3, kUpgradeRoad = 4, kDeleteRoad = 5 };
+
+struct SnapSettings {
+  bool nodes = true, segments = true, angles = true, grid = false, guidelines = true;
+  double nodeRadius = 5.0, segmentRadius = 2.5;
+  double angleStepDeg = 15.0, angleToleranceDeg = 6.0;
+  double guidelineToleranceDeg = 8.0, guidelineReach = 18.0;
+  double gridSpacing = 8.0;
+};
+
+struct SnapResult {
+  V2 p;
+  int node = -1, seg = -1;
+  double t = 0, s = 0;
+  bool onNode = false, onSegment = false, onAngle = false, onGrid = false, onGuideline = false;
+};
+
+// procedural junction marking styles drawn per pixel in road.frag
+enum MarkLineStyle : int { kLineSolid = 0, kLineDashed = 1, kLineDoubleSolid = 2, kLineDoubleDashed = 3 };
+enum MarkCrossStyle : int { kCrossZebra = 0, kCrossDoubleZebra = 1, kCrossParallel = 2, kCrossLadder = 3 };
+enum MarkFillStyle : int { kFillChevron = 0, kFillStripes = 1, kFillGrid = 2, kFillSolid = 3, kFillPavement = 4, kFillGrass = 5 };
+
+// a dynamic marking anchor: nodeOrSegmentId, approach arm index, lateral offset across the arm and shift along the arm.
+// It stores no frozen world position, so it follows a moved node, a widened road or a split segment.
+struct MarkPoint {
+  int target = -1;          // node ID (segment == false) or segment ID (segment == true)
+  bool segment = false;
+  int approach = 0;         // pad arm index for node anchors
+  double lateralW = 0;      // metres to the left of the arm direction (node) or left of travel (segment)
+  double splitShift = 0;    // metres outward from the node (node) or arc length along the segment (segment)
+};
+
+struct MarkLine {
+  MarkPoint a, b;
+  int style = kLineSolid;
+  uint32_t color = 0xE8E8DC, color2 = 0xE8E8DC;
+  float width = 0.14f, dash = 1.5f, gap = 1.5f;
+};
+
+struct MarkCrosswalk {
+  MarkPoint a, b;
+  int style = kCrossZebra;
+  uint32_t color = 0xE8E8DC, color2 = 0xD0D0C8;
+  float width = 2.4f;
+};
+
+struct MarkFiller {
+  std::vector<MarkPoint> outline;
+  int style = kFillStripes;
+  uint32_t color = 0xE0C030;
+};
+
+// one saved template line in normalized pad coordinates (x, z divided by radius), with rotation and mirror applied later
+struct TplLine {
+  float ax = 0, az = 0, bx = 0, bz = 0;
+  int style = kLineSolid;
+  uint32_t color = 0xE8E8DC, color2 = 0xE8E8DC;
+  float width = 0.14f, dash = 1.5f, gap = 1.5f;
+};
+
+struct MarkTemplate {
+  std::string name;
+  float radius = 1;
+  std::vector<TplLine> lines;
+};
+
 // one arc-length sample of the centreline: plan position, arc length, unit left normal, centreline height over the sea, and
 // the approximate embankment toe widths on the left (+normal) and right (-normal) sides (used for bounds and mesh columns)
 struct Sample {
@@ -50,6 +123,10 @@ struct Sample {
   double nx = 0, nz = 1;
   double h = 0;
   double el = 0, er = 0;
+  double terrain = 0;      // raw terrain height under the centreline
+  uint8_t mode = kSurfaceFill;
+  uint8_t wall = 0;        // cut deep enough for a retaining wall
+  uint8_t rail = 0;        // high fill or bridge with a guardrail
 };
 
 // a query point in the road's local plane: arc length, signed lateral offset (+ is left) and profile height
@@ -57,6 +134,9 @@ struct Query {
   bool inside = false;
   double s = 0, w = 0, h = 0;
   double over = 0;  // metres past a segment end along the tangent (0 inside the polyline span)
+  int mode = kSurfaceFill;
+  int wall = 0, rail = 0;
+  double terrain = 0;
 };
 
 // a connection point shared by one or more segments; h is the common deck elevation so meeting roads never make a step
@@ -76,6 +156,14 @@ struct RoadSegment {
   static constexpr int kMinSeg = 2, kMaxSeg = 1024;
   static constexpr double kSmooth = 12.0;  // metres, half width of the moving average over raw terrain
   static constexpr double kMaxToe = 80.0;  // metres, longest embankment toe that is followed
+  static constexpr double kBridgeRise = 8.0;    // fill higher than this over raw terrain becomes a bridge
+  static constexpr double kBridgeWater = 2.0;   // clearance over below-sea-level terrain
+  static constexpr double kTunnelDepth = 6.0;   // overburden deeper than this becomes a tunnel
+  static constexpr double kWallCut = 1.0;       // cut deeper than this gets a retaining wall
+  static constexpr double kWallRun = 0.45;      // narrow run used by a retaining wall instead of a wide slope
+  static constexpr double kFillRail = 2.0;      // high fill above terrain that gets a guardrail
+  static constexpr double kPierSpacing = 20.0;
+  static constexpr double kLotSpacing = 18.0, kLotDepth = 6.0, kLotHalf = 5.0, kShoulder = 1.5;
 
   V2 ctrl[4];  // P0, P1, P2, P3 in the chart's local plane
   int node0 = -1, node1 = -1;
@@ -86,6 +174,10 @@ struct RoadSegment {
   double flatStart = 0, flatEnd = 0;  // metres of flat approach at each shared node
   std::vector<double> lut;  // cumulative arc length at kLut + 1 values of t
   std::vector<Sample> sample;
+  struct BridgePier { V2 p; double top = 0, bottom = 0; };
+  struct Lot { V2 c; double yaw = 0, halfLen = 5, halfWid = 3, h = 0; int side = 1; };
+  std::vector<BridgePier> piers;
+  std::vector<Lot> lots;
   double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
 
   V2 at(double t) const {
@@ -148,8 +240,9 @@ struct RoadSegment {
     // raw terrain under each sample, then a moving average
     std::vector<double> h(size_t(n + 1));
     for (int i = 0; i <= n; i++) {
-      const Sample& q = sample[size_t(i)];
-      h[size_t(i)] = planet::height(chart.dir(q.x, q.z));
+      Sample& q = sample[size_t(i)];
+      q.terrain = planet::height(chart.dir(q.x, q.z));
+      h[size_t(i)] = q.terrain;
     }
     const int w = std::max(1, int(std::llround(kSmooth / ds)));
     std::vector<double> tmp(size_t(n + 1));
@@ -194,10 +287,32 @@ struct RoadSegment {
     for (int i = 0; i <= j0; i++) h[size_t(i)] = hStart;
     for (int i = n - j1; i <= n; i++) h[size_t(i)] = hEnd;
     clampPass();
-    // approximate embankment toe widths for bounds and mesh columns: E = m * |h(s) - H_terrain| at the toe
+    // classify fill, bridge and tunnel from the profile height against the raw terrain, and mark retaining walls and rails
     for (int i = 0; i <= n; i++) {
       Sample& q = sample[size_t(i)];
       q.h = h[size_t(i)];
+      const double d = q.h - q.terrain;
+      if (d > kBridgeRise || (q.terrain < -0.5 && q.h > q.terrain + kBridgeWater))
+        q.mode = kSurfaceBridge;
+      else if (-d > kTunnelDepth)
+        q.mode = kSurfaceTunnel;
+      else
+        q.mode = kSurfaceFill;
+      q.wall = q.mode == kSurfaceFill && -d > kWallCut;
+      q.rail = q.mode == kSurfaceBridge || (q.mode == kSurfaceFill && d > kFillRail);
+    }
+    // approximate embankment toe widths for bounds and mesh columns: E = m * |h(s) - H_terrain| at the toe. Bridges and
+    // tunnels do not disturb the terrain, and a retaining wall holds the cut inside a narrow strip.
+    for (int i = 0; i <= n; i++) {
+      Sample& q = sample[size_t(i)];
+      if (q.mode != kSurfaceFill) {
+        q.el = q.er = 0;
+        continue;
+      }
+      if (q.wall) {
+        q.el = q.er = kWallRun;
+        continue;
+      }
       for (int side = -1; side <= 1; side += 2) {
         double E = 0;
         for (int k = 0; k < 6; k++) {
@@ -205,6 +320,33 @@ struct RoadSegment {
           E = std::clamp(repose * std::fabs(q.h - planet::height(chart.dir(qx, qz))), 0.0, kMaxToe);
         }
         (side > 0 ? q.el : q.er) = E;
+      }
+    }
+    // bridge piers every kPierSpacing, and flat roadside lot pads every kLotSpacing outside the shoulder
+    piers.clear();
+    lots.clear();
+    double nextPier = std::min(kPierSpacing * 0.5, length * 0.5);
+    double nextLot = 6.0;
+    for (int i = 0; i <= n; i++) {
+      const Sample& q = sample[size_t(i)];
+      if (q.mode == kSurfaceBridge && q.s >= nextPier && q.s > 4.0 && q.s < length - 4.0) {
+        if (q.terrain < q.h - 0.2) piers.push_back({ { q.x, q.z }, q.h, q.terrain });
+        while (nextPier <= q.s) nextPier += kPierSpacing;
+      }
+      if (q.mode == kSurfaceFill && q.s >= nextLot && q.s > 6.0 && q.s <= length - 6.0) {
+        const double tx = q.nz, tz = -q.nx, yaw = std::atan2(tz, tx);
+        for (int side = -1; side <= 1; side += 2) {
+          const double off = side * (halfWidth + kShoulder + kLotDepth * 0.5);
+          Lot lot;
+          lot.c = { q.x + q.nx * off, q.z + q.nz * off };
+          lot.yaw = yaw;
+          lot.halfLen = kLotHalf;
+          lot.halfWid = kLotDepth * 0.5;
+          lot.h = q.h;
+          lot.side = side;
+          lots.push_back(lot);
+        }
+        while (nextLot <= q.s) nextLot += kLotSpacing;
       }
     }
     // bounds padded by the largest possible toe, so a point inside the bounds can still be on a bank
@@ -264,13 +406,21 @@ struct RoadSegment {
     best.w = (qx - bx) * nx + (qz - bz) * nz;
     best.h = a.h + (b.h - a.h) * bt;
     best.over = bestOver;
+    const Sample& ns = bt < 0.5 ? a : b;
+    best.mode = ns.mode;
+    best.wall = ns.wall;
+    best.rail = ns.rail;
+    best.terrain = a.terrain + (b.terrain - a.terrain) * bt;
     return best;
   }
 
   // deck height and influence weight at a query, for the network's combined H_final: weight 1 inside the roadbed, then
   // 1 - smoothstep(u) across the bank with u = (|w| - W) / E and E = repose * |h(s) - H_terrain(Q)|
   void influence(const Query& q, double hTerrain, double& weight, double& deck) const {
-    const double a = std::fabs(q.w), E = std::min(repose * std::fabs(q.h - hTerrain), kMaxToe);
+    const double a = std::fabs(q.w);
+    double E = std::min(repose * std::fabs(q.h - hTerrain), kMaxToe);
+    if (q.mode == kSurfaceBridge || q.mode == kSurfaceTunnel) E = 0;  // no earth bank in the air or inside the hill
+    else if (q.wall) E = kWallRun;
     deck = q.h;
     if (q.over > 0.5) {  // a short cap at the ends fills corners; beyond that the segment stops
       weight = 0;
@@ -377,6 +527,10 @@ struct RoadNetwork {
   std::vector<RoadNode> nodes;
   std::vector<RoadSegment> segs;
   std::vector<Pad> pads;
+  std::vector<MarkLine> markLines;
+  std::vector<MarkCrosswalk> markCrosswalks;
+  std::vector<MarkFiller> markFillers;
+  std::vector<MarkTemplate> templates;
   double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
 
   int addNode(V2 p, double h = 1e300, uint32_t marks = kMarkAll, double laneOffset = 0) {
@@ -419,6 +573,165 @@ struct RoadNetwork {
     if (node < 0 || node >= int(nodes.size())) return;
     nodes[size_t(node)].marks = marks;
     nodes[size_t(node)].laneOffset = std::max(0.0, laneOffset);
+  }
+
+  // pad arms of a node in the same order as the GPU arm records (pads keep their arms; a straight node derives them)
+  std::vector<PadArm> nodeArms(int node) const {
+    std::vector<PadArm> out;
+    if (node < 0 || node >= int(nodes.size())) return out;
+    const V2 np = nodes[size_t(node)].p;
+    for (const Pad& pd : pads)
+      if (len2(pd.c - np) < 1e-6 && !pd.arms.empty()) return pd.arms;
+    for (const RoadSegment& s : segs) {
+      const int n = int(s.sample.size());
+      if (n < 2) continue;
+      bool atNode = false, atEnd = false;
+      if (s.node0 == node) atNode = true;
+      else if (s.node1 == node) { atNode = true; atEnd = true; }
+      if (!atNode) continue;
+      const V2 d = atEnd ? V2{ s.sample[size_t(n - 1)].x - s.sample[size_t(n - 2)].x,
+                               s.sample[size_t(n - 1)].z - s.sample[size_t(n - 2)].z }
+                         : V2{ s.sample[0].x - s.sample[1].x, s.sample[0].z - s.sample[1].z };
+      const double l = len2(d);
+      PadArm arm;
+      arm.dir = l > 1e-12 ? d * (1 / l) : V2{ 1, 0 };
+      arm.halfWidth = s.halfWidth;
+      arm.exitDist = s.halfWidth;
+      out.push_back(arm);
+    }
+    return out;
+  }
+
+  // anchor position in the chart plane: node anchors ride the pad perimeter (arm exit distance plus splitShift, lateralW
+  // to the left of the arm); segment anchors ride the segment centreline at arc length splitShift, offset left by lateralW
+  bool resolveAnchor(const MarkPoint& mp, V2& out) const {
+    if (!mp.segment) {
+      if (mp.target < 0 || mp.target >= int(nodes.size())) return false;
+      const std::vector<PadArm> arms = nodeArms(mp.target);
+      if (arms.empty()) return false;
+      const int ai = ((mp.approach % int(arms.size())) + int(arms.size())) % int(arms.size());
+      const PadArm& arm = arms[size_t(ai)];
+      const V2 left = perpLeft(arm.dir);
+      const double reach = arm.exitDist > 0 ? arm.exitDist : arm.halfWidth;
+      out = nodes[size_t(mp.target)].p + arm.dir * (reach + mp.splitShift) + left * mp.lateralW;
+      return true;
+    }
+    if (mp.target < 0 || mp.target >= int(segs.size())) return false;
+    const RoadSegment& sg = segs[size_t(mp.target)];
+    if (sg.sample.size() < 2) return false;
+    const double s = std::clamp(mp.splitShift, 0.0, sg.length);
+    const double fi = std::clamp(s / sg.ds, 0.0, double(sg.sample.size() - 1));
+    const int i = std::min(int(fi), int(sg.sample.size()) - 2);
+    const double f = fi - i;
+    const Sample& a = sg.sample[size_t(i)];
+    const Sample& b = sg.sample[size_t(i + 1)];
+    double nx = a.nx + (b.nx - a.nx) * f, nz = a.nz + (b.nz - a.nz) * f;
+    const double nl = std::hypot(nx, nz);
+    if (nl > 1e-12) { nx /= nl; nz /= nl; }
+    out = { a.x + (b.x - a.x) * f + nx * mp.lateralW, a.z + (b.z - a.z) * f + nz * mp.lateralW };
+    return true;
+  }
+
+  // virtual point splitting: one anchor becomes two anchors shifted apart by spread along the arm and across it
+  void splitPoint(const MarkPoint& src, MarkPoint& a, MarkPoint& b, double spread = 0.12) const {
+    a = src;
+    b = src;
+    a.splitShift -= spread;
+    b.splitShift += spread;
+  }
+
+  int addLine(MarkPoint a, MarkPoint b, int style = kLineSolid, uint32_t color = 0xE8E8DC, float width = 0.14f,
+              float dash = 1.5f, float gap = 1.5f, uint32_t color2 = 0xE8E8DC) {
+    MarkLine l;
+    l.a = a; l.b = b; l.style = style; l.color = color; l.color2 = color2; l.width = width; l.dash = dash; l.gap = gap;
+    markLines.push_back(l);
+    return int(markLines.size()) - 1;
+  }
+
+  int addCrosswalk(MarkPoint a, MarkPoint b, int style = kCrossZebra, uint32_t color = 0xE8E8DC,
+                   uint32_t color2 = 0xD0D0C8, float width = 2.4f) {
+    MarkCrosswalk c;
+    c.a = a; c.b = b; c.style = style; c.color = color; c.color2 = color2; c.width = width;
+    markCrosswalks.push_back(c);
+    return int(markCrosswalks.size()) - 1;
+  }
+
+  int addFiller(const std::vector<MarkPoint>& outline, int style = kFillStripes, uint32_t color = 0xE0C030) {
+    MarkFiller f;
+    f.outline = outline; f.style = style; f.color = color;
+    markFillers.push_back(std::move(f));
+    return int(markFillers.size()) - 1;
+  }
+
+  // template capture: normalized line endpoints relative to the node centre and a radius, so rotation and mirror work
+  bool saveTemplate(int node, const std::string& name) {
+    if (node < 0 || node >= int(nodes.size())) return false;
+    const V2 np = nodes[size_t(node)].p;
+    double radius = 8.0;
+    for (const Pad& pd : pads)
+      if (len2(pd.c - np) < 1e-6) radius = std::max(radius, nodes[size_t(node)].radius);
+    MarkTemplate tpl;
+    tpl.name = name;
+    tpl.radius = float(radius);
+    for (const MarkLine& l : markLines) {
+      if (l.a.segment || l.b.segment || l.a.target != node || l.b.target != node) continue;
+      V2 a, b;
+      if (!resolveAnchor(l.a, a) || !resolveAnchor(l.b, b)) continue;
+      TplLine tl;
+      tl.ax = float((a.x - np.x) / radius); tl.az = float((a.z - np.z) / radius);
+      tl.bx = float((b.x - np.x) / radius); tl.bz = float((b.z - np.z) / radius);
+      tl.style = l.style; tl.color = l.color; tl.color2 = l.color2;
+      tl.width = l.width; tl.dash = l.dash; tl.gap = l.gap;
+      tpl.lines.push_back(tl);
+    }
+    if (tpl.lines.empty()) return false;
+    for (MarkTemplate& t : templates)
+      if (t.name == name) { t = tpl; return true; }
+    templates.push_back(std::move(tpl));
+    return true;
+  }
+
+  // stamp a saved template on a node with quarter-turn rotation steps and an optional mirror; anchors stay dynamic
+  bool applyTemplate(const std::string& name, int node, int rotation = 0, bool mirror = false) {
+    if (node < 0 || node >= int(nodes.size())) return false;
+    const MarkTemplate* tpl = nullptr;
+    for (const MarkTemplate& t : templates)
+      if (t.name == name) { tpl = &t; break; }
+    if (tpl == nullptr) return false;
+    const V2 np = nodes[size_t(node)].p;
+    auto anchorAt = [&](float nx, float nz) {
+      V2 p{ nx, nz };
+      if (mirror) p.x = -p.x;
+      for (int k = 0; k < ((rotation % 4) + 4) % 4; k++) p = { -p.z, p.x };
+      p = { p.x * tpl->radius, p.z * tpl->radius };
+      const V2 world = np + p;
+      const std::vector<PadArm> arms = nodeArms(node);
+      MarkPoint mp;
+      mp.target = node;
+      if (!arms.empty()) {
+        int best = 0;
+        double bestDot = -1e300;
+        for (size_t i = 0; i < arms.size(); i++) {
+          const double dp = dot2(world - np, arms[i].dir);
+          if (dp > bestDot) { bestDot = dp; best = int(i); }
+        }
+        const PadArm& arm = arms[size_t(best)];
+        const V2 rel = world - np;
+        const double reach = arm.exitDist > 0 ? arm.exitDist : arm.halfWidth;
+        mp.approach = best;
+        mp.splitShift = dot2(rel, arm.dir) - reach;
+        mp.lateralW = dot2(rel, perpLeft(arm.dir));
+      } else {
+        mp.target = -1;
+      }
+      return mp;
+    };
+    for (const TplLine& tl : tpl->lines) {
+      const MarkPoint a = anchorAt(tl.ax, tl.az), b = anchorAt(tl.bx, tl.bz);
+      if (a.target < 0 || b.target < 0) continue;
+      addLine(a, b, tl.style, tl.color, tl.width, tl.dash, tl.gap, tl.color2);
+    }
+    return true;
   }
 
   // unit direction that leaves a node along its road, closest to the direction of toward; a node with no road points at toward
@@ -476,58 +789,400 @@ struct RoadNetwork {
     }
     segs[size_t(segIndex)] = left;
     segs.push_back(right);
+    const int rightId = int(segs.size()) - 1;
+    const double leftLen = at.inside ? at.s : orig.length * t;
+    auto moveAnchor = [&](MarkPoint& mp) {
+      if (!mp.segment || mp.target != segIndex) return;
+      if (mp.splitShift > leftLen) {
+        mp.target = rightId;
+        mp.splitShift -= leftLen;
+      }
+    };
+    for (MarkLine& l : markLines) { moveAnchor(l.a); moveAnchor(l.b); }
+    for (MarkCrosswalk& c : markCrosswalks) { moveAnchor(c.a); moveAnchor(c.b); }
+    for (MarkFiller& f : markFillers) for (MarkPoint& mp : f.outline) moveAnchor(mp);
     return mid;
   }
 
   // node a click at p attaches to: an existing node within nodeSnap, else a segment split at its nearest point when p lies on
-  // or near the roadbed (segSnap metres beyond the half width), else a new node on the terrain at p
-  int snapPoint(V2 p, uint32_t marks = kMarkAll, double nodeSnap = 5.0, double segSnap = 1.5) {
+  // or near the roadbed (segSnap metres beyond the half width), else a new node at p with the given height (auto terrain
+  // when h is left at 1e300)
+  int snapPoint(V2 p, uint32_t marks = kMarkAll, double nodeSnap = 5.0, double segSnap = 1.5, double h = 1e300) {
     int bestNode = -1;
     double bestD = nodeSnap;
-    for (size_t i = 0; i < nodes.size(); i++) {
-      const double d = len2(p - nodes[i].p);
-      if (d < bestD) {
-        bestD = d;
-        bestNode = int(i);
+    if (nodeSnap > 0)
+      for (size_t i = 0; i < nodes.size(); i++) {
+        const double d = len2(p - nodes[i].p);
+        if (d < bestD) {
+          bestD = d;
+          bestNode = int(i);
+        }
       }
-    }
     if (bestNode >= 0) return bestNode;
     int bestSeg = -1;
     double bestLateral = 1e300, bestT = 0;
-    for (size_t i = 0; i < segs.size(); i++) {
-      const RoadSegment& s = segs[i];
-      if (s.sample.size() < 2) continue;
-      const Query q = s.nearest(p.x, p.z);
-      if (!q.inside || q.over > 0.5) continue;
-      const double lateral = std::fabs(q.w);
-      if (lateral > s.halfWidth + segSnap) continue;
-      if (lateral < bestLateral) {
-        bestLateral = lateral;
-        bestSeg = int(i);
-        bestT = s.tOfS(q.s);
+    if (segSnap > 0)
+      for (size_t i = 0; i < segs.size(); i++) {
+        const RoadSegment& s = segs[i];
+        if (s.sample.size() < 2) continue;
+        const Query q = s.nearest(p.x, p.z);
+        if (!q.inside || q.over > 0.5) continue;
+        const double lateral = std::fabs(q.w);
+        if (lateral > s.halfWidth + segSnap) continue;
+        if (lateral < bestLateral) {
+          bestLateral = lateral;
+          bestSeg = int(i);
+          bestT = s.tOfS(q.s);
+        }
       }
-    }
     if (bestSeg >= 0) return splitSegment(bestSeg, bestT, marks);
-    return addNode(p, 1e300, marks, 0);
+    return addNode(p, h, marks, 0);
   }
 
-  // two-click road placement: attach or create both ends, derive P1 and P2 from the node tangents, add the segment, and
-  // rebuild the junction pads and profiles. Returns the new segment ID, or -1 when both clicks hit one node.
+  // snapping query: node, then segment centreline, then guideline/angle direction from an optional start point, then grid
+  SnapResult snapQuery(V2 p, const SnapSettings& st, const V2* start = nullptr, bool allowLinks = true) const {
+    SnapResult r;
+    r.p = p;
+    if (allowLinks && st.nodes) {
+      double best = st.nodeRadius;
+      for (size_t i = 0; i < nodes.size(); i++) {
+        const double d = len2(p - nodes[i].p);
+        if (d < best) {
+          best = d;
+          r.node = int(i);
+          r.onNode = true;
+        }
+      }
+      if (r.onNode) {
+        r.p = nodes[size_t(r.node)].p;
+        return r;
+      }
+    }
+    if (allowLinks && st.segments) {
+      double best = st.segmentRadius;
+      int bestSeg = -1;
+      double bestS = 0, bestT = 0;
+      for (size_t i = 0; i < segs.size(); i++) {
+        const RoadSegment& sg = segs[i];
+        if (sg.sample.size() < 2) continue;
+        const Query q = sg.nearest(p.x, p.z);
+        if (!q.inside || q.over > 0.5) continue;
+        const double d = std::max(0.0, std::fabs(q.w) - sg.halfWidth);
+        if (d < best) {
+          best = d;
+          bestSeg = int(i);
+          bestS = q.s;
+          bestT = sg.tOfS(q.s);
+        }
+      }
+      if (bestSeg >= 0) {
+        const RoadSegment& sg = segs[size_t(bestSeg)];
+        const double fi = std::clamp(bestS / sg.ds, 0.0, double(sg.sample.size() - 1));
+        const int i = std::min(int(fi), int(sg.sample.size()) - 2);
+        const double f = fi - i;
+        const Sample& a = sg.sample[size_t(i)];
+        const Sample& b = sg.sample[size_t(i + 1)];
+        r.p = { a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f };
+        r.seg = bestSeg;
+        r.s = bestS;
+        r.t = bestT;
+        r.onSegment = true;
+        return r;
+      }
+    }
+    if (start != nullptr) {
+      const V2 v = p - *start;
+      const double vl = len2(v);
+      if (vl > 1e-6) {
+        double bestAng = 1e300;
+        V2 bestDir{ 0, 0 };
+        bool found = false;
+        bool asGuideline = false;
+        if (st.guidelines) {
+          // guideline directions from segments that touch or pass near the start point
+          for (const RoadSegment& sg : segs) {
+            const int n = int(sg.sample.size());
+            if (n < 2) continue;
+            for (int end = 0; end < 2; end++) {
+              const Sample& sm = sg.sample[size_t(end == 0 ? 0 : n - 1)];
+              if (std::hypot(sm.x - start->x, sm.z - start->z) > st.guidelineReach) continue;
+              const Sample& in = sg.sample[size_t(end == 0 ? 1 : n - 2)];
+              V2 d{ sm.x - in.x, sm.z - in.z };
+              const double dl = len2(d);
+              if (dl <= 1e-12) continue;
+              d = d * (1 / dl);
+              const double dp = dot2(v, d);
+              const double px = start->x + d.x * dp, pz = start->z + d.z * dp;
+              const double dvx = p.x - px, dvz = p.z - pz;
+              const double off = std::hypot(dvx, dvz);
+              const double ang = std::atan2(off, std::fabs(dp));
+              if (ang <= st.guidelineToleranceDeg * 3.14159265358979323846 / 180.0 && ang < bestAng) {
+                bestAng = ang;
+                bestDir = { px, pz };
+                found = true;
+                asGuideline = true;
+              }
+            }
+          }
+        }
+        if (st.angles && st.angleStepDeg > 0.01) {
+          const double a = std::atan2(v.z, v.x);
+          const double step = st.angleStepDeg * 3.14159265358979323846 / 180.0;
+          const double snapped = std::round(a / step) * step;
+          double diff = std::fabs(a - snapped);
+          if (diff > 3.14159265358979323846) diff = 2 * 3.14159265358979323846 - diff;
+          if (diff <= st.angleToleranceDeg * 3.14159265358979323846 / 180.0 && diff < bestAng) {
+            bestAng = diff;
+            bestDir = { start->x + std::cos(snapped) * vl, start->z + std::sin(snapped) * vl };
+            found = true;
+            asGuideline = false;
+          }
+        }
+        if (found) {
+          r.p = bestDir;
+          r.onGuideline = asGuideline;
+          r.onAngle = !asGuideline;
+          return r;
+        }
+      }
+    }
+    if (st.grid && st.gridSpacing > 0.01) {
+      const V2 g{ std::round(p.x / st.gridSpacing) * st.gridSpacing, std::round(p.z / st.gridSpacing) * st.gridSpacing };
+      if (len2(g - p) > 1e-9) {
+        r.p = g;
+        r.onGrid = true;
+      }
+    }
+    return r;
+  }
+
+  // nearest segment to a plan point, for upgrade and delete tools
+  int segmentAt(V2 p, double extra = 2.0, Query* out = nullptr) const {
+    int bestSeg = -1;
+    double best = 1e300;
+    Query bestQ;
+    for (size_t i = 0; i < segs.size(); i++) {
+      const RoadSegment& sg = segs[i];
+      if (sg.sample.size() < 2) continue;
+      const Query q = sg.nearest(p.x, p.z);
+      if (!q.inside || q.over > 1.0) continue;
+      const double d = std::max(0.0, std::fabs(q.w) - sg.halfWidth);
+      if (d <= extra && d < best) {
+        best = d;
+        bestSeg = int(i);
+        bestQ = q;
+      }
+    }
+    if (bestSeg >= 0 && out != nullptr) *out = bestQ;
+    return bestSeg;
+  }
+
+  // two-click road placement: attach or create both ends, derive P1 and P2 from the node tangents (or keep straight),
+  // add the segment, and rebuild the junction pads and profiles. Returns the new segment ID, or -1.
   int placeSegment(V2 a, V2 b, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
-                   uint32_t junctionMarks = kMarkAll) {
+                   uint32_t junctionMarks = kMarkAll, double h0 = 1e300, double h1 = 1e300,
+                   const SnapSettings* snaps = nullptr, bool straight = false) {
+    const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
+    const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
     const size_t segBefore = segs.size();
-    const int n0 = snapPoint(a, junctionMarks);
+    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0);
     if (segs.size() != segBefore) build();  // a split must be flattened before the second click can snap to its halves
-    const int n1 = snapPoint(b, junctionMarks);
+    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1);
     if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
     const V2 p0 = nodes[size_t(n0)].p, p1 = nodes[size_t(n1)].p;
     const double len = len2(p1 - p0);
     if (len < 1.0) return -1;
-    const V2 t0 = nodeTangent(n0, p1), t1 = nodeTangent(n1, p0);
-    const double handle = std::clamp(len * 0.36, 1.0, 60.0);
-    const int id = addSegment(n0, n1, p0 + t0 * handle, p1 + t1 * handle, halfWidth, maxGrade, repose);
+    int id = -1;
+    if (straight) {
+      id = addSegment(n0, n1, p0 + (p1 - p0) * (1.0 / 3.0), p0 + (p1 - p0) * (2.0 / 3.0), halfWidth, maxGrade, repose);
+    } else {
+      const V2 t0 = nodeTangent(n0, p1), t1 = nodeTangent(n1, p0);
+      const double handle = std::clamp(len * 0.36, 1.0, 60.0);
+      id = addSegment(n0, n1, p0 + t0 * handle, p1 + t1 * handle, halfWidth, maxGrade, repose);
+    }
     build();
     return id;
+  }
+
+  // three-click curved placement: a = start, bend = tangent control point, b = end. The quadratic curve
+  // a -> bend -> b is converted exactly to a cubic Bezier.
+  int placeCurved(V2 a, V2 bend, V2 b, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
+                  uint32_t junctionMarks = kMarkAll, double h0 = 1e300, double h1 = 1e300,
+                  const SnapSettings* snaps = nullptr) {
+    const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
+    const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
+    const size_t segBefore = segs.size();
+    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0);
+    if (segs.size() != segBefore) build();
+    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1);
+    if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
+    const V2 p0 = nodes[size_t(n0)].p, p3 = nodes[size_t(n1)].p;
+    if (len2(p3 - p0) < 1.0) return -1;
+    const V2 p1 = p0 + (bend - p0) * (2.0 / 3.0);
+    const V2 p2 = p3 + (bend - p3) * (2.0 / 3.0);
+    const int id = addSegment(n0, n1, p1, p2, halfWidth, maxGrade, repose);
+    build();
+    return id;
+  }
+
+  // three-click grid placement: a = corner, b = width corner, c = point on the length side. Builds a rectangular block
+  // of four straight segments. h[0..3] are the four corner heights (p0, p1, p2, p3). Returns the segment count added.
+  int placeGrid(V2 a, V2 b, V2 c, const double h[4], double halfWidth = 3.5, double maxGrade = 0.10,
+                double repose = 1.5, uint32_t junctionMarks = kMarkAll, const SnapSettings* snaps = nullptr) {
+    const V2 w = b - a;
+    const double wl = len2(w);
+    if (wl < 2.0) return -1;
+    const V2 dirW = w * (1 / wl);
+    const V2 n = perpLeft(dirW);
+    const double side = dot2(c - a, n) >= 0 ? 1.0 : -1.0;
+    double L = std::fabs(dot2(c - a, n));
+    if (snaps && snaps->grid && snaps->gridSpacing > 0.01) L = std::max(2.0, std::round(L / snaps->gridSpacing) * snaps->gridSpacing);
+    if (L < 2.0) return -1;
+    const V2 p0 = a, p1 = b, p2 = b + n * (side * L), p3 = a + n * (side * L);
+    const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
+    const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
+    const int n0 = snapPoint(p0, junctionMarks, nodeSnap, segSnap, h[0]);
+    const int n1 = snapPoint(p1, junctionMarks, nodeSnap, segSnap, h[1]);
+    const int n2 = snapPoint(p2, junctionMarks, nodeSnap, segSnap, h[2]);
+    const int n3 = snapPoint(p3, junctionMarks, nodeSnap, segSnap, h[3]);
+    if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0) return -1;
+    auto straightSeg = [&](int na, int nb) {
+      const V2 q0 = nodes[size_t(na)].p, q1 = nodes[size_t(nb)].p;
+      if (len2(q1 - q0) < 1.0) return -1;
+      return addSegment(na, nb, q0 + (q1 - q0) * (1.0 / 3.0), q0 + (q1 - q0) * (2.0 / 3.0), halfWidth, maxGrade, repose);
+    };
+    int added = 0;
+    const int ids[4] = { straightSeg(n0, n1), straightSeg(n1, n2), straightSeg(n2, n3), straightSeg(n3, n0) };
+    for (int id : ids) added += id >= 0 ? 1 : 0;
+    build();
+    return added == 4 ? 4 : -1;
+  }
+
+  // upgrade: change a segment width, then rebuild its pads and profile
+  bool upgradeSegment(int segIndex, double newHalfWidth) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    segs[size_t(segIndex)].halfWidth = std::clamp(newHalfWidth, 2.5, 8.0);
+    build();
+    return true;
+  }
+
+  // reverse a segment direction and mirror its segment-anchored markings so they stay on the same side
+  bool reverseSegment(int segIndex) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    RoadSegment& s = segs[size_t(segIndex)];
+    if (s.sample.size() < 2) return false;
+    std::swap(s.node0, s.node1);
+    std::swap(s.ctrl[0], s.ctrl[3]);
+    std::swap(s.ctrl[1], s.ctrl[2]);
+    const double len = s.length;
+    auto mirror = [&](MarkPoint& mp) {
+      if (!mp.segment || mp.target != segIndex) return;
+      mp.splitShift = std::max(0.0, len - mp.splitShift);
+      mp.lateralW = -mp.lateralW;
+    };
+    for (MarkLine& l : markLines) { mirror(l.a); mirror(l.b); }
+    for (MarkCrosswalk& c : markCrosswalks) { mirror(c.a); mirror(c.b); }
+    for (MarkFiller& f : markFillers) for (MarkPoint& mp : f.outline) mirror(mp);
+    build();
+    return true;
+  }
+
+  // delete a segment and clean up orphan nodes, marking references and template-free data; returns true on success
+  bool deleteSegment(int segIndex) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    const int oldNode0 = segs[size_t(segIndex)].node0, oldNode1 = segs[size_t(segIndex)].node1;
+    const size_t oldNodeCount = nodes.size();
+    segs.erase(segs.begin() + segIndex);
+    std::vector<int> remap(oldNodeCount, -1);
+    std::vector<char> used(oldNodeCount, 0);
+    for (const RoadSegment& s : segs) {
+      if (s.node0 >= 0 && s.node0 < int(oldNodeCount)) used[size_t(s.node0)] = 1;
+      if (s.node1 >= 0 && s.node1 < int(oldNodeCount)) used[size_t(s.node1)] = 1;
+    }
+    int next = 0;
+    for (size_t i = 0; i < oldNodeCount; i++) {
+      if (used[i]) remap[i] = next++;
+      else if (int(i) == oldNode0 || int(i) == oldNode1) remap[i] = -1;
+      else remap[i] = next++;  // keep unrelated isolated nodes
+    }
+    for (RoadSegment& s : segs) {
+      if (s.node0 >= 0 && s.node0 < int(oldNodeCount)) s.node0 = remap[size_t(s.node0)];
+      if (s.node1 >= 0 && s.node1 < int(oldNodeCount)) s.node1 = remap[size_t(s.node1)];
+    }
+    std::vector<RoadNode> newNodes;
+    newNodes.reserve(oldNodeCount);
+    for (size_t i = 0; i < oldNodeCount; i++) {
+      const bool removed = (int(i) == oldNode0 || int(i) == oldNode1) && !used[i];
+      if (!removed) newNodes.push_back(nodes[i]);
+    }
+    nodes.swap(newNodes);
+    auto fixPoint = [&](MarkPoint& mp) {
+      if (mp.target < 0) return;
+      if (mp.segment) {
+        if (mp.target == segIndex) { mp.target = -1; return; }
+        if (mp.target > segIndex) mp.target--;
+      } else {
+        if (mp.target < int(oldNodeCount)) {
+          const int m = remap[size_t(mp.target)];
+          if (m < 0) mp.target = -1;
+          else mp.target = m;
+        }
+      }
+    };
+    auto validPoint = [&](const MarkPoint& mp) { return mp.target >= 0; };
+    for (MarkLine& l : markLines) { fixPoint(l.a); fixPoint(l.b); }
+    markLines.erase(std::remove_if(markLines.begin(), markLines.end(),
+                                   [&](const MarkLine& l) { return !validPoint(l.a) || !validPoint(l.b); }),
+                    markLines.end());
+    for (MarkCrosswalk& c : markCrosswalks) { fixPoint(c.a); fixPoint(c.b); }
+    markCrosswalks.erase(std::remove_if(markCrosswalks.begin(), markCrosswalks.end(),
+                                        [&](const MarkCrosswalk& c) { return !validPoint(c.a) || !validPoint(c.b); }),
+                         markCrosswalks.end());
+    for (MarkFiller& f : markFillers) {
+      for (MarkPoint& mp : f.outline) fixPoint(mp);
+      f.outline.erase(std::remove_if(f.outline.begin(), f.outline.end(), [&](const MarkPoint& mp) { return !validPoint(mp); }),
+                      f.outline.end());
+    }
+    markFillers.erase(std::remove_if(markFillers.begin(), markFillers.end(),
+                                     [](const MarkFiller& f) { return f.outline.size() < 3; }),
+                      markFillers.end());
+    build();
+    return true;
+  }
+
+  bool deleteSegmentAt(V2 p, double extra = 2.0) {
+    const int id = segmentAt(p, extra);
+    return id >= 0 && deleteSegment(id);
+  }
+
+  // delete every segment attached to the nearest node within radius; returns the number removed
+  int deleteSegmentsAtNode(V2 p, double radius = 4.0) {
+    int node = -1;
+    double best = radius;
+    for (size_t i = 0; i < nodes.size(); i++) {
+      const double d = len2(p - nodes[i].p);
+      if (d < best) { best = d; node = int(i); }
+    }
+    if (node < 0) return 0;
+    int removed = 0;
+    for (;;) {
+      int hit = -1;
+      for (size_t i = 0; i < segs.size(); i++)
+        if (segs[i].node0 == node || segs[i].node1 == node) { hit = int(i); break; }
+      if (hit < 0) break;
+      // node may be remapped after each delete, so find the nearest node again by position
+      const V2 np = nodes[size_t(node)].p;
+      if (!deleteSegment(hit)) break;
+      removed++;
+      node = -1;
+      best = radius;
+      for (size_t i = 0; i < nodes.size(); i++) {
+        const double d = len2(np - nodes[i].p);
+        if (d < best) { best = d; node = int(i); }
+      }
+      if (node < 0) break;
+    }
+    return removed;
   }
 
   // flatten the plan curves first, build the flat junction patches from the convex hull of the left and right +-W edge
@@ -676,7 +1331,7 @@ struct RoadNetwork {
   // combined H_final at a local plan point, given the raw terrain height there. Every segment and junction pad that
   // touches Q gives a deck height and an influence weight; overlapping deck heights blend in proportion to the weights,
   // and the strongest weight decides how far the point moves from the terrain toward that blended deck
-  double heightLocal(double qx, double qz, double hTerrain, bool* onRoad = nullptr) const {
+  double heightLocal(double qx, double qz, double hTerrain, bool* onRoad = nullptr, bool includeTunnels = false) const {
     double sumW = 0, sumWH = 0, maxW = 0, fullW = 0, fullH = 0;
     auto add = [&](double wt, double deck, double close = 1) {
       if (!(wt > 0)) return;
@@ -692,10 +1347,15 @@ struct RoadNetwork {
       for (const RoadSegment& sg : segs) {
         const Query q = sg.nearest(qx, qz);
         if (!q.inside) continue;
+        if (q.mode == kSurfaceTunnel && !includeTunnels) continue;  // keep the hillside intact over a tunnel
         double wt = 0, deck = 0;
         sg.influence(q, hTerrain, wt, deck);
         const double f = std::min(std::fabs(q.w) / std::max(sg.halfWidth, 1e-9), 1.0), cw = (1 - f * f) * (1 - f * f);
         add(wt, deck, cw);
+        if (q.rail && q.over <= 0.5) {  // a raised guardrail curb at the roadbed edge gives bodies a physical barrier
+          const double aw = std::fabs(q.w);
+          if (aw > sg.halfWidth - 0.05 && aw < sg.halfWidth + 0.22) add(1.0, q.h + 0.75, 0.5);
+        }
       }
       for (const Pad& pd : pads) {
         bool inside = false;
@@ -708,6 +1368,14 @@ struct RoadNetwork {
           wt = 1.0 - smooth01(d / E);
         add(wt, pd.h);
       }
+      for (const RoadSegment& sg : segs) {
+        for (const RoadSegment::Lot& lot : sg.lots) {
+          const double dx = qx - lot.c.x, dz = qz - lot.c.z;
+          const double cs = std::cos(lot.yaw), sn = std::sin(lot.yaw);
+          const double lx = dx * cs + dz * sn, lz = -dx * sn + dz * cs;
+          if (std::fabs(lx) <= lot.halfLen && std::fabs(lz) <= lot.halfWid) add(1.0, lot.h, 0.5);
+        }
+      }
     }
     if (onRoad) *onRoad = maxW > 0;
     if (fullW > 0) return fullH / fullW;  // a roadbed or junction interior always wins over a bank
@@ -715,9 +1383,9 @@ struct RoadNetwork {
     return hTerrain + maxW * (sumWH / sumW - hTerrain);
   }
 
-  double finalLocal(double qx, double qz) const {
+  double finalLocal(double qx, double qz, bool includeTunnels = false) const {
     const double ht = planet::height(chart.dir(qx, qz));
-    return heightLocal(qx, qz, ht);
+    return heightLocal(qx, qz, ht, nullptr, includeTunnels);
   }
 
   // terrain-shader samples in the view chart's metres (or the same chart's local metres), heights relative to datum
@@ -762,15 +1430,19 @@ struct RoadNetwork {
         gs.y = float(vz[size_t(i)]);
         gs.z = float(tx);
         gs.w = float(tz);
-        gs.h = float(sg.sample[size_t(i)].h - datum);
+        const Sample& sm = sg.sample[size_t(i)];
+        gs.h = float(sm.h - datum);
         gs.W = float(sg.halfWidth);
-        gs.repose = float(sg.repose);
+        const float rr = float(sg.repose);
+        // mode flag in the sign of repose: bridge -repose, wall -(50+repose), tunnel -(500+repose)
+        gs.repose = sm.mode == kSurfaceTunnel ? -(500.f + rr) : sm.mode == kSurfaceBridge ? -rr : sm.wall ? -(50.f + rr) : rr;
         gs.code = float(si);
         out.push_back(gs);
         grow(vx[size_t(i)], vz[size_t(i)], pad);
       }
     }
-    for (const Pad& pd : pads) {
+    for (size_t pi = 0; pi < pads.size(); pi++) {
+      const Pad& pd = pads[pi];
       double vx = 0, vz = 0;
       toView(pd.c.x, pd.c.z, vx, vz);
       // header: (cx, cz, vertex count, marks | arm count << 8), (height - datum, lane offset, repose, -1). The marking
@@ -779,7 +1451,7 @@ struct RoadNetwork {
       gs.x = float(vx);
       gs.y = float(vz);
       gs.z = float(pd.poly.size());
-      gs.w = float(pd.marks | (uint32_t(pd.arms.size()) << 8));
+      gs.w = float((pd.marks & 0xFFu) | ((uint32_t(pd.arms.size()) & 0xFFu) << 8) | ((uint32_t(pi) & 0xFFFFu) << 16));
       gs.h = float(pd.h - datum);
       gs.W = float(pd.laneOffset);
       gs.repose = float(pd.repose);
@@ -822,8 +1494,142 @@ struct RoadNetwork {
       }
       grow(vx, vz, r + RoadSegment::kMaxToe);
     }
+    // flat roadside lot pads: (centre x, z, cos yaw, sin yaw), (half length, half width, height - datum, -4)
+    for (const RoadSegment& sg : segs) {
+      for (const RoadSegment::Lot& lot : sg.lots) {
+        double vx = 0, vz = 0, ex = 0, ez = 0;
+        toView(lot.c.x, lot.c.z, vx, vz);
+        toView(lot.c.x + std::cos(lot.yaw), lot.c.z + std::sin(lot.yaw), ex, ez);
+        double cs = ex - vx, sn = ez - vz;
+        const double l = std::hypot(cs, sn);
+        if (l > 1e-12) { cs /= l; sn /= l; }
+        GpuSample lg;
+        lg.x = float(vx);
+        lg.y = float(vz);
+        lg.z = float(cs);
+        lg.w = float(sn);
+        lg.h = float(lot.halfLen);
+        lg.W = float(lot.halfWid);
+        lg.repose = float(lot.h - datum);
+        lg.code = -4.f;
+        out.push_back(lg);
+        grow(vx, vz, std::max(lot.halfLen, lot.halfWid));
+      }
+    }
     if (out.empty()) bb[0] = bb[1] = bb[2] = bb[3] = 0;
     return out;
+  }
+
+  // custom marking records for ROADG, appended after the terrain samples. All coordinates are relative to the pad centre,
+  // like the vRoad pad coordinates in road.frag. Codes: -10 line A, -11 line B, -12 crosswalk A, -13 crosswalk B,
+  // -14 filler header, -15 filler vertex. padIndex sits in the record so only the owning pad draws it.
+  std::vector<GpuSample> gpuMarks(const planet::Chart& view, double datum) const {
+    (void)datum;
+    std::vector<GpuSample> out;
+    auto toView = [&](double x, double z, double& vx, double& vz) {
+      if (chart.id == view.id) { vx = x; vz = z; }
+      else view.at(chart.dir(x, z), vx, vz);
+    };
+    for (size_t pi = 0; pi < pads.size(); pi++) {
+      const Pad& pd = pads[pi];
+      int node = -1;
+      for (size_t ni = 0; ni < nodes.size(); ni++)
+        if (len2(nodes[ni].p - pd.c) < 1e-6) { node = int(ni); break; }
+      if (node < 0) continue;
+      double cx = 0, cz = 0;
+      toView(pd.c.x, pd.c.z, cx, cz);
+      const float padIndex = float(pi);
+      auto localPoint = [&](const MarkPoint& mp, V2& local, bool& ok) {
+        V2 v;
+        ok = false;
+        if (mp.segment || mp.target != node || !resolveAnchor(mp, v)) return;
+        double vx = 0, vz = 0;
+        toView(v.x, v.z, vx, vz);
+        local = { vx - cx, vz - cz };
+        ok = true;
+      };
+      for (const MarkLine& l : markLines) {
+        V2 a, b;
+        bool oa = false, ob = false;
+        localPoint(l.a, a, oa);
+        localPoint(l.b, b, ob);
+        if (!oa || !ob) continue;
+        GpuSample r;
+        r.x = float(a.x); r.y = float(a.z); r.z = float(b.x); r.w = float(b.z);
+        r.h = float(l.color & 0xFFFFFFu); r.W = l.width; r.repose = float(l.style); r.code = -10.f;
+        out.push_back(r);
+        GpuSample s;
+        s.x = float(l.color2 & 0xFFFFFFu); s.y = l.dash; s.z = l.gap; s.w = padIndex;
+        s.code = -11.f;
+        out.push_back(s);
+      }
+      for (const MarkCrosswalk& c : markCrosswalks) {
+        V2 a, b;
+        bool oa = false, ob = false;
+        localPoint(c.a, a, oa);
+        localPoint(c.b, b, ob);
+        if (!oa || !ob) continue;
+        GpuSample r;
+        r.x = float(a.x); r.y = float(a.z); r.z = float(b.x); r.w = float(b.z);
+        r.h = float(c.color & 0xFFFFFFu); r.W = c.width; r.repose = float(c.style); r.code = -12.f;
+        out.push_back(r);
+        GpuSample s;
+        s.x = float(c.color2 & 0xFFFFFFu); s.w = padIndex; s.code = -13.f;
+        out.push_back(s);
+      }
+      for (const MarkFiller& f : markFillers) {
+        if (f.outline.size() < 3) continue;
+        std::vector<V2> pts;
+        bool owner = true;
+        for (const MarkPoint& mp : f.outline) {
+          V2 v;
+          bool ok = false;
+          localPoint(mp, v, ok);
+          if (!ok) { owner = false; break; }
+          pts.push_back(v);
+        }
+        if (!owner) continue;
+        GpuSample h;
+        h.x = float(f.style); h.y = float(f.color & 0xFFFFFFu); h.z = float(pts.size()); h.w = padIndex;
+        h.code = -14.f;
+        out.push_back(h);
+        for (const V2& v : pts) {
+          GpuSample vg;
+          vg.x = float(v.x); vg.y = float(v.z); vg.code = -15.f;
+          out.push_back(vg);
+        }
+      }
+    }
+    return out;
+  }
+
+  // portal mask cells at tunnel mouths: narrow rectangles around the first and last tunnel sample of every tunnel run,
+  // in this network chart's cell coordinates for the given cell size. Returns false when the road has no tunnel mouths.
+  bool tunnelMouthCells(double cellSize, std::vector<std::pair<int64_t, int64_t>>& out) const {
+    out.clear();
+    if (!(cellSize > 0)) return false;
+    for (const RoadSegment& sg : segs) {
+      const int n = int(sg.sample.size());
+      if (n < 2) continue;
+      for (int i = 0; i < n; i++) {
+        const Sample& sm = sg.sample[size_t(i)];
+        if (sm.mode != kSurfaceTunnel) continue;
+        const bool start = i == 0 || sg.sample[size_t(i - 1)].mode != kSurfaceTunnel;
+        const bool end = i + 1 == n || sg.sample[size_t(i + 1)].mode != kSurfaceTunnel;
+        if (!start && !end) continue;
+        const double tx = sm.nz, tz = -sm.nx;  // tangent
+        const double halfW = sg.halfWidth + 0.35, halfL = 0.75;
+        for (double a = -halfL; a <= halfL + 1e-9; a += cellSize) {
+          for (double w = -halfW; w <= halfW + 1e-9; w += cellSize) {
+            const double x = sm.x + tx * a + sm.nx * w, z = sm.z + tz * a + sm.nz * w;
+            out.emplace_back(int64_t(std::floor(x / cellSize)), int64_t(std::floor(z / cellSize)));
+          }
+        }
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return !out.empty();
   }
 };
 
@@ -867,6 +1673,29 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
       view.at(net.chart.dir(x, z), vx, vz);
     }
   };
+  auto tri = [&](const Vertex& a, const Vertex& b, const Vertex& c) {
+    out.push_back(a);
+    out.push_back(b);
+    out.push_back(c);
+  };
+  auto quad = [&](const Vertex& a, const Vertex& b, const Vertex& c, const Vertex& d) {
+    tri(a, b, c);
+    tri(b, d, c);
+  };
+  auto simple = [&](double x, double z, double y, float kind, float nx, float ny, float nz) {
+    Vertex v;
+    double vx = 0, vz = 0;
+    toView(x, z, vx, vz);
+    v.x = float(vx);
+    v.y = float(y - datum);
+    v.z = float(vz);
+    v.kind = kind;
+    v.nx = nx;
+    v.ny = ny;
+    v.nz = nz;
+    v.edgeDist = -1.f;
+    return v;
+  };
   for (const RoadSegment& r : net.segs) {
     const int n = int(r.sample.size());
     if (n < 2) continue;
@@ -887,15 +1716,15 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
         const double qx = sm.x + sm.nx * w, qz = sm.z + sm.nz * w;
         const planet::D3 nDir = net.chart.dir(qx, qz);
         const double ht = planet::height(nDir);
-        const double y = net.heightLocal(qx, qz, ht);
+        const double y = net.heightLocal(qx, qz, ht, nullptr, true);
         const double dd = 0.35;
-        const double gx = (net.finalLocal(qx + dd, qz) - net.finalLocal(qx - dd, qz)) / (2 * dd);
-        const double gz = (net.finalLocal(qx, qz + dd) - net.finalLocal(qx, qz - dd)) / (2 * dd);
+        const double gx = (net.finalLocal(qx + dd, qz, true) - net.finalLocal(qx - dd, qz, true)) / (2 * dd);
+        const double gz = (net.finalLocal(qx, qz + dd, true) - net.finalLocal(qx, qz - dd, true)) / (2 * dd);
         const double nl = std::sqrt(gx * gx + 1 + gz * gz);
         double vx = 0, vz = 0;
         toView(qx, qz, vx, vz);
         const double a = std::fabs(w);
-        const float kind = a <= r.halfWidth + 1e-9 ? 0.f : 1.f;
+        const float kind = a <= r.halfWidth + 1e-9 ? 0.f : sm.wall ? 3.f : 1.f;
         Vertex& v = grid[size_t(i) * COLS + c];
         v.x = float(vx);
         v.y = float(y - datum + kLift);
@@ -924,6 +1753,81 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
         out.push_back(e);
         out.push_back(d);
       }
+    // bridge piers: square concrete columns straight down to the raw terrain
+    for (const RoadSegment::BridgePier& pier : r.piers) {
+      const double bot = pier.bottom - 0.4, top = pier.top - 0.05, hx = 0.65, hz = 0.65;
+      const double cs[4][2] = { { -hx, -hz }, { hx, -hz }, { hx, hz }, { -hx, hz } };
+      for (int k = 0; k < 4; k++) {
+        const int k2 = (k + 1) & 3;
+        const double x0 = pier.p.x + cs[k][0], z0 = pier.p.z + cs[k][1];
+        const double x1 = pier.p.x + cs[k2][0], z1 = pier.p.z + cs[k2][1];
+        const double ex = x1 - x0, ez = z1 - z0, el = std::max(1e-6, std::hypot(ex, ez));
+        const float nx = float(ez / el), nz = float(-ex / el);
+        const Vertex a = simple(x0, z0, bot, 4.f, nx, 0.f, nz);
+        const Vertex b = simple(x1, z1, bot, 4.f, nx, 0.f, nz);
+        const Vertex c = simple(x0, z0, top, 4.f, nx, 0.f, nz);
+        const Vertex d = simple(x1, z1, top, 4.f, nx, 0.f, nz);
+        quad(a, b, c, d);
+      }
+    }
+    // guardrails on high fills and bridges: a steel rail strip at each roadbed edge, plus posts every few samples
+    for (int i = 0; i + 1 < n; i++) {
+      const Sample& s0 = r.sample[size_t(i)];
+      const Sample& s1 = r.sample[size_t(i + 1)];
+      if (!(s0.rail && s1.rail)) continue;
+      for (int side = -1; side <= 1; side += 2) {
+        const double off = side * (r.halfWidth + 0.12);
+        const double x0 = s0.x + s0.nx * off, z0 = s0.z + s0.nz * off;
+        const double x1 = s1.x + s1.nx * off, z1 = s1.z + s1.nz * off;
+        const float nx = float(side * s0.nx), nz = float(side * s0.nz);
+        quad(simple(x0, z0, s0.h + 0.42, 6.f, nx, 0.f, nz), simple(x1, z1, s1.h + 0.42, 6.f, nx, 0.f, nz),
+             simple(x0, z0, s0.h + 0.80, 6.f, nx, 0.f, nz), simple(x1, z1, s1.h + 0.80, 6.f, nx, 0.f, nz));
+      }
+      if (i % 4 == 0) {
+        for (int side = -1; side <= 1; side += 2) {
+          const double off = side * (r.halfWidth + 0.12), ph = 0.08;
+          const double px = s0.x + s0.nx * off, pz = s0.z + s0.nz * off;
+          const double ax = s0.nz, az = -s0.nx;  // tangent
+          const Vertex a = simple(px - ax * ph, pz - az * ph, s0.h, 6.f, float(s0.nx), 0.f, float(s0.nz));
+          const Vertex b = simple(px + ax * ph, pz + az * ph, s0.h, 6.f, float(s0.nx), 0.f, float(s0.nz));
+          const Vertex c = simple(px - ax * ph, pz - az * ph, s0.h + 0.85, 6.f, float(s0.nx), 0.f, float(s0.nz));
+          const Vertex d = simple(px + ax * ph, pz + az * ph, s0.h + 0.85, 6.f, float(s0.nx), 0.f, float(s0.nz));
+          quad(a, b, c, d);
+        }
+      }
+    }
+    // tunnel lining: an inward-facing arched shell around the deck, only over contiguous tunnel samples
+    constexpr int ARCH = 7;
+    for (int i = 0; i + 1 < n; i++) {
+      const Sample& s0 = r.sample[size_t(i)];
+      const Sample& s1 = r.sample[size_t(i + 1)];
+      if (s0.mode != kSurfaceTunnel || s1.mode != kSurfaceTunnel) continue;
+      const double rad = r.halfWidth + 0.35;
+      for (int k = 0; k + 1 < ARCH; k++) {
+        const double t0 = 3.14159265358979323846 * k / (ARCH - 1), t1 = 3.14159265358979323846 * (k + 1) / (ARCH - 1);
+        const double w0 = rad * std::cos(t0), y0 = s0.h + rad * 0.9 * std::sin(t0);
+        const double w1 = rad * std::cos(t1), y1 = s0.h + rad * 0.9 * std::sin(t1);
+        const double w2 = rad * std::cos(t0), y2 = s1.h + rad * 0.9 * std::sin(t0);
+        const double w3 = rad * std::cos(t1), y3 = s1.h + rad * 0.9 * std::sin(t1);
+        const float nx0 = float(-std::cos(t0) * s0.nx), nz0 = float(-std::cos(t0) * s0.nz);
+        const float nx1 = float(-std::cos(t1) * s0.nx), nz1 = float(-std::cos(t1) * s0.nz);
+        const Vertex a = simple(s0.x + s0.nx * w0, s0.z + s0.nz * w0, y0, 5.f, nx0, float(-std::sin(t0)), nz0);
+        const Vertex b = simple(s0.x + s0.nx * w1, s0.z + s0.nz * w1, y1, 5.f, nx1, float(-std::sin(t1)), nz1);
+        const Vertex c = simple(s1.x + s1.nx * w2, s1.z + s1.nz * w2, y2, 5.f, nx0, float(-std::sin(t0)), nz0);
+        const Vertex d = simple(s1.x + s1.nx * w3, s1.z + s1.nz * w3, y3, 5.f, nx1, float(-std::sin(t1)), nz1);
+        quad(a, b, c, d);
+      }
+    }
+    // flat roadside lots: gravel pads flush with the road profile
+    for (const RoadSegment::Lot& lot : r.lots) {
+      const double cs = std::cos(lot.yaw), sn = std::sin(lot.yaw);
+      const double ax = lot.halfLen, az = lot.halfWid, y = lot.h + kLift;
+      const Vertex v0 = simple(lot.c.x - cs * ax - sn * az, lot.c.z - sn * ax + cs * az, y, 7.f, 0, 1, 0);
+      const Vertex v1 = simple(lot.c.x + cs * ax - sn * az, lot.c.z + sn * ax + cs * az, y, 7.f, 0, 1, 0);
+      const Vertex v2 = simple(lot.c.x - cs * ax + sn * az, lot.c.z - sn * ax - cs * az, y, 7.f, 0, 1, 0);
+      const Vertex v3 = simple(lot.c.x + cs * ax + sn * az, lot.c.z + sn * ax - cs * az, y, 7.f, 0, 1, 0);
+      quad(v0, v1, v2, v3);
+    }
   }
   // flat junction patches: fans at the shared node elevation. vRoad holds local pad coordinates (x, z), the pad header
   // record index and -2, so road.frag draws the node's marking rule procedurally from the pad record.
@@ -1015,7 +1919,7 @@ inline WheelTestResult wheelTest(const RoadNetwork& net, const std::vector<int>&
     tx = nz;
     tz = -nx;
   };
-  auto probe = [&](double px, double pz) { return net.finalLocal(px, pz); };
+  auto probe = [&](double px, double pz) { return net.finalLocal(px, pz, true); };
   double prevGrade = 0;
   bool havePrev = false;
   res.ok = true;
@@ -1111,7 +2015,7 @@ struct Vehicle {
     yVel = pitchVel = rollVel = 0;
     double wx[4], wz[4];
     corners(wx, wz);
-    for (int i = 0; i < 4; i++) ground[i] = net.finalLocal(wx[i], wz[i]);
+    for (int i = 0; i < 4; i++) ground[i] = net.finalLocal(wx[i], wz[i], true);
     const double front = ground[0] + ground[1], rear = ground[2] + ground[3], left = ground[0] + ground[2],
                  right = ground[1] + ground[3];
     grade = (front - rear) / (2 * wheelbase);
@@ -1145,7 +2049,7 @@ struct Vehicle {
     double force[4];
     for (int i = 0; i < 4; i++) {
       const double prev = comp[i];
-      ground[i] = net.finalLocal(wx[i], wz[i]);
+      ground[i] = net.finalLocal(wx[i], wz[i], true);
       comp[i] = restLen - (y + pitch * dx[i] + roll * dz[i] - ground[i]);
       compVel[i] = (comp[i] - prev) / h;
       double f = 0;
@@ -1312,6 +2216,427 @@ inline VehicleInput followRoute(const Route& route, Vehicle& car, double cruise 
   return in;
 }
 
+// ---- lane graph and autonomous vehicles: one signed lane offset per directed segment edge, smooth connectors across the
+// junction pad, and a pure-pursuit driver that uses the same four-raycast wheel model as followRoute ----
+struct LaneEdge {
+  int seg = -1;
+  bool forward = true;
+  double w = 0;  // signed lateral offset in the segment's own (+left) frame
+};
+
+struct LaneConnector {
+  int fromEdge = -1, toEdge = -1, node = -1;
+  std::vector<V2> pts;
+  double length = 0;
+};
+
+struct LaneGraph {
+  bool rightHand = true;
+  std::vector<LaneEdge> edges;
+  std::vector<LaneConnector> connectors;
+
+  bool build(const RoadNetwork& net, double laneFrac = 0.5, bool rh = true) {
+    rightHand = rh;
+    edges.clear();
+    connectors.clear();
+    for (size_t i = 0; i < net.segs.size(); i++) {
+      const RoadSegment& sg = net.segs[i];
+      if (sg.sample.size() < 2) continue;
+      const double w = std::max(0.5, sg.halfWidth * laneFrac);
+      // right-hand traffic keeps right: forward lane is on -left, backward lane on +left
+      edges.push_back({ int(i), true, rh ? -w : w });
+      edges.push_back({ int(i), false, rh ? w : -w });
+    }
+    auto nodeAt = [&](const LaneEdge& e) { const RoadSegment& sg = net.segs[size_t(e.seg)]; return e.forward ? sg.node1 : sg.node0; };
+    auto startNode = [&](const LaneEdge& e) { const RoadSegment& sg = net.segs[size_t(e.seg)]; return e.forward ? sg.node0 : sg.node1; };
+    auto travelDir = [&](const LaneEdge& e, bool atEnd) {
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const int n = int(sg.sample.size());
+      V2 d = atEnd ? V2{ sg.sample[size_t(n - 1)].x - sg.sample[size_t(n - 2)].x,
+                         sg.sample[size_t(n - 1)].z - sg.sample[size_t(n - 2)].z }
+                   : V2{ sg.sample[1].x - sg.sample[0].x, sg.sample[1].z - sg.sample[0].z };
+      const double l = len2(d);
+      if (l > 1e-12) d = d * (1 / l);
+      if (!e.forward) d = d * -1;
+      return d;
+    };
+    auto edgeEndPoint = [&](const LaneEdge& e) {
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const Sample& sm = e.forward ? sg.sample.back() : sg.sample.front();
+      return V2{ sm.x + sm.nx * e.w, sm.z + sm.nz * e.w };
+    };
+    auto edgeStartPoint = [&](const LaneEdge& e) {
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const Sample& sm = e.forward ? sg.sample.front() : sg.sample.back();
+      return V2{ sm.x + sm.nx * e.w, sm.z + sm.nz * e.w };
+    };
+    for (size_t fi = 0; fi < edges.size(); fi++) {
+      for (size_t ti = 0; ti < edges.size(); ti++) {
+        const LaneEdge& a = edges[fi];
+        const LaneEdge& b = edges[ti];
+        if (nodeAt(a) != startNode(b) || nodeAt(a) < 0) continue;
+        const int node = nodeAt(a);
+        if (a.seg == b.seg) {  // U-turn only when the node has no other outgoing edge
+          bool other = false;
+          for (const LaneEdge& e : edges)
+            if (startNode(e) == node && e.seg != a.seg) other = true;
+          if (other) continue;
+        }
+        const V2 p0 = edgeEndPoint(a), p3 = edgeStartPoint(b);
+        const V2 t0 = travelDir(a, true), t3 = travelDir(b, false);
+        const double d = len2(p3 - p0);
+        if (d < 0.05) continue;
+        const V2 p1 = p0 + t0 * (d / 3.0), p2 = p3 - t3 * (d / 3.0);
+        LaneConnector c;
+        c.fromEdge = int(fi);
+        c.toEdge = int(ti);
+        c.node = node;
+        constexpr int STEPS = 10;
+        V2 prev = p0;
+        c.pts.push_back(p0);
+        for (int k = 1; k <= STEPS; k++) {
+          const double t = k / double(STEPS), u = 1 - t;
+          const V2 p = p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t);
+          c.length += len2(p - prev);
+          prev = p;
+          c.pts.push_back(p);
+        }
+        connectors.push_back(std::move(c));
+      }
+    }
+    return !edges.empty();
+  }
+};
+
+struct LaneSample {
+  double x = 0, z = 0, y = 0, tx = 1, tz = 0;
+};
+
+// a sampled lane path through edges and connectors, with cumulative length and the arc distance of every junction stop bar
+struct LanePath {
+  std::vector<LaneSample> samples;
+  std::vector<double> cum;
+  std::vector<double> stops;
+  std::vector<int> edgeOrder;
+  double length = 0;
+  bool stopAtEnd = true;
+
+  bool empty() const { return samples.size() < 2; }
+
+  bool build(const RoadNetwork& net, const LaneGraph& graph, int startEdge, int maxEdges = 4, int turnBias = 0) {
+    samples.clear();
+    cum.clear();
+    stops.clear();
+    edgeOrder.clear();
+    length = 0;
+    if (startEdge < 0 || startEdge >= int(graph.edges.size()) || maxEdges <= 0) return false;
+    auto append = [&](const LaneSample& p) {
+      if (!samples.empty()) {
+        const LaneSample& q = samples.back();
+        length += std::hypot(p.x - q.x, p.z - q.z);
+      }
+      samples.push_back(p);
+      cum.push_back(length);
+    };
+    auto edgePose = [&](const LaneEdge& e, double dist, LaneSample& out) {
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const double s = e.forward ? dist : sg.length - dist;
+      const double fi = std::clamp(s / sg.ds, 0.0, double(sg.sample.size() - 1));
+      const int i = std::min(int(fi), int(sg.sample.size()) - 2);
+      const double f = fi - i;
+      const Sample& a = sg.sample[size_t(i)];
+      const Sample& b = sg.sample[size_t(i + 1)];
+      double nx = a.nx + (b.nx - a.nx) * f, nz = a.nz + (b.nz - a.nz) * f;
+      const double nl = std::hypot(nx, nz);
+      if (nl > 1e-12) { nx /= nl; nz /= nl; }
+      double tx = nz, tz = -nx;
+      if (!e.forward) { tx = -tx; tz = -tz; }
+      const double fx = a.nx + (b.nx - a.nx) * f, fz = a.nz + (b.nz - a.nz) * f;
+      out.x = a.x + (b.x - a.x) * f + fx * e.w;
+      out.z = a.z + (b.z - a.z) * f + fz * e.w;
+      out.y = a.h + (b.h - a.h) * f;
+      out.tx = tx;
+      out.tz = tz;
+    };
+    auto startPoint = [&](int edge) {
+      const LaneEdge& e = graph.edges[size_t(edge)];
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const Sample& sm = e.forward ? sg.sample.front() : sg.sample.back();
+      return V2{ sm.x + sm.nx * e.w, sm.z + sm.nz * e.w };
+    };
+    auto endPoint = [&](int edge) {
+      const LaneEdge& e = graph.edges[size_t(edge)];
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const Sample& sm = e.forward ? sg.sample.back() : sg.sample.front();
+      return V2{ sm.x + sm.nx * e.w, sm.z + sm.nz * e.w };
+    };
+    auto endNode = [&](int edge) {
+      const LaneEdge& e = graph.edges[size_t(edge)];
+      return e.forward ? net.segs[size_t(e.seg)].node1 : net.segs[size_t(e.seg)].node0;
+    };
+    auto startNode = [&](int edge) {
+      const LaneEdge& e = graph.edges[size_t(edge)];
+      return e.forward ? net.segs[size_t(e.seg)].node0 : net.segs[size_t(e.seg)].node1;
+    };
+    auto dirAt = [&](int edge, bool atEnd) {
+      const LaneEdge& e = graph.edges[size_t(edge)];
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const int n = int(sg.sample.size());
+      V2 d = atEnd ? V2{ sg.sample[size_t(n - 1)].x - sg.sample[size_t(n - 2)].x,
+                         sg.sample[size_t(n - 1)].z - sg.sample[size_t(n - 2)].z }
+                   : V2{ sg.sample[1].x - sg.sample[0].x, sg.sample[1].z - sg.sample[0].z };
+      const double l = len2(d);
+      if (l > 1e-12) d = d * (1 / l);
+      if (!e.forward) d = d * -1;
+      return d;
+    };
+    int cur = startEdge;
+    for (int step = 0; step < maxEdges; step++) {
+      const LaneEdge& e = graph.edges[size_t(cur)];
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      edgeOrder.push_back(cur);
+      const int n = std::max(2, int(std::ceil(sg.length / 1.0)));
+      for (int k = 0; k <= n; k++) {
+        if (step > 0 && k == 0) continue;  // the connector already ends at this edge start
+        LaneSample p;
+        edgePose(e, sg.length * k / double(n), p);
+        append(p);
+      }
+      // stop bar near the end of this segment (before the junction pad)
+      stops.push_back(std::max(0.0, length - 2.0));
+      const int node = endNode(cur);
+      if (node < 0) break;
+      // choose the next outgoing edge
+      int best = -1;
+      double bestScore = -1e300;
+      const V2 tin = dirAt(cur, true);
+      for (int cand = 0; cand < int(graph.edges.size()); cand++) {
+        if (startNode(cand) != node) continue;
+        if (cand == cur) continue;
+        if (graph.edges[size_t(cand)].seg == e.seg) continue;
+        const V2 tout = dirAt(cand, false);
+        const double dp = dot2(tin, tout), cr = cross2(tin, tout);
+        const double score = dp - double(turnBias) * 0.6 * cr;
+        if (score > bestScore) { bestScore = score; best = cand; }
+      }
+      if (best < 0) break;
+      // smooth connector across the pad
+      const LaneConnector* conn = nullptr;
+      for (const LaneConnector& c : graph.connectors)
+        if (c.fromEdge == cur && c.toEdge == best) { conn = &c; break; }
+      if (conn != nullptr) {
+        const LaneSample& prev = samples.back();
+        const double y0 = prev.y, y1 = net.nodes[size_t(node)].h;
+        for (size_t k = 1; k < conn->pts.size(); k++) {
+          LaneSample p;
+          p.x = conn->pts[k].x;
+          p.z = conn->pts[k].z;
+          p.y = y0 + (y1 - y0) * (double(k) / double(conn->pts.size() - 1));
+          p.tx = conn->pts[k].x - conn->pts[k - 1].x;
+          p.tz = conn->pts[k].z - conn->pts[k - 1].z;
+          const double l = std::hypot(p.tx, p.tz);
+          if (l > 1e-12) { p.tx /= l; p.tz /= l; }
+          append(p);
+        }
+      } else {
+        // straight patch across the node when the connector is missing
+        const V2 p0 = endPoint(cur), p3 = startPoint(best);
+        LaneSample p;
+        p.x = p3.x; p.z = p3.z; p.y = net.nodes[size_t(node)].h;
+        p.tx = tin.x; p.tz = tin.z;
+        append(p);
+        (void)p0;
+      }
+      cur = best;
+    }
+    // the last edge stops before the path end; drop its stop bar there because the end stop already covers it
+    while (!stops.empty() && length - stops.back() < kEndStop + 2.5) stops.pop_back();
+    return samples.size() >= 2;
+  }
+
+  void pointAt(double dist, double& x, double& z, double& tx, double& tz, double& nx, double& nz) const {
+    x = z = tx = tz = nx = nz = 0;
+    if (samples.size() < 2) return;
+    dist = std::clamp(dist, 0.0, length);
+    auto it = std::lower_bound(cum.begin(), cum.end(), dist);
+    size_t i = size_t(it - cum.begin());
+    if (i == 0) i = 0;
+    else if (i >= cum.size()) i = cum.size() - 1;
+    const size_t j = std::min(i, samples.size() - 2);
+    const double seg = std::max(1e-9, cum[j + 1] - cum[j]);
+    const double f = std::clamp((dist - cum[j]) / seg, 0.0, 1.0);
+    const LaneSample& a = samples[j];
+    const LaneSample& b = samples[j + 1];
+    x = a.x + (b.x - a.x) * f;
+    z = a.z + (b.z - a.z) * f;
+    tx = a.tx + (b.tx - a.tx) * f;
+    tz = a.tz + (b.tz - a.tz) * f;
+    const double l = std::hypot(tx, tz);
+    if (l > 1e-12) { tx /= l; tz /= l; }
+    nx = -tz;
+    nz = tx;
+  }
+
+  double nearest(double qx, double qz, double& outDist) const {
+    double best = 1e300, bestS = 0;
+    for (size_t i = 0; i + 1 < samples.size(); i++) {
+      const LaneSample& a = samples[i];
+      const LaneSample& b = samples[i + 1];
+      const double dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+      const double t = l2 > 1e-12 ? std::clamp(((qx - a.x) * dx + (qz - a.z) * dz) / l2, 0.0, 1.0) : 0.0;
+      const double px = a.x + dx * t, pz = a.z + dz * t;
+      const double d2 = (qx - px) * (qx - px) + (qz - pz) * (qz - pz);
+      if (d2 < best) {
+        best = d2;
+        bestS = cum[i] + (cum[i + 1] - cum[i]) * t;
+      }
+    }
+    outDist = best < 1e299 ? std::sqrt(best) : 1e300;
+    return bestS;
+  }
+};
+
+// lane driver state: current path distance, next stop bar and remaining stop time
+struct LaneDriver {
+  double s = 0, wait = 0;
+  std::size_t stopIndex = 0;
+  bool holding = false;
+};
+
+inline VehicleInput driveLane(const LanePath& path, Vehicle& car, LaneDriver& d, double dt, double cruise = 8.0,
+                              bool stopBars = true) {
+  VehicleInput in;
+  if (path.empty()) return in;
+  double offset = 0;
+  d.s = path.nearest(car.x, car.z, offset);
+  if (stopBars && d.stopIndex < path.stops.size()) {
+    const double stopAt = path.stops[d.stopIndex];
+    if (!d.holding && d.s >= stopAt - 1.5 && d.s <= stopAt + 1.0 && car.v < 0.4) {
+      d.holding = true;
+      d.wait = 0;
+    }
+    if (d.holding) {
+      d.wait += dt;
+      if (d.wait >= 1.2) {
+        d.holding = false;
+        d.stopIndex++;
+      }
+    }
+  }
+  const double look = std::clamp(3.0 + 0.5 * car.v, 3.5, 12.0);
+  double x = 0, z = 0, tx = 0, tz = 0, nx = 0, nz = 0;
+  path.pointAt(d.s + look, x, z, tx, tz, nx, nz);
+  const double fx = std::cos(car.yaw), fz = std::sin(car.yaw), lx = -fz, lz = fx;
+  const double dx = x - car.x, dz = z - car.z;
+  const double ahead = dx * fx + dz * fz, left = dx * lx + dz * lz;
+  const double dist2 = std::max(1e-6, ahead * ahead + left * left);
+  const double steerAngle = std::atan2(2.0 * car.wheelbase * left, dist2);
+  in.steer = std::clamp(steerAngle / std::max(1e-6, car.steerLimit()), -1.0, 1.0);
+  if (d.holding) {
+    in.throttle = 0;
+    in.brake = 1;
+    return in;
+  }
+  const double latComfort = 3.0, brakeComfort = 3.5;
+  double vTarget = cruise;
+  for (double dd = -2.0; dd <= 35.0; dd += 3.0) {
+    double ax = 0, az = 0, atx = 0, atz = 0, anx = 0, anz = 0, bx = 0, bz = 0, btx = 0, btz = 0, bnx = 0, bnz = 0;
+    path.pointAt(d.s + dd, ax, az, atx, atz, anx, anz);
+    path.pointAt(d.s + dd + 4.0, bx, bz, btx, btz, bnx, bnz);
+    const double turn = std::fabs(std::atan2(atx * btz - atz * btx, atx * btx + atz * btz));
+    if (turn > 1e-4) {
+      const double vBend = std::sqrt(latComfort * 4.0 / turn);
+      vTarget = std::min(vTarget, std::sqrt(vBend * vBend + 2.0 * brakeComfort * std::max(0.0, dd - 1.0)));
+    }
+  }
+  if (stopBars && d.stopIndex < path.stops.size()) {
+    const double remStop = path.stops[d.stopIndex] - d.s - 0.3;
+    if (remStop > -0.8) vTarget = std::min(vTarget, std::sqrt(2.0 * brakeComfort * std::max(0.0, remStop)));
+  }
+  const double remaining = std::max(0.0, path.length - d.s - kEndStop);
+  vTarget = std::min(vTarget, std::sqrt(2.0 * brakeComfort * remaining));
+  const double steerNow = std::fabs(in.steer) * car.steerLimit();
+  if (steerNow > 1e-3) vTarget = std::min(vTarget, std::sqrt(latComfort * car.wheelbase / std::tan(steerNow)));
+  if (vTarget < 0.05 && car.v < 0.4) {
+    in.throttle = 0;
+    in.brake = 1;
+  } else if (car.v < vTarget - 0.15) {
+    in.throttle = std::clamp(0.15 + (vTarget - car.v) * 0.35, 0.0, 1.0);
+  } else if (car.v > vTarget + 0.1) {
+    in.brake = std::clamp((car.v - vTarget) * 0.8, 0.0, 1.0);
+  } else {
+    in.throttle = 0.12;
+  }
+  return in;
+}
+
+struct TrafficCar {
+  Vehicle car;
+  LanePath path;
+  LaneDriver driver;
+  double cruise = 8.0;
+  bool stopBars = true;
+  bool active = false;
+};
+
+inline bool spawnLaneCar(const RoadNetwork& net, const LaneGraph& graph, int startEdge, TrafficCar& tc,
+                         double cruise = 8.0, int maxEdges = 4, int turnBias = 0, bool stopBars = true) {
+  tc.cruise = cruise;
+  tc.stopBars = stopBars;
+  tc.driver = LaneDriver();
+  tc.active = tc.path.build(net, graph, startEdge, maxEdges, turnBias);
+  if (!tc.active) return false;
+  double x = 0, z = 0, tx = 0, tz = 0, nx = 0, nz = 0;
+  const double startS = std::min(3.5, std::max(0.0, tc.path.length * 0.25));
+  tc.path.pointAt(startS, x, z, tx, tz, nx, nz);
+  tc.driver.s = startS;
+  tc.car.place(net, x, z, std::atan2(tz, tx), 0.0);
+  return true;
+}
+
+inline void stepLaneCar(const RoadNetwork& net, TrafficCar& tc, double dt) {
+  if (!tc.active || tc.path.empty() || !(dt > 0)) return;
+  const VehicleInput in = driveLane(tc.path, tc.car, tc.driver, dt, tc.cruise, tc.stopBars);
+  tc.car.step(net, dt, in);
+}
+
+struct LaneTestResult {
+  bool ok = false, finished = false, stoppedAtBar = false;
+  double time = 0, reached = 0, maxOffset = 0, stopSpeed = 0, maxSpeed = 0;
+  int frames = 0, edges = 0;
+};
+
+inline LaneTestResult laneTest(const RoadNetwork& net, const LaneGraph& graph, int startEdge, double cruise = 8.0,
+                               int maxEdges = 4, int turnBias = 0, bool stopBars = true) {
+  LaneTestResult res;
+  TrafficCar tc;
+  if (!spawnLaneCar(net, graph, startEdge, tc, cruise, maxEdges, turnBias, stopBars)) return res;
+  res.edges = int(tc.path.edgeOrder.size());
+  const double dt = 1.0 / 60.0;
+  while (res.time < 140.0) {
+    stepLaneCar(net, tc, dt);
+    res.time += dt;
+    res.frames++;
+    double off = 0;
+    const double s = tc.path.nearest(tc.car.x, tc.car.z, off);
+    res.maxOffset = std::max(res.maxOffset, off);
+    res.maxSpeed = std::max(res.maxSpeed, tc.car.v);
+    if (stopBars) {
+      for (double st : tc.path.stops) {
+        if (std::fabs(s - st) < 1.2 && tc.car.v < 0.2) res.stoppedAtBar = true;
+      }
+      if (tc.driver.stopIndex >= tc.path.stops.size() && tc.path.length - s < kEndStop + 1.5 && tc.car.v < 0.1) break;
+    } else if (tc.path.length - s < kEndStop + 1.0 && tc.car.v < 0.1) {
+      break;
+    }
+  }
+  res.reached = tc.driver.s;
+  res.stopSpeed = tc.car.v;
+  res.finished = tc.driver.s >= tc.path.length - kEndStop - 3.0 && tc.car.v < 0.25;
+  res.ok = res.finished && res.maxOffset < 1.0 && res.maxSpeed <= cruise + 3.0 && (!stopBars || res.stoppedAtBar);
+  return res;
+}
+
 // ---- driven test: the car follows the route through followRoute and reports how the suspension, crests and junctions went ----
 struct VehicleTestResult {
   bool ok = false, finished = false;
@@ -1342,7 +2667,7 @@ inline VehicleTestResult vehicleTest(const RoadNetwork& net, const std::vector<i
   auto heightAt = [&](double d) {
     double x = 0, z = 0, tx = 0, tz = 0, nx = 0, nz = 0;
     route.pointAt(d, x, z, tx, tz, nx, nz);
-    return net.finalLocal(x, z);
+    return net.finalLocal(x, z, true);
   };
   // sharpest grade crest: the largest drop of the road grade from before a point to after it
   double bestDrop = 0;
