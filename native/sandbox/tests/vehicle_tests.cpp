@@ -44,8 +44,8 @@ vh::Vec3 anchorUp(const sandbox::PlanetAnchor& a) { return vh::normalized(vh::Ve
 class SphereQuery final : public vh::VehicleSurfaceQuery {
  public:
   explicit SphereQuery(double radius = 600000.0, double ground = 0.0, double mu = 0.9, double sink = 0.0,
-                       double rolling = 0.02)
-      : radius_(radius), ground_(ground), mu_(mu), sink_(sink), rolling_(rolling) {}
+                       double rolling = 0.02, double normalTiltRad = 0.0)
+      : radius_(radius), ground_(ground), mu_(mu), sink_(sink), rolling_(rolling), normalTiltRad_(normalTiltRad) {}
 
   double planetRadius() const override { return radius_; }
 
@@ -68,6 +68,11 @@ class SphereQuery final : public vh::VehicleSurfaceQuery {
     hit.distance = t;
     hit.height = ground_;
     hit.normal = p / r;
+    if (normalTiltRad_ != 0.0) {
+      const double ct = std::cos(normalTiltRad_), st = std::sin(normalTiltRad_);
+      const vh::Vec3 radial = p / r;
+      hit.normal = vh::normalized(vh::Vec3{ radial.x, radial.y * ct - radial.z * st, radial.y * st + radial.z * ct });
+    }
     hit.friction = mu_;
     hit.sink = sink_;
     hit.rollingResistance = rolling_;
@@ -76,8 +81,22 @@ class SphereQuery final : public vh::VehicleSurfaceQuery {
   }
 
  private:
-  double radius_, ground_, mu_, sink_, rolling_;
+  double radius_, ground_, mu_, sink_, rolling_, normalTiltRad_;
 };
+
+struct LaneCircle {
+  double radius = 600000.0;
+};
+
+vh::LanePose circleLanePose(double sMeters, void* userData) {
+  const LaneCircle& lane = *static_cast<const LaneCircle*>(userData);
+  const double theta = sMeters / lane.radius;
+  vh::LanePose pose;
+  pose.pointPlanetM = { lane.radius * std::sin(theta), 0.0, lane.radius * std::cos(theta) };
+  pose.tangentPlanet = { std::cos(theta), 0.0, -std::sin(theta) };
+  pose.upPlanet = { std::sin(theta), 0.0, std::cos(theta) };
+  return pose;
+}
 
 double staticHeightAboveGround(const vh::VehicleSpec& spec, double gravity) {
   const size_t n = spec.wheels.size();
@@ -239,6 +258,99 @@ void testSuspensionDampingAndAntiRoll() {
   check(diffWithBar > diffNoBar + 10.0, "anti-roll transfer raises the load on the compressed side");
   check(withBar.lastForces().torqueLocal.x < noBar.lastForces().torqueLocal.x - 10.0,
         "anti-roll adds a restoring roll torque toward the unloaded side");
+}
+
+void testVehicleCoreFixes() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::VehicleControlInput held;
+  held.brake = 1.0;
+
+  // Anti-roll transfer cannot make a wheel normal load negative.
+  {
+    vh::VehicleSpec s = spec;
+    s.chassis.antiRollK = 1.0e8;
+    const vh::Quat rolled = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.08), level);
+    vh::Vehicle v = placedCar(s, rest, rolled, g);
+    v.substep(held, SphereQuery(), g, dt);
+    bool finiteNonNegative = true;
+    for (const vh::WheelContact& c : v.contacts()) {
+      if (!std::isfinite(c.normalForce) || c.normalForce < 0.0) finiteNonNegative = false;
+    }
+    check(finiteNonNegative && v.contacts()[1].normalForce < 1e-6,
+          "clamped anti-roll transfer keeps wheel normal loads non-negative");
+  }
+
+  // Suspension normal force scales by max(0, dot(chassisUp, hitNormal)).
+  {
+    const double tilt = 60.0 * 3.14159265358979323846 / 180.0;
+    SphereQuery flat(600000.0, 0.0, 0.9, 0.0, 0.02, 0.0);
+    SphereQuery tilted(600000.0, 0.0, 0.9, 0.0, 0.02, tilt);
+    vh::Vehicle onFlat = placedCar(spec, rest, level, g);
+    vh::Vehicle onTilt = placedCar(spec, rest, level, g);
+    onFlat.substep(held, flat, g, dt);
+    onTilt.substep(held, tilted, g, dt);
+    check(near(onTilt.contacts()[0].normalForce, onFlat.contacts()[0].normalForce * std::cos(tilt), 1.0) &&
+              onTilt.contacts()[0].normalForce < onFlat.contacts()[0].normalForce * 0.6,
+          "suspension normal force scales by the chassis-up and hit-normal support cosine");
+  }
+
+  // Low-speed tyre relaxation keeps first-step lateral slip force small instead of jumping to full grip.
+  {
+    vh::Vehicle v = placedCar(spec, rest, level, g);
+    v.setVelocityLocal({ 0.0, 1.0, 0.0 });
+    vh::VehicleControlInput in;
+    in.throttle = 0.2;
+    v.substep(in, SphereQuery(600000.0, 0.0, 0.95), g, dt);
+    bool relaxed = true;
+    for (const vh::WheelContact& c : v.contacts()) {
+      if (!c.grounded || !(c.lateralForce < 0.0) || !std::isfinite(c.lateralForce)) relaxed = false;
+      if (std::fabs(c.lateralForce) > 0.25 * 0.95 * c.normalForce) relaxed = false;
+    }
+    check(relaxed, "low-speed tyre relaxation eases lateral force toward steady grip");
+  }
+
+  // Static friction holds a sliding vehicle below 1.5 m/s, but not above it.
+  {
+    SphereQuery grip(600000.0, 0.0, 0.95);
+    vh::Vehicle slow = placedCar(spec, rest, level, g);
+    slow.setVelocityLocal({ 1.0, 0.0, 0.0 });
+    vh::VehicleControlInput coast;
+    for (int i = 0; i < 120; i++) slow.substep(coast, grip, g, dt);
+    check(std::fabs(slow.state().velocityLocal.x) < 0.02,
+          "static friction hold stops sub-1.5 m/s creep");
+    vh::Vehicle faster = placedCar(spec, rest, level, g);
+    faster.setVelocityLocal({ 2.0, 0.0, 0.0 });
+    faster.substep(coast, grip, g, dt);
+    check(faster.state().velocityLocal.x > 1.5, "speeds above 1.5 m/s are not held by static friction");
+  }
+}
+
+void testKinematicAlongLane() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double R = 600000.0;
+  SphereQuery surface(R);
+  vh::Vehicle v(spec);
+  v.reset(makeAnchor(0, 0, 1, 0.0), vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 }), 9, 3);
+  LaneCircle lane{ R };
+  double s = 0.0;
+  const double newS = vh::stepKinematicAlongLane(v, surface, s, 12.0, 0.5, &circleLanePose, &lane);
+  const double theta = 6.0 / R;
+  const vh::Vec3 up{ std::sin(theta), 0.0, std::cos(theta) };
+  const vh::Vec3 forward{ std::cos(theta), 0.0, -std::sin(theta) };
+  check(near(newS, 6.0, 1e-12) && near(s, 6.0, 1e-12) && near(v.state().velocityLocal.x, 12.0, 1e-12),
+        "stepKinematicAlongLane advances arc length and body velocity");
+  check(near(v.state().anchor.nx, up.x, 1e-9) && near(v.state().anchor.nz, up.z, 1e-9) &&
+            near(v.state().anchor.height, 0.0, 1e-6),
+        "stepKinematicAlongLane places the double planet anchor on the lane");
+  check(vh::dot(vh::rotate(v.state().orientation, { 0, 0, 1 }), up) > 1.0 - 1e-9 &&
+            vh::dot(vh::rotate(v.state().orientation, { 1, 0, 0 }), forward) > 1.0 - 1e-9,
+        "stepKinematicAlongLane aligns the vehicle up and forward with the lane");
+  const double before = s;
+  vh::stepKinematicAlongLane(v, surface, s, 12.0, 0.0, &circleLanePose, &lane);
+  check(s == before, "stepKinematicAlongLane ignores an invalid time step");
 }
 
 void testSteeringRateAckermannAndSpeedSensitivity() {
@@ -572,6 +684,8 @@ int main() {
   testOrientationAndTangentFrame();
   testSixWheelContact();
   testSuspensionDampingAndAntiRoll();
+  testVehicleCoreFixes();
+  testKinematicAlongLane();
   testSteeringRateAckermannAndSpeedSensitivity();
   testGripRollingResistanceAndBrakeClamp();
   testDrivetrainReverseAndAutomaticHysteresis();

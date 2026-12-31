@@ -199,6 +199,8 @@ void Vehicle::rebuildContactStorage() {
   wheelAngularSpeed_.assign(n, 0.0);
   prevCompression_.assign(n, 0.0);
   prevCompressionValid_.assign(n, 0);
+  relaxedSlipLong_.assign(n, 0.0);
+  relaxedSlipLat_.assign(n, 0.0);
 }
 
 void Vehicle::reset(const PlanetAnchor& anchor, const Quat& orientation, uint64_t id, int body) {
@@ -461,9 +463,11 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     comp[i] = x;
     compSpeed[i] = vc;
     const double damper = vc >= 0.0 ? w.damperBump : w.damperRebound;
-    const double fn = std::max(0.0, w.springK * x + damper * vc);
-    springN[i] = fn;
     const Vec3 normal = lengthOf(hit.normal) > 1e-9 ? normalized(hit.normal) : n;
+    // A steep wall hit cannot push along the chassis up axis; scale the suspension load by the support cosine.
+    const double support = std::max(0.0, dot(bodyUp, normal));
+    const double fn = std::max(0.0, w.springK * x + damper * vc) * support;
+    springN[i] = fn;
     contactNormals[i] = normal;
     contactPoints[i] = hardpointWorld + down * hit.distance;
     wc.grounded = true;
@@ -486,7 +490,10 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
       if (std::fabs(a.hardpointLocal.x - b.hardpointLocal.x) > 0.25) continue;
       if (a.hardpointLocal.y * b.hardpointLocal.y >= 0.0) continue;
       paired[i] = paired[j] = 1;
-      const double transfer = spec_.chassis.antiRollK * (comp[i] - comp[j]);
+      double transfer = spec_.chassis.antiRollK * (comp[i] - comp[j]);
+      // Clamp the transfer to the load available on the unloading wheel so normal force never goes negative.
+      if (transfer > 0.0) transfer = std::min(transfer, std::max(0.0, contacts_[j].normalForce));
+      else transfer = std::max(transfer, -std::max(0.0, contacts_[i].normalForce));
       if (std::fabs(transfer) > 0.0) {
         const Vec3 fi = bodyUp * transfer;
         totalForce += fi + (-fi);  // net force cancels; torque resolves the roll
@@ -518,8 +525,17 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     const double slipRatio = (wheelAngularSpeed_[i] * w.radius - vLong) / denom;
     const double tanAlpha = vLat / denom;
     const double peakLong = 0.12, peakLat = 0.14;
-    double sx = std::clamp(slipRatio / peakLong, -1.0, 1.0);
-    double sy = std::clamp(-tanAlpha / peakLat, -1.0, 1.0);
+    double targetSx = std::clamp(slipRatio / peakLong, -1.0, 1.0);
+    double targetSy = std::clamp(-tanAlpha / peakLat, -1.0, 1.0);
+    const double targetMag = std::hypot(targetSx, targetSy);
+    if (targetMag > 1.0) { targetSx /= targetMag; targetSy /= targetMag; }
+    // Low-speed tyre relaxation: blend slip toward the steady slip over roughly one relaxation length.
+    const double relaxSpeed = std::max(std::hypot(vLong, vLat), std::fabs(wheelAngularSpeed_[i] * w.radius));
+    const double relaxAlpha = std::clamp(dt * relaxSpeed / TyreRelaxationLengthM, 0.0, 1.0);
+    relaxedSlipLong_[i] += (targetSx - relaxedSlipLong_[i]) * relaxAlpha;
+    relaxedSlipLat_[i] += (targetSy - relaxedSlipLat_[i]) * relaxAlpha;
+    double sx = relaxedSlipLong_[i];
+    double sy = relaxedSlipLat_[i];
     const double mag = std::hypot(sx, sy);
     if (mag > 1.0) { sx /= mag; sy /= mag; }
     const double mu = std::clamp(hits[i].friction, 0.0, 2.0);
@@ -599,6 +615,30 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
   double rpm = omegaEngine * 60.0 / (2.0 * 3.14159265358979323846);
   engineRpm_ = std::clamp(rpm, idle, redline);
 
+  // Static friction hold below 1.5 m/s: cancel tangential creep when the tyres have enough grip.
+  const Vec3 horizontalVelocity = worldVelocity - n * dot(worldVelocity, n);
+  const bool noPedals = in.throttle < 0.05 && in.brake < 0.05 && in.handbrake < 0.05;
+  if (noPedals && lengthOf(horizontalVelocity) < LowSpeedTyreMps) {
+    double staticCapacity = 0.0;
+    for (size_t i = 0; i < nWheels; i++) {
+      if (!contacts_[i].grounded || !(springN[i] > 0.0)) continue;
+      staticCapacity += std::clamp(hits[i].friction, 0.0, 2.0) * springN[i];
+    }
+    if (staticCapacity > 0.0) {
+      const Vec3 horizontalForce = totalForce - n * dot(totalForce, n);
+      const Vec3 required = -(horizontalVelocity * (mass / dt) + horizontalForce);
+      const double requiredMag = lengthOf(required);
+      if (requiredMag > 1e-12) {
+        const bool fullHold = requiredMag <= staticCapacity;
+        totalForce += fullHold ? required : required * (staticCapacity / requiredMag);
+        if (fullHold) {
+          std::fill(wheelAngularSpeed_.begin(), wheelAngularSpeed_.end(), 0.0);
+          for (WheelContact& c : contacts_) c.wheelAngularSpeed = 0.0;
+        }
+      }
+    }
+  }
+
   // Integrate the rigid chassis in body-local linear and angular coordinates.
   const Vec3 forceBody = rotate(conjugate(q), totalForce);
   const Vec3 torqueBody = rotate(conjugate(q), totalTorque);
@@ -657,6 +697,51 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     return lastForces_;
   }
   return lastForces_;
+}
+
+double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,
+                              double dt, LanePoseFn sampleLane, void* userData) {
+  if (sampleLane == nullptr || !std::isfinite(sMeters) || !std::isfinite(speedMps) || !std::isfinite(dt) || !(dt > 0.0))
+    return sMeters;
+  const double radius = surface.planetRadius();
+  if (!(radius > 0.0) || !std::isfinite(radius)) return sMeters;
+  const double nextS = sMeters + speedMps * dt;
+  const LanePose pose = sampleLane(nextS, userData);
+  if (!std::isfinite(pose.pointPlanetM.x) || !std::isfinite(pose.pointPlanetM.y) ||
+      !std::isfinite(pose.pointPlanetM.z))
+    return sMeters;
+  const double r = lengthOf(pose.pointPlanetM);
+  if (!(r > 1e-9) || !std::isfinite(r)) return sMeters;
+  Vec3 up = pose.upPlanet;
+  if (!(lengthOf(up) > 1e-9) || !std::isfinite(lengthOf(up))) up = pose.pointPlanetM / r;
+  up = normalized(up);
+  Vec3 forward = pose.tangentPlanet;
+  forward = forward - up * dot(forward, up);
+  if (!(lengthOf(forward) > 1e-9) || !std::isfinite(lengthOf(forward))) {
+    const Vec3 hint = std::fabs(up.x) < 0.8 ? Vec3{ 1, 0, 0 } : Vec3{ 0, 1, 0 };
+    forward = hint - up * dot(hint, up);
+  }
+  forward = normalized(forward);
+  vehicle.wake();
+  vehicle.state_.anchor = anchorOfPoint(pose.pointPlanetM, radius);
+  vehicle.state_.orientation = orientationFromUpForward(up, forward);
+  vehicle.state_.velocityLocal = Vec3{ speedMps, 0.0, 0.0 };
+  vehicle.state_.angularVelocityLocal = {};
+  vehicle.lastForces_ = VehicleForces{};
+  vehicle.accumulator_ = 0.0;
+  vehicle.sleepTimer_ = 0.0;
+  for (size_t i = 0; i < vehicle.contacts_.size() && i < vehicle.spec_.wheels.size(); i++) {
+    vehicle.contacts_[i] = WheelContact{};
+    vehicle.contacts_[i].contactNormalPlanet = up;
+    vehicle.wheelAngularSpeed_[i] = vehicle.spec_.wheels[i].radius > 1e-9
+                                        ? speedMps / vehicle.spec_.wheels[i].radius
+                                        : 0.0;
+    vehicle.contacts_[i].wheelAngularSpeed = vehicle.wheelAngularSpeed_[i];
+    vehicle.relaxedSlipLong_[i] = 0.0;
+    vehicle.relaxedSlipLat_[i] = 0.0;
+  }
+  sMeters = nextS;
+  return sMeters;
 }
 
 }  // namespace sandbox::vehicle

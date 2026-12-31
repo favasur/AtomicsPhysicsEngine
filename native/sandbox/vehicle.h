@@ -16,6 +16,8 @@
 namespace sandbox::vehicle {
 
 inline constexpr double StandardGravityMps2 = 9.80665;
+inline constexpr double LowSpeedTyreMps = 1.5;       // below this the tyre relaxes and static friction can hold
+inline constexpr double TyreRelaxationLengthM = 0.35;
 
 // ---- small double-precision vector and quaternion math (body axes: +x forward, +y right, +z up) ----
 struct Vec3 {
@@ -279,6 +281,14 @@ struct VehicleForces {
 };
 
 // Static record kept while a parked vehicle sleeps, like placed log records: no live physics slot is used.
+// Kinematic lane pose in double planet-space coordinates for Tier 1 traffic.
+struct LanePose {
+  Vec3 pointPlanetM;    // point on the lane centerline, metres from the planet centre
+  Vec3 tangentPlanet;   // travel direction along the lane
+  Vec3 upPlanet;        // local up; zero falls back to the radial from the planet centre
+};
+using LanePoseFn = LanePose (*)(double sMeters, void* userData);
+
 struct VehicleStaticRecord {
   uint64_t id = 0;
   uint8_t body = 0;
@@ -321,6 +331,9 @@ class Vehicle {
   void bump(const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
   const VehicleStaticRecord& parkedRecord() const { return parkedRecord_; }
 
+  friend double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters,
+                                       double speedMps, double dt, LanePoseFn sampleLane, void* userData);
+
   int gear() const { return gear_; }
   double engineRpm() const { return engineRpm_; }
   double steerAngle() const { return steerAngle_; }  // current base front steer angle, rad, + is left
@@ -342,6 +355,8 @@ class Vehicle {
   std::vector<double> wheelAngularSpeed_;
   std::vector<double> prevCompression_;
   std::vector<char> prevCompressionValid_;
+  std::vector<double> relaxedSlipLong_;
+  std::vector<double> relaxedSlipLat_;
   double steerAngle_ = 0.0;
   int gear_ = 1;
   double engineRpm_ = 800.0;
@@ -354,5 +369,10 @@ class Vehicle {
   int body_ = 0;
   VehicleStaticRecord parkedRecord_;
 };
+
+// Advances a Tier 1 vehicle along a lane centerline at speedMps for dt seconds. Updates sMeters and the vehicle's
+// double planet anchor, orientation and body-local velocity, and returns the new arc length. No wheel forces run.
+double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,
+                              double dt, LanePoseFn sampleLane, void* userData);
 
 }  // namespace sandbox::vehicle
