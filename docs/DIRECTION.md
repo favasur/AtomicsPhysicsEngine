@@ -18,6 +18,7 @@ Rules:
 - Never leave `TODO`, `stub`, or `#if 0` placeholders in any of the four platform directories.
 - If a feature is genuinely OS-specific (for example Winsock `WSAStartup`), still inspect and update the corresponding lifecycle hook in the other three modules and note why each is a deliberate no-op in `platform/<os>/PARITY.md`.
 - Do not report a task complete until `scripts/check_platform_parity.sh` exits `0`.
+- If possible, stylize GitHub commit IDs to match the subject of commit (for example, if commit is related to road mechanics, make commit ID look like word "roads": ´r00ad5s´)
 
 ## Engine direction
 

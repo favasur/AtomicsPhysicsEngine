@@ -84,6 +84,29 @@ inline const RoadType& roadTypeAt(int index) {
   return t[size_t(std::clamp(index, 0, int(t.size()) - 1))];
 }
 
+// road class template for traffic: lane width, shoulder, speed limit, allowed vehicle classes and lane rules
+enum TrafficVehicleClass : uint32_t { kVehicleCar = 1u << 0, kVehicleTruck = 1u << 1, kVehicleBus = 1u << 2 };
+constexpr uint32_t kVehicleAll = kVehicleCar | kVehicleTruck | kVehicleBus;
+
+struct RoadClassDef {
+  const char* name = "";
+  double laneWidth = 3.5, shoulder = 0.5, speedLimit = 14.0;  // metres and m/s
+  bool overtake = true, uTurn = true;
+  uint32_t allowedVehicles = kVehicleAll;
+  int forward = 1, backward = 1;
+};
+
+inline RoadClassDef roadClassDefAt(int typeIndex) {
+  switch (std::clamp(typeIndex, 0, 5)) {
+    case 0: return { "Two-lane", 3.5, 0.5, 13.9, true, true, kVehicleAll, 1, 1 };
+    case 1: return { "One-way 2", 3.5, 0.5, 16.7, true, false, kVehicleAll, 2, 0 };
+    case 2: return { "2+1", 3.5, 0.75, 19.4, true, true, kVehicleAll, 2, 1 };
+    case 3: return { "Four-lane", 3.5, 0.75, 27.8, true, true, kVehicleAll, 2, 2 };
+    case 4: return { "One-way 3", 3.5, 0.75, 19.4, true, false, kVehicleAll, 3, 0 };
+    default: return { "3+1", 3.5, 0.75, 27.8, true, true, kVehicleAll, 3, 1 };
+  }
+}
+
 // road placement tools and snapping options
 enum RoadPlacementMode : int { kPlaceFreeform = 0, kPlaceStraight = 1, kPlaceCurved = 2, kPlaceGrid = 3, kUpgradeRoad = 4, kDeleteRoad = 5 };
 
@@ -474,6 +497,23 @@ struct RoadSegment {
     weight = 1.0 - smooth01((a - halfWidth) / E);
   }
 };
+
+// road class template of a segment: named road types use their class, custom widths derive one from the lane layout
+inline RoadClassDef roadClassForSegment(const RoadSegment& sg) {
+  if (sg.type >= 0) return roadClassDefAt(sg.type);
+  RoadClassDef c;
+  c.name = "Custom";
+  c.forward = c.backward = 0;
+  for (const Lane& l : sg.lanes) (l.dir >= 0 ? c.forward : c.backward)++;
+  const int total = std::max(1, int(sg.lanes.size()));
+  c.laneWidth = 2.0 * sg.halfWidth / double(total);
+  c.shoulder = 0.25;
+  c.speedLimit = c.laneWidth >= 3.25 ? 16.7 : 13.9;
+  c.overtake = total > 1;
+  c.uTurn = c.forward > 0 && c.backward > 0;
+  c.allowedVehicles = c.laneWidth >= 2.75 ? kVehicleAll : kVehicleCar;
+  return c;
+}
 
 // rebuild a segment's real lane array from its road type, spreading lanes evenly across the carriageway
 inline void rebuildLanesFromType(RoadSegment& s) {
@@ -2412,22 +2452,69 @@ inline VehicleInput followRoute(const Route& route, Vehicle& car, double cruise 
 
 // ---- lane graph and autonomous vehicles: one signed lane offset per directed segment edge, smooth connectors across the
 // junction pad, and a pure-pursuit driver that uses the same four-raycast wheel model as followRoute ----
+// junction rules: connectors are tagged yield, stop, signal or merge; a node control applies one rule to every arm
+enum ConnectorRule : uint32_t {
+  kConnectorNone = 0,
+  kConnectorYield = 1u << 0,
+  kConnectorStop = 1u << 1,
+  kConnectorSignal = 1u << 2,
+  kConnectorMerge = 1u << 3,
+};
+
+struct NodeControl {
+  int node = -1;
+  uint32_t rule = kConnectorNone;  // kConnectorStop, kConnectorYield or kConnectorSignal
+  double cycle = 30.0, green = 15.0, offset = 0.0;  // signal timing in seconds
+};
+
 struct LaneEdge {
   int seg = -1;
   bool forward = true;
   double w = 0;  // signed lateral offset in the segment's own (+left) frame
+  uint32_t allowedVehicles = kVehicleAll;
+  double speedLimit = 14.0;  // m/s for this lane's road class
+  double laneWidth = 3.5;
+  int laneIndex = 0;  // 0 is the rightmost lane in the travel direction
+  bool ramp = false;
 };
 
 struct LaneConnector {
   int fromEdge = -1, toEdge = -1, node = -1;
   std::vector<V2> pts;
   double length = 0;
+  uint32_t rule = kConnectorNone;  // kConnectorYield, kConnectorStop, kConnectorSignal, kConnectorMerge
+  double speedLimit = 14.0;
 };
 
 struct LaneGraph {
   bool rightHand = true;
   std::vector<LaneEdge> edges;
   std::vector<LaneConnector> connectors;
+  std::vector<NodeControl> controls;
+
+  void setNodeControl(int node, uint32_t rule, double cycle = 30.0, double green = 15.0, double offset = 0.0) {
+    for (NodeControl& c : controls) {
+      if (c.node != node) continue;
+      c.rule = rule;
+      c.cycle = std::max(1.0, cycle);
+      c.green = std::clamp(green, 0.0, c.cycle);
+      c.offset = offset;
+      return;
+    }
+    NodeControl c;
+    c.node = node;
+    c.rule = rule;
+    c.cycle = std::max(1.0, cycle);
+    c.green = std::clamp(green, 0.0, c.cycle);
+    c.offset = offset;
+    controls.push_back(c);
+  }
+
+  const NodeControl* nodeControl(int node) const {
+    for (const NodeControl& c : controls)
+      if (c.node == node) return &c;
+    return nullptr;
+  }
 
   bool build(const RoadNetwork& net, double laneFrac = 0.5, bool rh = true) {
     rightHand = rh;
@@ -2445,6 +2532,23 @@ struct LaneGraph {
       // legacy fallback (no lane array): right-hand traffic keeps right: forward lane on -left, backward on +left
       edges.push_back({ int(i), true, rh ? -w : w });
       edges.push_back({ int(i), false, rh ? w : -w });
+    }
+    // lane metadata: class speed limit, allowed vehicle classes, width and rank from the right edge of travel
+    for (size_t i = 0; i < edges.size(); i++) {
+      LaneEdge& e = edges[i];
+      const RoadSegment& sg = net.segs[size_t(e.seg)];
+      const RoadClassDef cd = roadClassForSegment(sg);
+      e.allowedVehicles = cd.allowedVehicles;
+      e.speedLimit = cd.speedLimit;
+      e.laneWidth = cd.laneWidth;
+      const double myRight = e.forward ? -e.w : e.w;  // larger means nearer the right edge of travel
+      int rank = 0;
+      for (const LaneEdge& o : edges) {
+        if (o.seg != e.seg || o.forward != e.forward) continue;
+        const double oRight = o.forward ? -o.w : o.w;
+        if (oRight > myRight + 1e-9) rank++;
+      }
+      e.laneIndex = rank;
     }
     auto nodeAt = [&](const LaneEdge& e) { const RoadSegment& sg = net.segs[size_t(e.seg)]; return e.forward ? sg.node1 : sg.node0; };
     auto startNode = [&](const LaneEdge& e) { const RoadSegment& sg = net.segs[size_t(e.seg)]; return e.forward ? sg.node0 : sg.node1; };
@@ -2488,6 +2592,18 @@ struct LaneGraph {
         c.fromEdge = int(fi);
         c.toEdge = int(ti);
         c.node = node;
+        c.speedLimit = std::min(a.speedLimit, b.speedLimit);
+        if (const NodeControl* ctl = nodeControl(node))
+          c.rule |= ctl->rule & (kConnectorYield | kConnectorStop | kConnectorSignal);
+        const double turn = cross2(t0, t3);
+        if (turn > 0.2 && !(c.rule & kConnectorSignal)) c.rule |= kConnectorYield;  // left turn crosses oncoming flow
+        if (a.seg == b.seg) c.rule |= kConnectorYield;  // U-turn
+        int fromCount = 0, toCount = 0;
+        for (const LaneEdge& e : edges) {
+          if (e.seg == a.seg && e.forward == a.forward) fromCount++;
+          if (e.seg == b.seg && e.forward == b.forward) toCount++;
+        }
+        if (toCount < fromCount) c.rule |= kConnectorMerge;  // lane drop or ramp taper
         if (d < 0.05) {
           // coincident lane endpoints (straight continuation or same-offset lane change): keep the lane-level link
           c.pts = { p0, p3 };
@@ -2959,5 +3075,1236 @@ inline VehicleTestResult vehicleTest(const RoadNetwork& net, const std::vector<i
            (res.crestS <= 0 || (res.crestPitch < 0.08 && res.crestHeave < 10.0));
   return res;
 }
+
+// ---- traffic model: coarse routes, lane-level driving, IDM/MOBIL, junction reservations and simulation tiers ----
+// The model works on the existing RoadNetwork. A coarse A* route over nodes and segment lengths is planned once and
+// cached. A lane route then selects a real lane per segment, using early turn anticipation. Vehicles move in lane
+// coordinates (edge, s, lateralW, speed), so no world-space closest-point query is needed every tick.
+enum TrafficTier : int { kTierFull = 0, kTierRail = 1, kTierFlow = 2 };
+
+struct VehicleProfile {
+  uint32_t vehicleClass = kVehicleCar;  // one of the kVehicle* bit values
+  double length = 4.4, width = 1.8, height = 1.5, wheelbase = 2.7;
+  double maxSpeed = 45.0;                // m/s
+  double maxAccel = 2.8, comfortBrake = 3.0, maxBrake = 6.5;  // m/s^2
+  double maxLatAccel = 4.0;              // m/s^2 sideways in a bend
+  double minGap = 2.0;                   // m standstill gap
+};
+
+inline VehicleProfile trafficVehicleProfile(uint32_t vehicleClass) {
+  VehicleProfile p;
+  p.vehicleClass = vehicleClass;
+  if (vehicleClass & kVehicleTruck) {
+    p.length = 9.5; p.width = 2.5; p.height = 3.2; p.wheelbase = 5.5;
+    p.maxSpeed = 25.0; p.maxAccel = 1.2; p.comfortBrake = 2.2; p.maxBrake = 4.5;
+    p.maxLatAccel = 2.0; p.minGap = 3.0;
+  } else if (vehicleClass & kVehicleBus) {
+    p.length = 11.5; p.width = 2.55; p.height = 3.1; p.wheelbase = 6.2;
+    p.maxSpeed = 27.0; p.maxAccel = 1.3; p.comfortBrake = 2.4; p.maxBrake = 4.8;
+    p.maxLatAccel = 2.2; p.minGap = 3.0;
+  }
+  return p;
+}
+
+struct DriverProfile {
+  double skill = 0.8;          // 0..1: corner speed and braking margin
+  double reaction = 0.9;       // s: latency added to the desired headway
+  double familiarity = 0.8;    // 0..1: early lane-change distance, 20 m to 40 m
+  double aggressiveness = 0.5; // 0..1: sets headway and speed jitter
+  double desiredSpeedFactor = 1.0;  // +-10 percent around the road limit
+  double timeHeadway = 1.4;    // s, 1.1 s to 1.8 s
+  double politeness = 0.35;    // 0.2 to 0.5
+  double minGap = 2.0;         // m standstill gap
+};
+
+// deterministic driver traits from a seed: skill, reaction, route familiarity, aggression, headway and speed jitter
+inline DriverProfile trafficDriverProfile(uint32_t seed, double baseAggression = 0.5) {
+  DriverProfile d;
+  uint32_t h = seed * 2654435761u + 12345u;
+  auto u01 = [&]() {
+    h ^= h << 13; h ^= h >> 17; h ^= h << 5;
+    return double(h & 0xFFFFu) / 65535.0;
+  };
+  d.skill = std::clamp(0.55 + 0.45 * u01(), 0.0, 1.0);
+  d.reaction = std::clamp(0.65 + (1.0 - d.skill) * 0.65 + 0.15 * u01(), 0.5, 1.6);
+  d.familiarity = std::clamp(0.5 + 0.5 * u01(), 0.0, 1.0);
+  d.aggressiveness = std::clamp(baseAggression + (u01() - 0.5) * 0.4, 0.0, 1.0);
+  d.desiredSpeedFactor = 0.9 + 0.2 * u01();
+  d.timeHeadway = std::clamp(1.8 - d.aggressiveness * 0.7 + (u01() - 0.5) * 0.1, 1.1, 1.8);
+  d.politeness = std::clamp(0.2 + 0.3 * u01(), 0.2, 0.5);
+  d.minGap = 1.8 + 0.6 * u01();
+  return d;
+}
+
+struct TrafficProfile {
+  VehicleProfile vehicle;
+  DriverProfile driver;
+};
+
+inline TrafficProfile trafficProfile(uint32_t vehicleClass, uint32_t seed, double baseAggression = 0.5) {
+  TrafficProfile p;
+  p.vehicle = trafficVehicleProfile(vehicleClass);
+  p.driver = trafficDriverProfile(seed, baseAggression);
+  return p;
+}
+
+struct TrafficWeather {
+  double grip = 1.0;         // 1 dry, 0.7 wet or icy; scales braking and cornering
+  double speedFactor = 1.0;  // 1 clear, lower in poor weather
+};
+
+struct TrafficHazard {
+  int seg = -1;
+  double s0 = 0, s1 = 0;  // metres along the segment in node0 -> node1 order
+  bool blocked = false;   // true closes the segment and forces a reroute
+  double speedFactor = 0.35;
+};
+
+struct TrafficReservation {
+  int connector = -1, agent = -1;
+  double entry = 0, exit = 0;  // time interval in seconds
+};
+
+struct TrafficFlow {
+  int edge = -1;
+  int count = 0;
+  double meanSpeed = 0, headway = 0;
+};
+
+// lane graph helpers
+inline int trafficEdgeStartNode(const RoadNetwork& net, const LaneGraph& g, int edge) {
+  if (edge < 0 || edge >= int(g.edges.size())) return -1;
+  const LaneEdge& e = g.edges[size_t(edge)];
+  const RoadSegment& sg = net.segs[size_t(e.seg)];
+  return e.forward ? sg.node0 : sg.node1;
+}
+
+inline int trafficEdgeEndNode(const RoadNetwork& net, const LaneGraph& g, int edge) {
+  if (edge < 0 || edge >= int(g.edges.size())) return -1;
+  const LaneEdge& e = g.edges[size_t(edge)];
+  const RoadSegment& sg = net.segs[size_t(e.seg)];
+  return e.forward ? sg.node1 : sg.node0;
+}
+
+inline int trafficEdgeCountOn(const LaneGraph& g, int seg, bool forward) {
+  int n = 0;
+  for (const LaneEdge& e : g.edges)
+    if (e.seg == seg && e.forward == forward) n++;
+  return n;
+}
+
+inline int trafficEdgeAtRank(const LaneGraph& g, int seg, bool forward, int rank, uint32_t allowed = kVehicleAll) {
+  int best = -1, bestDist = 1 << 30;
+  for (int i = 0; i < int(g.edges.size()); i++) {
+    const LaneEdge& e = g.edges[size_t(i)];
+    if (e.seg != seg || e.forward != forward || !(e.allowedVehicles & allowed)) continue;
+    const int d = std::abs(e.laneIndex - rank);
+    if (d < bestDist) { bestDist = d; best = i; }
+  }
+  return best;
+}
+
+inline int trafficAdjacentEdge(const LaneGraph& g, int edge, int side, uint32_t allowed = kVehicleAll) {
+  if (edge < 0 || edge >= int(g.edges.size())) return -1;
+  const LaneEdge& e = g.edges[size_t(edge)];
+  return trafficEdgeAtRank(g, e.seg, e.forward, e.laneIndex + side, allowed);
+}
+
+inline int trafficFindConnector(const LaneGraph& g, int fromEdge, int toEdge) {
+  for (int i = 0; i < int(g.connectors.size()); i++)
+    if (g.connectors[size_t(i)].fromEdge == fromEdge && g.connectors[size_t(i)].toEdge == toEdge) return i;
+  return -1;
+}
+
+inline V2 trafficSegStartDir(const RoadSegment& sg, bool forward) {
+  const int n = int(sg.sample.size());
+  if (n < 2) return { 1, 0 };
+  V2 d{ sg.sample[1].x - sg.sample[0].x, sg.sample[1].z - sg.sample[0].z };
+  if (!forward) d = d * -1.0;
+  const double l = len2(d);
+  return l > 1e-12 ? d * (1.0 / l) : V2{ 1, 0 };
+}
+
+inline V2 trafficSegEndDir(const RoadSegment& sg, bool forward) {
+  const int n = int(sg.sample.size());
+  if (n < 2) return { 1, 0 };
+  V2 d{ sg.sample[size_t(n - 1)].x - sg.sample[size_t(n - 2)].x,
+        sg.sample[size_t(n - 1)].z - sg.sample[size_t(n - 2)].z };
+  if (!forward) d = d * -1.0;
+  const double l = len2(d);
+  return l > 1e-12 ? d * (1.0 / l) : V2{ 1, 0 };
+}
+
+struct TrafficPose {
+  double x = 0, z = 0, y = 0, tx = 1, tz = 0, nx = 0, nz = 1;
+};
+
+inline void trafficEdgePose(const RoadNetwork& net, const LaneGraph& g, int edge, double s, double lateralW,
+                            TrafficPose& out) {
+  out = TrafficPose();
+  if (edge < 0 || edge >= int(g.edges.size())) return;
+  const LaneEdge& e = g.edges[size_t(edge)];
+  const RoadSegment& sg = net.segs[size_t(e.seg)];
+  if (sg.sample.size() < 2) return;
+  const double dist = std::clamp(e.forward ? s : sg.length - s, 0.0, sg.length);
+  const double fi = std::clamp(dist / sg.ds, 0.0, double(sg.sample.size() - 1));
+  const int i = std::min(int(fi), int(sg.sample.size()) - 2);
+  const double f = fi - i;
+  const Sample& a = sg.sample[size_t(i)];
+  const Sample& b = sg.sample[size_t(i + 1)];
+  double nx = a.nx + (b.nx - a.nx) * f, nz = a.nz + (b.nz - a.nz) * f;
+  const double nl = std::hypot(nx, nz);
+  if (nl > 1e-12) { nx /= nl; nz /= nl; }
+  double tx = nz, tz = -nx;
+  if (!e.forward) { tx = -tx; tz = -tz; }
+  out.x = a.x + (b.x - a.x) * f + nx * lateralW;
+  out.z = a.z + (b.z - a.z) * f + nz * lateralW;
+  out.y = a.h + (b.h - a.h) * f;
+  out.tx = tx; out.tz = tz; out.nx = nx; out.nz = nz;
+}
+
+inline void trafficConnectorPose(const RoadNetwork& net, const LaneConnector& c, double s, TrafficPose& out) {
+  out = TrafficPose();
+  if (c.pts.size() < 2) return;
+  s = std::clamp(s, 0.0, std::max(1e-6, c.length));
+  double acc = 0;
+  for (size_t i = 0; i + 1 < c.pts.size(); i++) {
+    const V2 a = c.pts[i], b = c.pts[i + 1];
+    const double l = len2(b - a);
+    if (l < 1e-12) continue;
+    if (i + 2 == c.pts.size() || s <= acc + l) {
+      const double f = std::clamp((s - acc) / l, 0.0, 1.0);
+      out.x = a.x + (b.x - a.x) * f;
+      out.z = a.z + (b.z - a.z) * f;
+      out.tx = (b.x - a.x) / l;
+      out.tz = (b.z - a.z) / l;
+      out.nx = -out.tz; out.nz = out.tx;
+      out.y = (c.node >= 0 && c.node < int(net.nodes.size())) ? net.nodes[size_t(c.node)].h : 0;
+      return;
+    }
+    acc += l;
+  }
+}
+
+inline double trafficEdgeCurvature(const RoadNetwork& net, const LaneGraph& g, int edge, double s) {
+  if (edge < 0 || edge >= int(g.edges.size())) return 0;
+  const RoadSegment& sg = net.segs[size_t(g.edges[size_t(edge)].seg)];
+  const double d = 1.5;
+  const double a = std::clamp(s - d, 0.0, sg.length), b = std::clamp(s + d, 0.0, sg.length);
+  if (b - a < 0.5) return 0;
+  TrafficPose pa, pb;
+  trafficEdgePose(net, g, edge, a, g.edges[size_t(edge)].w, pa);
+  trafficEdgePose(net, g, edge, b, g.edges[size_t(edge)].w, pb);
+  const double turn = std::atan2(pa.tx * pb.tz - pa.tz * pb.tx, pa.tx * pb.tx + pa.tz * pb.tz);
+  return std::fabs(turn) / std::max(0.5, b - a);
+}
+
+inline double trafficConnectorCurvature(const RoadNetwork& net, const LaneConnector& c, double s) {
+  if (c.length < 1e-3 || c.pts.size() < 3) return 0;
+  const double d = 1.5;
+  TrafficPose pa, pb;
+  trafficConnectorPose(net, c, std::clamp(s - d, 0.0, c.length), pa);
+  trafficConnectorPose(net, c, std::clamp(s + d, 0.0, c.length), pb);
+  const double turn = std::atan2(pa.tx * pb.tz - pa.tz * pb.tx, pa.tx * pb.tx + pa.tz * pb.tz);
+  return std::fabs(turn) / std::max(0.5, 2.0 * d);
+}
+
+// two connector curves cross when any pair of segments crosses strictly inside both
+inline bool trafficSegmentCross(V2 a, V2 b, V2 c, V2 d) {
+  const double d1 = cross2(b - a, c - a), d2 = cross2(b - a, d - a);
+  const double d3 = cross2(d - c, a - c), d4 = cross2(d - c, b - c);
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) &&
+         ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+
+inline bool trafficConnectorsCross(const LaneConnector& a, const LaneConnector& b) {
+  if (a.node != b.node || a.pts.size() < 2 || b.pts.size() < 2) return false;
+  if (a.fromEdge == b.fromEdge || a.toEdge == b.toEdge) return false;
+  for (size_t i = 0; i + 1 < a.pts.size(); i++)
+    for (size_t j = 0; j + 1 < b.pts.size(); j++)
+      if (trafficSegmentCross(a.pts[i], a.pts[i + 1], b.pts[j], b.pts[j + 1])) return true;
+  return false;
+}
+
+// two green phases per cycle: east-west approaches then north-south approaches
+inline bool trafficSignalGreen(const LaneGraph& g, int node, const V2& travelDir, double time) {
+  const NodeControl* c = g.nodeControl(node);
+  if (!c || !(c->rule & kConnectorSignal)) return true;
+  const double cycle = std::max(1.0, c->cycle), half = cycle * 0.5;
+  double phase = std::fmod(time + c->offset, cycle);
+  if (phase < 0) phase += cycle;
+  const double green = std::clamp(c->green, 0.0, half);
+  const bool eastWest = std::fabs(travelDir.x) >= std::fabs(travelDir.z);
+  if (eastWest) return phase < green;
+  return phase >= half && phase < half + green;
+}
+
+// IDM: free-road acceleration minus the interaction with the leader ahead
+double trafficIdmAccel(double v, double v0, double gap, double dv, const VehicleProfile& veh,
+                       const DriverProfile& drv, double grip) {
+  v0 = std::max(0.1, v0);
+  const double g = std::clamp(grip, 0.2, 1.5);
+  const double aMax = std::max(0.1, veh.maxAccel * (0.65 + 0.35 * g));
+  const double bComf = std::max(0.2, veh.comfortBrake * g * (0.8 + 0.2 * drv.skill));
+  const double T = drv.timeHeadway + drv.reaction * 0.15;
+  const double s0 = std::max(0.5, drv.minGap + veh.minGap * 0.25 + v * drv.reaction * 0.15);
+  const double freeTerm = 1.0 - std::pow(v / v0, 4.0);
+  double inter = 0.0;
+  if (gap < 1e8) {
+    const double sStar = s0 + v * T + v * dv / (2.0 * std::sqrt(aMax * bComf) + 1e-9);
+    const double gg = std::max(0.15, gap);
+    inter = (sStar / gg) * (sStar / gg);
+  }
+  return std::clamp(aMax * (freeTerm - inter), -veh.maxBrake * g, aMax);
+}
+
+// coarse macro route: A* over nodes with segment lengths as cost, cached by (start, goal, vehicle class, closures)
+struct TrafficCoarseRoute {
+  std::vector<int> segs;
+  std::vector<char> forward;
+  std::vector<int> nodes;
+  double length = 0;
+  bool valid = false;
+};
+
+struct TrafficRouteCache {
+  struct Entry { uint64_t key = 0; TrafficCoarseRoute route; };
+  std::vector<Entry> entries;
+  const TrafficCoarseRoute* find(uint64_t key) const {
+    for (const Entry& e : entries)
+      if (e.key == key) return &e.route;
+    return nullptr;
+  }
+  void store(uint64_t key, const TrafficCoarseRoute& route) {
+    if (entries.size() >= 64) entries.erase(entries.begin());
+    entries.push_back({ key, route });
+  }
+  void clear() { entries.clear(); }
+};
+
+inline bool planTrafficRoute(const RoadNetwork& net, int startNode, int goalNode, uint32_t vehicleMask,
+                             TrafficCoarseRoute& out, TrafficRouteCache* cache = nullptr,
+                             const std::vector<char>* blocked = nullptr) {
+  out = TrafficCoarseRoute();
+  const int nNodes = int(net.nodes.size());
+  if (startNode < 0 || startNode >= nNodes || goalNode < 0 || goalNode >= nNodes) return false;
+  uint64_t key = (uint64_t(uint32_t(startNode)) << 40) ^ (uint64_t(uint32_t(goalNode)) << 16) ^ uint64_t(vehicleMask);
+  if (blocked) {
+    for (size_t i = 0; i < blocked->size(); i++)
+      if ((*blocked)[i]) key = (key ^ (uint64_t(i + 1) * 1099511628211ull)) * 1099511628211ull;
+  }
+  if (cache && !blocked) {
+    if (const TrafficCoarseRoute* hit = cache->find(key)) { out = *hit; return out.valid; }
+  }
+  if (startNode == goalNode) {
+    out.valid = true;
+    out.nodes.push_back(startNode);
+    if (cache) cache->store(key, out);
+    return true;
+  }
+  struct Arc { int to = -1, seg = -1; bool forward = true; double len = 0; };
+  std::vector<std::vector<Arc>> outArcs;
+  outArcs.resize(size_t(nNodes));
+  for (int si = 0; si < int(net.segs.size()); si++) {
+    if (blocked && si < int(blocked->size()) && (*blocked)[size_t(si)]) continue;
+    const RoadSegment& sg = net.segs[size_t(si)];
+    if (sg.sample.size() < 2 || sg.node0 < 0 || sg.node1 < 0) continue;
+    const RoadClassDef cd = roadClassForSegment(sg);
+    if (!(cd.allowedVehicles & vehicleMask)) continue;
+    auto hasLane = [&](int dir) {
+      if (sg.lanes.empty()) return true;
+      for (const Lane& ln : sg.lanes)
+        if ((ln.dir >= 0 ? 1 : -1) == dir) return true;
+      return false;
+    };
+    if (hasLane(1)) outArcs[size_t(sg.node0)].push_back({ sg.node1, si, true, sg.length });
+    if (hasLane(-1)) outArcs[size_t(sg.node1)].push_back({ sg.node0, si, false, sg.length });
+  }
+  const double INF = 1e300;
+  std::vector<double> dist(size_t(nNodes), INF), score(size_t(nNodes), INF);
+  std::vector<int> prevNode(size_t(nNodes), -1), prevSeg(size_t(nNodes), -1);
+  std::vector<char> prevForward(size_t(nNodes), 0), closed(size_t(nNodes), 0);
+  auto heuristic = [&](int i) { return len2(net.nodes[size_t(i)].p - net.nodes[size_t(goalNode)].p); };
+  dist[size_t(startNode)] = 0;
+  score[size_t(startNode)] = heuristic(startNode);
+  bool found = false;
+  for (int it = 0; it < nNodes; it++) {
+    int u = -1;
+    double best = INF;
+    for (int i = 0; i < nNodes; i++)
+      if (!closed[size_t(i)] && score[size_t(i)] < best) { best = score[size_t(i)]; u = i; }
+    if (u < 0) break;
+    if (u == goalNode) { found = true; break; }
+    closed[size_t(u)] = 1;
+    for (const Arc& a : outArcs[size_t(u)]) {
+      if (closed[size_t(a.to)]) continue;
+      const double nd = dist[size_t(u)] + a.len;
+      if (nd + 1e-9 < dist[size_t(a.to)]) {
+        dist[size_t(a.to)] = nd;
+        score[size_t(a.to)] = nd + heuristic(a.to);
+        prevNode[size_t(a.to)] = u;
+        prevSeg[size_t(a.to)] = a.seg;
+        prevForward[size_t(a.to)] = a.forward ? 1 : 0;
+      }
+    }
+  }
+  if (!found) return false;
+  std::vector<int> revNodes, revSegs;
+  std::vector<char> revForward;
+  int cur = goalNode;
+  revNodes.push_back(cur);
+  while (cur != startNode && prevNode[size_t(cur)] >= 0) {
+    revSegs.push_back(prevSeg[size_t(cur)]);
+    revForward.push_back(prevForward[size_t(cur)]);
+    cur = prevNode[size_t(cur)];
+    revNodes.push_back(cur);
+  }
+  if (cur != startNode) return false;
+  std::reverse(revNodes.begin(), revNodes.end());
+  std::reverse(revSegs.begin(), revSegs.end());
+  std::reverse(revForward.begin(), revForward.end());
+  out.nodes = revNodes;
+  out.segs = revSegs;
+  out.forward = revForward;
+  for (size_t k = 0; k < out.segs.size(); k++) out.length += net.segs[size_t(out.segs[k])].length;
+  out.valid = true;
+  if (cache) cache->store(key, out);
+  return true;
+}
+
+// fine lane route: choose one real lane per coarse segment, with a rightmost lane for turns and endpoint continuity
+struct TrafficLaneRoute {
+  std::vector<int> edges;       // lane edge for each coarse segment
+  std::vector<int> connectors;  // connector between edge k and edge k + 1
+  double length = 0;
+  bool valid = false;
+};
+
+inline bool buildTrafficLaneRoute(const RoadNetwork& net, const LaneGraph& graph, const TrafficCoarseRoute& coarse,
+                                  uint32_t vehicleMask, TrafficLaneRoute& out, int firstEdge = -1) {
+  out = TrafficLaneRoute();
+  if (!coarse.valid || coarse.segs.size() != coarse.forward.size() || coarse.segs.empty()) return false;
+  int prevEdge = -1;
+  for (size_t k = 0; k < coarse.segs.size(); k++) {
+    const int seg = coarse.segs[k];
+    const bool forward = coarse.forward[k] != 0;
+    if (seg < 0 || seg >= int(net.segs.size())) return false;
+    int maxRank = 0;
+    bool any = false;
+    for (const LaneEdge& e : graph.edges) {
+      if (e.seg != seg || e.forward != forward || !(e.allowedVehicles & vehicleMask)) continue;
+      maxRank = std::max(maxRank, e.laneIndex);
+      any = true;
+    }
+    if (!any) return false;
+    int desiredRank = 0;
+    if (k + 1 < coarse.segs.size()) {
+      const RoadSegment& cur = net.segs[size_t(seg)];
+      const RoadSegment& nxt = net.segs[size_t(coarse.segs[k + 1])];
+      const V2 tin = trafficSegEndDir(cur, forward), tout = trafficSegStartDir(nxt, coarse.forward[k + 1] != 0);
+      const double cr = cross2(tin, tout), dp = dot2(tin, tout);
+      desiredRank = (cr > 0.25 && dp > -0.6) ? maxRank : 0;
+    }
+    int chosen = -1, bestScore = 1 << 30;
+    if (k == 0 && firstEdge >= 0 && firstEdge < int(graph.edges.size())) {
+      const LaneEdge& fe = graph.edges[size_t(firstEdge)];
+      if (fe.seg == seg && fe.forward == forward && (fe.allowedVehicles & vehicleMask)) chosen = firstEdge;
+    }
+    if (chosen < 0) {
+      for (int ei = 0; ei < int(graph.edges.size()); ei++) {
+        const LaneEdge& e = graph.edges[size_t(ei)];
+        if (e.seg != seg || e.forward != forward || !(e.allowedVehicles & vehicleMask)) continue;
+        if (k > 0 && prevEdge >= 0 && trafficFindConnector(graph, prevEdge, ei) < 0) continue;
+        const int score = std::abs(e.laneIndex - desiredRank) * 4 + (k > 0 && desiredRank == 0 ? e.laneIndex : 0);
+        if (score < bestScore) { bestScore = score; chosen = ei; }
+      }
+    }
+    if (chosen < 0) return false;
+    if (prevEdge >= 0) {
+      const int ci = trafficFindConnector(graph, prevEdge, chosen);
+      if (ci < 0) return false;
+      out.connectors.push_back(ci);
+    }
+    out.edges.push_back(chosen);
+    out.length += net.segs[size_t(seg)].length;
+    prevEdge = chosen;
+  }
+  out.valid = true;
+  return true;
+}
+
+struct TrafficGap {
+  int agent = -1;  // agent id, -1 when the lane is clear
+  double gap = 1e9, dv = 0;  // bumper gap in metres and closing speed (me minus other)
+};
+
+struct TrafficAgent {
+  int id = -1;
+  bool active = false, finished = false;
+  TrafficProfile profile;
+  TrafficCoarseRoute route;
+  TrafficLaneRoute laneRoute;
+  int routeIndex = 0;  // current coarse segment index
+  int edge = -1, fromEdge = -1;  // current lane edge and source lane during a lane change
+  double s = 0, w = 0;  // metres along the current segment and current lateral offset
+  double speed = 0, accel = 0, desiredSpeed = 0;
+  bool changing = false;
+  double wFrom = 0, wTo = 0, changeT = 0, changeDuration = 3.2, changeCooldown = 0;
+  int connector = -1;  // active junction connector, -1 while on a segment
+  double connS = 0;
+  double stopTimer = 0;
+  int reservedConnector = -1;
+  double reservedEntry = 0, reservedExit = 0;
+  double rerouteCooldown = 0;
+  TrafficTier tier = kTierFull;
+  double distance = 0;
+  bool forcedFull = false;
+  double x = 0, z = 0, y = 0, yaw = 0;
+  double waitTime = 0, travelTime = 0;
+  int laneChanges = 0, reroutes = 0;
+  int goalNode = -1;
+};
+
+// Complete headless traffic world over a RoadNetwork. It owns the lane graph, agents, junction reservations, flow macro
+// counts per edge, weather, hazards and the camera bubble for the three simulation tiers.
+struct TrafficWorld {
+  const RoadNetwork* net = nullptr;
+  LaneGraph graph;
+  std::vector<TrafficAgent> agents;
+  std::vector<TrafficReservation> reservations;
+  std::vector<TrafficFlow> flow;
+  std::vector<uint8_t> conflicts;  // connector conflict matrix
+  std::vector<TrafficHazard> hazards;
+  TrafficWeather weather;
+  TrafficRouteCache cache;
+  double time = 0, railAcc = 0, flowAcc = 0;
+  int nextId = 1;
+  double bubbleFull = 120, bubbleRail = 800, bubbleExit = 900;
+  double railRate = 20, flowRate = 1.5;
+  bool hasCamera = false;
+  double cameraX = 0, cameraZ = 0;
+  int flowGoalNode = -1;
+
+  void clear() {
+    net = nullptr;
+    agents.clear(); reservations.clear(); flow.clear(); conflicts.clear(); hazards.clear();
+    graph.edges.clear(); graph.connectors.clear(); graph.controls.clear();
+    cache.clear();
+    time = railAcc = flowAcc = 0;
+    nextId = 1;
+    hasCamera = false; cameraX = cameraZ = 0;
+    flowGoalNode = -1;
+  }
+
+  void setCamera(double x, double z) {
+    hasCamera = true;
+    cameraX = x; cameraZ = z;
+  }
+
+  void clearCamera() { hasCamera = false; }
+
+  bool build(const RoadNetwork& n, double laneFrac = 0.5, bool rh = true) {
+    net = &n;
+    agents.clear(); reservations.clear(); flow.clear(); conflicts.clear(); cache.clear();
+    if (!graph.build(n, laneFrac, rh)) return false;
+    flow.resize(graph.edges.size());
+    for (size_t i = 0; i < graph.edges.size(); i++) {
+      flow[i].edge = int(i);
+      flow[i].meanSpeed = graph.edges[i].speedLimit * weather.speedFactor;
+    }
+    const int C = int(graph.connectors.size());
+    conflicts.assign(size_t(C) * size_t(C), 0);
+    for (int i = 0; i < C; i++)
+      for (int j = i + 1; j < C; j++)
+        if (trafficConnectorsCross(graph.connectors[size_t(i)], graph.connectors[size_t(j)])) {
+          conflicts[size_t(i) * size_t(C) + size_t(j)] = 1;
+          conflicts[size_t(j) * size_t(C) + size_t(i)] = 1;
+        }
+    return true;
+  }
+
+  void seedFlow(int edge, int count, double meanSpeed = 0.0) {
+    if (edge < 0 || edge >= int(flow.size())) return;
+    flow[size_t(edge)].count = std::max(0, count);
+    flow[size_t(edge)].meanSpeed = meanSpeed > 0 ? meanSpeed : graph.edges[size_t(edge)].speedLimit * weather.speedFactor;
+  }
+
+  void addHazard(const TrafficHazard& h) {
+    if (h.seg < 0 || h.seg >= int(net ? net->segs.size() : 0)) return;
+    hazards.push_back(h);
+  }
+
+  void clearHazards() { hazards.clear(); }
+
+  std::vector<char> blockedVector() const {
+    std::vector<char> blocked;
+    if (!net) return blocked;
+    blocked.assign(net->segs.size(), 0);
+    for (const TrafficHazard& h : hazards)
+      if (h.blocked && h.seg >= 0 && h.seg < int(blocked.size())) blocked[size_t(h.seg)] = 1;
+    return blocked;
+  }
+
+  double edgeLength(int edge) const {
+    if (!net || edge < 0 || edge >= int(graph.edges.size())) return 0;
+    return net->segs[size_t(graph.edges[size_t(edge)].seg)].length;
+  }
+
+  void updatePose(TrafficAgent& a) const {
+    if (!net) return;
+    TrafficPose p;
+    if (a.connector >= 0 && a.connector < int(graph.connectors.size()))
+      trafficConnectorPose(*net, graph.connectors[size_t(a.connector)], a.connS, p);
+    else
+      trafficEdgePose(*net, graph, a.edge, a.s, a.w, p);
+    a.x = p.x; a.z = p.z; a.y = p.y;
+    a.yaw = std::atan2(p.tz, p.tx);
+  }
+
+  const TrafficAgent* findAgent(int id) const {
+    for (const TrafficAgent& a : agents)
+      if (a.active && a.id == id) return &a;
+    return nullptr;
+  }
+
+  // free-road speed limit for a lane position: road class, weather, driver speed jitter, curve cornering cap and hazards
+  double v0For(const TrafficAgent& a, int edge, double s, double speed) const {
+    (void)speed;
+    if (!net || edge < 0 || edge >= int(graph.edges.size())) return 1.0;
+    const LaneEdge& e = graph.edges[size_t(edge)];
+    const RoadSegment& sg = net->segs[size_t(e.seg)];
+    double v0 = std::min({ a.profile.vehicle.maxSpeed, e.speedLimit * weather.speedFactor,
+                           a.profile.vehicle.maxSpeed * a.profile.driver.desiredSpeedFactor });
+    v0 = std::max(1.0, v0);
+    const double grip = std::clamp(weather.grip, 0.2, 1.5);
+    const double aLat = a.profile.vehicle.maxLatAccel * (0.75 + 0.25 * a.profile.driver.skill) * grip;
+    const double bComf = std::max(0.3, a.profile.vehicle.comfortBrake * grip * (0.8 + 0.2 * a.profile.driver.skill));
+    for (const TrafficHazard& h : hazards) {
+      if (h.seg != e.seg) continue;
+      if (!h.blocked && s >= h.s0 - 30.0 && s <= h.s1 + 10.0)
+        v0 = std::min(v0, e.speedLimit * weather.speedFactor * std::clamp(h.speedFactor, 0.1, 1.0));
+    }
+    for (double dd = -2.0; dd <= 40.0; dd += 3.0) {
+      const double q = s + dd;
+      if (q < 0 || q > sg.length) continue;
+      const double kappa = trafficEdgeCurvature(*net, graph, edge, q);
+      if (kappa > 1e-4) {
+        const double vc = std::sqrt(aLat / std::max(kappa, 1e-6));
+        const double cap = std::sqrt(vc * vc + 2.0 * bComf * std::max(0.0, dd - 1.0));
+        v0 = std::min(v0, cap);
+      }
+    }
+    const double kNow = trafficEdgeCurvature(*net, graph, edge, s);
+    if (kNow > 1e-4) v0 = std::min(v0, std::sqrt(aLat / kNow));
+    return std::max(0.5, v0);
+  }
+
+  double connectorSpeed(const TrafficAgent& a, int ci, double s) const {
+    if (!net || ci < 0 || ci >= int(graph.connectors.size())) return 1.0;
+    const LaneConnector& c = graph.connectors[size_t(ci)];
+    double v0 = std::min({ a.profile.vehicle.maxSpeed, c.speedLimit * weather.speedFactor,
+                           a.profile.vehicle.maxSpeed * a.profile.driver.desiredSpeedFactor });
+    const double grip = std::clamp(weather.grip, 0.2, 1.5);
+    const double aLat = a.profile.vehicle.maxLatAccel * (0.75 + 0.25 * a.profile.driver.skill) * grip;
+    const double kappa = trafficConnectorCurvature(*net, c, s);
+    if (kappa > 1e-4) v0 = std::min(v0, std::sqrt(aLat / kappa));
+    return std::max(0.8, v0);
+  }
+
+  // nearest leader or follower registered on a lane edge; a car mid-change is registered on both lanes
+  TrafficGap scanEdgeGap(int edge, double refS, const TrafficAgent& me, double offset, bool ahead) const {
+    TrafficGap best;
+    if (!net || edge < 0 || edge >= int(graph.edges.size())) return best;
+    const double myLen = me.profile.vehicle.length;
+    for (const TrafficAgent& o : agents) {
+      if (!o.active || o.id == me.id) continue;
+      if (o.edge != edge && o.fromEdge != edge) continue;
+      const double otherS = o.s;
+      if (ahead) {
+        if (otherS <= refS + 0.05) continue;
+        const double gap = offset + otherS - refS - 0.5 * (myLen + o.profile.vehicle.length);
+        if (gap < best.gap) {
+          best.agent = o.id; best.gap = gap; best.dv = me.speed - o.speed;
+        }
+      } else {
+        if (otherS >= refS - 0.05) continue;
+        const double gap = refS - otherS - 0.5 * (myLen + o.profile.vehicle.length);
+        if (gap < best.gap) {
+          best.agent = o.id; best.gap = gap; best.dv = o.speed - me.speed;
+        }
+      }
+    }
+    return best;
+  }
+
+  TrafficGap leaderFor(const TrafficAgent& a) const {
+    TrafficGap best;
+    if (!net || !a.active) return best;
+    if (a.connector >= 0) {
+      const LaneConnector& c = graph.connectors[size_t(a.connector)];
+      for (const TrafficAgent& o : agents) {
+        if (!o.active || o.id == a.id || o.connector != a.connector) continue;
+        if (o.connS <= a.connS + 0.05) continue;
+        const double gap = o.connS - a.connS - 0.5 * (a.profile.vehicle.length + o.profile.vehicle.length);
+        if (gap < best.gap) {
+          best.agent = o.id; best.gap = gap; best.dv = a.speed - o.speed;
+        }
+      }
+      (void)c;
+      return best;
+    }
+    if (a.edge < 0 || a.edge >= int(graph.edges.size())) return best;
+    best = scanEdgeGap(a.edge, a.s, a, 0.0, true);
+    if (a.routeIndex + 1 < int(a.laneRoute.edges.size())) {
+      const int nextEdge = a.laneRoute.edges[size_t(a.routeIndex + 1)];
+      const int ci = trafficFindConnector(graph, a.edge, nextEdge);
+      const double clen = ci >= 0 ? graph.connectors[size_t(ci)].length : 0.0;
+      const double offset = std::max(0.0, edgeLength(a.edge) - a.s) + clen;
+      const TrafficGap ng = scanEdgeGap(nextEdge, 0.0, a, offset, true);
+      if (ng.agent >= 0 && ng.gap < best.gap) best = ng;
+    }
+    return best;
+  }
+
+  void releaseReservation(TrafficAgent& a) {
+    if (a.reservedConnector < 0) return;
+    for (size_t i = 0; i < reservations.size();) {
+      if (reservations[i].agent == a.id && reservations[i].connector == a.reservedConnector)
+        reservations.erase(reservations.begin() + ptrdiff_t(i));
+      else
+        i++;
+    }
+    a.reservedConnector = -1;
+    a.reservedEntry = a.reservedExit = 0;
+  }
+
+  // reserve a time slot on the next connector; conflicts are checked against intersecting connectors at the same node
+  bool tryReserve(TrafficAgent& a, int connIdx, double distLine) {
+    if (connIdx < 0 || connIdx >= int(graph.connectors.size())) return false;
+    if (a.reservedConnector == connIdx) return true;
+    const LaneConnector& c = graph.connectors[size_t(connIdx)];
+    const uint32_t rule = c.rule;
+    if ((rule & kConnectorStop) && a.stopTimer < 1.2) return false;
+    if (rule & kConnectorSignal) {
+      if (a.edge < 0 || a.edge >= int(graph.edges.size())) return false;
+      const LaneEdge& e = graph.edges[size_t(a.edge)];
+      const V2 dir = trafficSegEndDir(net->segs[size_t(e.seg)], e.forward);
+      if (!trafficSignalGreen(graph, c.node, dir, time)) return false;
+    }
+    const double v = std::max(a.speed, 4.0);
+    const double entry = time + std::max(0.0, distLine) / v + 0.3;
+    const double exit = entry + std::max(c.length, 1.0) / v + 0.8;
+    const int C = int(graph.connectors.size());
+    for (const TrafficReservation& r : reservations) {
+      if (r.agent == a.id || r.connector < 0 || r.connector >= C) continue;
+      const bool conflict = r.connector == connIdx || conflicts[size_t(connIdx) * size_t(C) + size_t(r.connector)] != 0;
+      if (!conflict) continue;
+      if (entry < r.exit - 0.05 && exit > r.entry + 0.05) return false;
+    }
+    releaseReservation(a);
+    TrafficReservation nr;
+    nr.connector = connIdx; nr.agent = a.id; nr.entry = entry; nr.exit = exit;
+    reservations.push_back(nr);
+    a.reservedConnector = connIdx;
+    a.reservedEntry = entry; a.reservedExit = exit;
+    return true;
+  }
+
+  // rebuild the remaining macro and lane route when a later segment becomes blocked
+  void maybeReroute(TrafficAgent& a) {
+    if (!net || a.rerouteCooldown > 0 || a.routeIndex + 1 >= int(a.route.segs.size())) return;
+    bool blockedAhead = false;
+    for (size_t k = size_t(a.routeIndex + 1); k < a.route.segs.size(); k++)
+      for (const TrafficHazard& h : hazards)
+        if (h.blocked && h.seg == a.route.segs[k]) blockedAhead = true;
+    if (!blockedAhead) return;
+    const int curEdge = a.edge;
+    const int curSeg = graph.edges[size_t(curEdge)].seg;
+    const bool curForward = graph.edges[size_t(curEdge)].forward;
+    const int endNode = trafficEdgeEndNode(*net, graph, curEdge);
+    if (endNode < 0) return;
+    std::vector<char> blocked = blockedVector();
+    TrafficCoarseRoute rest;
+    const uint32_t mask = a.profile.vehicle.vehicleClass;
+    const bool ok = a.goalNode >= 0 &&
+                    planTrafficRoute(*net, endNode, a.goalNode, mask, rest, &cache, &blocked) &&
+                    !rest.segs.empty();
+    TrafficCoarseRoute combined;
+    combined.valid = true;
+    combined.segs.push_back(curSeg);
+    combined.forward.push_back(curForward ? 1 : 0);
+    combined.length = net->segs[size_t(curSeg)].length;
+    combined.nodes.push_back(trafficEdgeStartNode(*net, graph, curEdge));
+    combined.nodes.push_back(endNode);
+    if (ok) {
+      for (size_t k = 0; k < rest.segs.size(); k++) {
+        combined.segs.push_back(rest.segs[k]);
+        combined.forward.push_back(rest.forward[k]);
+        combined.length += net->segs[size_t(rest.segs[k])].length;
+      }
+      for (size_t k = 1; k < rest.nodes.size(); k++) combined.nodes.push_back(rest.nodes[k]);
+    }
+    TrafficLaneRoute lr;
+    if (buildTrafficLaneRoute(*net, graph, combined, mask, lr, curEdge)) {
+      releaseReservation(a);
+      a.route = combined;
+      a.laneRoute = lr;
+      a.routeIndex = 0;
+      a.stopTimer = 0;
+      a.rerouteCooldown = 2.0;
+      a.reroutes++;
+    }
+  }
+
+  // MOBIL lane change with a safety gate, early turn anticipation and truck/bus outer-lane rules
+  void maybeLaneChange(TrafficAgent& a, double dt) {
+    (void)dt;
+    if (!net || a.changing || a.changeCooldown > 0 || a.edge < 0 || a.edge >= int(graph.edges.size())) return;
+    if (a.connector >= 0) return;
+    const int edge = a.edge;
+    const LaneEdge& cur = graph.edges[size_t(edge)];
+    const RoadSegment& sg = net->segs[size_t(cur.seg)];
+    const uint32_t mask = a.profile.vehicle.vehicleClass;
+    const RoadClassDef cd = roadClassForSegment(sg);
+    int maxRank = 0;
+    for (const LaneEdge& e : graph.edges)
+      if (e.seg == cur.seg && e.forward == cur.forward && (e.allowedVehicles & mask))
+        maxRank = std::max(maxRank, e.laneIndex);
+    const int rank = cur.laneIndex;
+    int desiredRank = rank;
+    bool turnForced = false;
+    const double distToEnd = std::max(0.0, sg.length - a.s);
+    bool laneDrop = false;
+    if (a.routeIndex + 1 < int(a.route.segs.size()) && a.routeIndex + 1 < int(a.laneRoute.edges.size())) {
+      const int nextSeg = a.route.segs[size_t(a.routeIndex + 1)];
+      const bool nextForward = a.route.forward[size_t(a.routeIndex + 1)] != 0;
+      int nextMaxRank = 0;
+      bool nextHasLane = false;
+      for (const LaneEdge& e : graph.edges) {
+        if (e.seg != nextSeg || e.forward != nextForward || !(e.allowedVehicles & mask)) continue;
+        nextMaxRank = std::max(nextMaxRank, e.laneIndex);
+        nextHasLane = true;
+      }
+      // lane drop or ramp taper: merge 150 m to 250 m before the taper end
+      if (nextHasLane && rank > nextMaxRank && distToEnd <= 150.0 + 100.0 * a.profile.driver.familiarity) {
+        desiredRank = nextMaxRank;
+        turnForced = true;
+        laneDrop = true;
+      }
+      const double anticipation = 18.0 + 22.0 * a.profile.driver.familiarity;  // 20 m to 40 m early
+      if (!laneDrop && distToEnd <= anticipation) {
+        const RoadSegment& nxt = net->segs[size_t(nextSeg)];
+        const V2 tin = trafficSegEndDir(sg, cur.forward);
+        const V2 tout = trafficSegStartDir(nxt, nextForward);
+        const double cr = cross2(tin, tout), dp = dot2(tin, tout);
+        if (cr > 0.25 && dp > -0.6) { desiredRank = maxRank; turnForced = true; }
+        else if (cr < -0.25 && dp > -0.6) { desiredRank = 0; turnForced = true; }
+      }
+    }
+    const bool heavy = (mask & (kVehicleTruck | kVehicleBus)) != 0;
+    const TrafficGap lead = leaderFor(a);
+    const double v0 = v0For(a, edge, a.s, a.speed);
+    const TrafficAgent* leadA = lead.agent >= 0 ? findAgent(lead.agent) : nullptr;
+    bool wantsOvertake = leadA != nullptr && lead.gap < 30.0 && leadA->speed < v0 - 1.0 && cd.overtake;
+    if (wantsOvertake && rank + 1 > maxRank) wantsOvertake = false;
+    if (wantsOvertake) {
+      if (desiredRank == rank) desiredRank = std::min(maxRank, rank + 1);
+    }
+    if (heavy && !wantsOvertake && !turnForced && rank > 0) desiredRank = 0;  // return to the outer lane
+    if (heavy && wantsOvertake && !turnForced && desiredRank == rank && rank == 0) desiredRank = std::min(maxRank, 1);
+    if (heavy && !wantsOvertake && !turnForced && desiredRank > 0) desiredRank = 0;
+    if (desiredRank == rank || desiredRank < 0 || desiredRank > maxRank) return;
+    if (wantsOvertake && desiredRank < rank) return;  // overtake on the left only
+    const int stepRank = desiredRank > rank ? rank + 1 : rank - 1;
+    const int cand = trafficEdgeAtRank(graph, cur.seg, cur.forward, stepRank, mask);
+    if (cand < 0 || cand == edge) return;
+    if (!(graph.edges[size_t(cand)].allowedVehicles & mask)) return;
+    if (!cd.overtake && !turnForced && desiredRank > rank) return;
+    const double grip = std::clamp(weather.grip, 0.2, 1.5);
+    const VehicleProfile& veh = a.profile.vehicle;
+    const DriverProfile& drv = a.profile.driver;
+    const TrafficGap oldLead = lead;
+    const double oldAccel = trafficIdmAccel(a.speed, v0, oldLead.gap, oldLead.dv, veh, drv, grip);
+    const TrafficGap newLead = scanEdgeGap(cand, a.s, a, 0.0, true);
+    const double newV0 = v0For(a, cand, a.s, a.speed);
+    const double newAccel = trafficIdmAccel(a.speed, newV0, newLead.gap, newLead.dv, veh, drv, grip);
+    const TrafficGap newFollower = scanEdgeGap(cand, a.s, a, 0.0, false);
+    double followerGain = 0.0;
+    if (newFollower.agent >= 0) {
+      const TrafficAgent* f = findAgent(newFollower.agent);
+      if (f) {
+        const double fV0 = v0For(*f, cand, f->s, f->speed);
+        const double fNew = trafficIdmAccel(f->speed, fV0, newFollower.gap, newFollower.dv, f->profile.vehicle, f->profile.driver, grip);
+        if (fNew < -4.0) return;  // safety gate: no hard braking for the new follower
+        const TrafficGap oldFollower = scanEdgeGap(edge, a.s, a, 0.0, false);
+        const TrafficAgent* of = oldFollower.agent >= 0 ? findAgent(oldFollower.agent) : nullptr;
+        double fOld = 0.0;
+        if (of) {
+          const double ofV0 = v0For(*of, edge, of->s, of->speed);
+          fOld = trafficIdmAccel(of->speed, ofV0, oldFollower.gap, oldFollower.dv, of->profile.vehicle, of->profile.driver, grip);
+        }
+        followerGain = fNew - fOld;
+      }
+    }
+    const double gain = newAccel - oldAccel + drv.politeness * followerGain;
+    const double threshold = turnForced ? -0.15 : 0.08;
+    if (gain < threshold) return;  // no ping-pong between lanes
+    a.changing = true;
+    a.fromEdge = edge;
+    a.edge = cand;
+    a.wFrom = a.w;
+    a.wTo = graph.edges[size_t(cand)].w;
+    a.changeT = 0;
+    a.changeDuration = std::clamp(2.5 + 1.5 * (1.0 - drv.skill) * 0.6 + 0.7 * drv.familiarity, 2.5, 4.0);
+    a.changeCooldown = 4.5;
+    a.laneChanges++;
+    a.laneRoute.edges[size_t(a.routeIndex)] = cand;
+  }
+
+  void stepAgent(TrafficAgent& a, double dt) {
+    if (!net || !a.active || a.finished || !(dt > 0) || a.edge < 0 || a.edge >= int(graph.edges.size())) return;
+    a.travelTime += dt;
+    a.changeCooldown = std::max(0.0, a.changeCooldown - dt);
+    a.rerouteCooldown = std::max(0.0, a.rerouteCooldown - dt);
+    const double grip = std::clamp(weather.grip, 0.2, 1.5);
+    const VehicleProfile& veh = a.profile.vehicle;
+    const DriverProfile& drv = a.profile.driver;
+
+    // inside a junction connector: follow the connector curve and advance to the next lane at the exit
+    if (a.connector >= 0) {
+      const LaneConnector& c = graph.connectors[size_t(a.connector)];
+      const double len = std::max(0.01, c.length);
+      TrafficGap lead;
+      for (const TrafficAgent& o : agents) {
+        if (!o.active || o.id == a.id || o.connector != a.connector || o.connS <= a.connS + 0.05) continue;
+        const double gap = o.connS - a.connS - 0.5 * (veh.length + o.profile.vehicle.length);
+        if (gap < lead.gap) { lead.agent = o.id; lead.gap = gap; lead.dv = a.speed - o.speed; }
+      }
+      const double v0 = connectorSpeed(a, a.connector, a.connS);
+      double acc = trafficIdmAccel(a.speed, v0, lead.gap, lead.dv, veh, drv, grip);
+      double nv = std::clamp(a.speed + acc * dt, 0.0, std::max(v0 + 4.0, 1.0));
+      double ds = 0.5 * (a.speed + nv) * dt;
+      double ns = a.connS + ds;
+      if (lead.agent >= 0) {
+        const double maxAdvance = std::max(0.0, lead.gap - 0.2);
+        if (ds > maxAdvance) {
+          ns = a.connS + maxAdvance;
+          nv = std::min(nv, std::max(0.0, a.speed - veh.maxBrake * grip * dt));
+        }
+      }
+      a.accel = (nv - a.speed) / std::max(dt, 1e-4);
+      a.speed = nv;
+      a.connS = std::clamp(ns, 0.0, len);
+      if (a.speed < 0.05) a.waitTime += dt;
+      if (a.connS >= len - 1e-4) {
+        releaseReservation(a);
+        const int nextIdx = a.routeIndex + 1;
+        if (nextIdx < int(a.laneRoute.edges.size())) {
+          a.routeIndex = nextIdx;
+          a.edge = a.laneRoute.edges[size_t(nextIdx)];
+          a.s = 0.0;
+          a.w = graph.edges[size_t(a.edge)].w;
+          a.connector = -1; a.connS = 0.0;
+          a.fromEdge = -1; a.changing = false;
+          a.stopTimer = 0.0;
+        } else {
+          a.connector = -1; a.connS = 0.0;
+          a.finished = true; a.speed = 0.0;
+        }
+      }
+      updatePose(a);
+      return;
+    }
+
+    // smooth lateral lane transition while registered on the source and target lanes
+    if (a.changing) {
+      a.changeT += dt;
+      const double f = std::clamp(a.changeT / std::max(0.1, a.changeDuration), 0.0, 1.0);
+      a.w = a.wFrom + (a.wTo - a.wFrom) * smooth01(f);
+      if (a.changeT >= a.changeDuration) {
+        a.changing = false;
+        a.fromEdge = -1;
+        a.w = a.wTo;
+      }
+    }
+
+    maybeReroute(a);
+    maybeLaneChange(a, dt);
+
+    const LaneEdge& e = graph.edges[size_t(a.edge)];
+    const RoadSegment& sg = net->segs[size_t(e.seg)];
+    const double segLen = std::max(0.01, sg.length);
+    int nextEdge = -1, connIdx = -1;
+    if (a.routeIndex + 1 < int(a.laneRoute.edges.size())) {
+      nextEdge = a.laneRoute.edges[size_t(a.routeIndex + 1)];
+      connIdx = trafficFindConnector(graph, a.edge, nextEdge);
+      if (connIdx < 0) nextEdge = -1;
+    }
+    const bool hasNext = nextEdge >= 0 && connIdx >= 0;
+    const double stopLine = std::max(0.0, segLen - 2.0);
+    const double distLine = std::max(0.0, stopLine - a.s);
+    bool allowedToEnter = false;
+    uint32_t rule = kConnectorNone;
+    if (hasNext) {
+      rule = graph.connectors[size_t(connIdx)].rule;
+      if ((rule & kConnectorStop) && distLine < 1.3 && a.speed < 0.6) a.stopTimer += dt;
+      else if (distLine > 2.8) a.stopTimer = 0.0;
+      allowedToEnter = tryReserve(a, connIdx, distLine);
+    }
+
+    double stopDist = 1e9;
+    if (hasNext && !allowedToEnter) stopDist = distLine;
+    else if (!hasNext) stopDist = std::max(0.0, segLen - 2.0 - a.s);
+    for (const TrafficHazard& h : hazards) {
+      if (h.seg != e.seg || !h.blocked) continue;
+      const double d = std::max(0.0, h.s0 - 2.0 - a.s);
+      stopDist = std::min(stopDist, d);
+    }
+
+    double v0 = v0For(a, a.edge, a.s, a.speed);
+    const double bComf = std::max(0.3, veh.comfortBrake * grip * (0.8 + 0.2 * drv.skill));
+    if (stopDist < 1e8) {
+      const double cap = std::sqrt(2.0 * bComf * std::max(0.0, stopDist));
+      v0 = std::min(v0, stopDist < 0.25 ? 0.0 : cap);
+    }
+    a.desiredSpeed = v0;
+    const TrafficGap lead = leaderFor(a);
+    double acc = trafficIdmAccel(a.speed, v0, lead.gap, lead.dv, veh, drv, grip);
+    if (stopDist < 1e8) {
+      const double vCap = std::sqrt(2.0 * bComf * std::max(0.0, stopDist));
+      if (a.speed > vCap + 0.05) {
+        const double aStop = -(a.speed * a.speed - vCap * vCap) / (2.0 * std::max(stopDist, 0.1));
+        acc = std::min(acc, aStop);
+      }
+      if (stopDist <= 0.15 && a.speed < 1.0) acc = std::min(acc, -veh.maxBrake * grip);
+    }
+    acc = std::clamp(acc, -veh.maxBrake * grip, veh.maxAccel * (0.65 + 0.35 * grip));
+    double nv = std::clamp(a.speed + acc * dt, 0.0, std::max(veh.maxSpeed, 0.0));
+    if (nv < 0.02 && acc < 0.0 && (stopDist < 0.5 || lead.gap < 0.5)) nv = 0.0;
+    const double ds = 0.5 * (a.speed + nv) * dt;
+    double ns = a.s + ds;
+    if (lead.agent >= 0) {
+      const double maxAdvance = std::max(0.0, lead.gap - 0.2);
+      if (ns - a.s > maxAdvance) {
+        ns = a.s + maxAdvance;
+        nv = std::min(nv, std::max(0.0, a.speed - veh.maxBrake * grip * dt));
+      }
+    }
+    if (stopDist < 1e8) {
+      const double maxS = a.s + std::max(0.0, stopDist);
+      if (ns > maxS) { ns = maxS; nv = 0.0; }
+      if (stopDist <= 0.05) nv = 0.0;
+    }
+    a.accel = (nv - a.speed) / std::max(dt, 1e-4);
+    a.speed = nv;
+    a.s = std::clamp(ns, 0.0, segLen);
+    if (a.speed < 0.05) a.waitTime += dt;
+
+    if (hasNext && a.s >= segLen - 0.06) {
+      if (a.reservedConnector != connIdx) {
+        a.s = std::max(0.0, segLen - 0.06);
+        a.speed = 0.0;
+      } else {
+        a.connector = connIdx;
+        a.connS = 0.0;
+        a.w = graph.edges[size_t(a.edge)].w;
+        a.fromEdge = -1;
+        a.changing = false;
+      }
+    } else if (!hasNext && a.s >= segLen - 2.05 && a.speed < 0.15) {
+      a.finished = true;
+      a.speed = 0.0;
+    }
+    updatePose(a);
+  }
+
+  double edgeDistanceToCamera(int edge) const {
+    if (!net || edge < 0 || edge >= int(graph.edges.size())) return 1e300;
+    const RoadSegment& sg = net->segs[size_t(graph.edges[size_t(edge)].seg)];
+    if (sg.sample.empty()) return 1e300;
+    const LaneEdge& e = graph.edges[size_t(edge)];
+    double best = 1e300;
+    const int stride = std::max(1, int(sg.sample.size()) / 12);
+    for (size_t i = 0; i < sg.sample.size(); i += size_t(stride)) {
+      const Sample& sm = sg.sample[i];
+      const double x = sm.x + sm.nx * e.w, z = sm.z + sm.nz * e.w;
+      best = std::min(best, std::hypot(x - cameraX, z - cameraZ));
+    }
+    const Sample& last = e.forward ? sg.sample.back() : sg.sample.front();
+    best = std::min(best, std::hypot(last.x + last.nx * e.w - cameraX, last.z + last.nz * e.w - cameraZ));
+    return best;
+  }
+
+  void recycleAgent(TrafficAgent& a) {
+    releaseReservation(a);
+    if (a.edge >= 0 && a.edge < int(flow.size())) {
+      TrafficFlow& fl = flow[size_t(a.edge)];
+      fl.count++;
+      if (fl.meanSpeed <= 0) fl.meanSpeed = a.speed;
+      else fl.meanSpeed = 0.85 * fl.meanSpeed + 0.15 * a.speed;
+    }
+    a.active = false;
+  }
+
+  void updateTiers() {
+    for (TrafficAgent& a : agents) {
+      if (!a.active) continue;
+      if (!hasCamera) {
+        a.tier = kTierFull;
+        a.distance = 0;
+        continue;
+      }
+      a.distance = std::hypot(a.x - cameraX, a.z - cameraZ);
+      if (a.distance > bubbleExit) { recycleAgent(a); continue; }
+      a.tier = (a.distance <= bubbleFull || a.forcedFull) ? kTierFull : kTierRail;
+    }
+  }
+
+  void spawnFromFlow(int flowIndex) {
+    if (!net || flowIndex < 0 || flowIndex >= int(flow.size())) return;
+    TrafficFlow& fl = flow[size_t(flowIndex)];
+    if (fl.count <= 0 || fl.edge < 0 || fl.edge >= int(graph.edges.size())) return;
+    const LaneEdge& e = graph.edges[size_t(fl.edge)];
+    const RoadSegment& sg = net->segs[size_t(e.seg)];
+    if (sg.length < 8.0) return;
+    const double spacing = 4.4 + std::max(4.0, fl.meanSpeed * 1.5);  // length + max(4 m, speed * 1.5 s)
+    const int maxCars = std::max(1, int(sg.length / spacing));
+    const int n = std::min(fl.count, maxCars);
+    for (int k = 0; k < n; k++) {
+      const double pos = spacing * (k + 0.5);
+      if (pos > sg.length - 3.0) break;
+      bool occupied = false;
+      for (const TrafficAgent& o : agents)
+        if (o.active && (o.edge == fl.edge || o.fromEdge == fl.edge) && std::fabs(o.s - pos) < spacing * 0.8) occupied = true;
+      if (occupied) continue;
+      int goal = flowGoalNode;
+      if (goal < 0) {
+        int startNode = trafficEdgeStartNode(*net, graph, fl.edge);
+        if (startNode >= 0) {
+          double best = -1;
+          for (int ni = 0; ni < int(net->nodes.size()); ni++) {
+            const double d = len2(net->nodes[size_t(ni)].p - net->nodes[size_t(startNode)].p);
+            if (d > best) { best = d; goal = ni; }
+          }
+          if (goal == startNode) goal = -1;
+        }
+      }
+      const TrafficProfile prof = trafficProfile(kVehicleCar, uint32_t(fl.edge * 131 + k * 17 + nextId * 7), 0.5);
+      const double sp = fl.meanSpeed > 0 ? std::min(fl.meanSpeed, graph.edges[size_t(fl.edge)].speedLimit * weather.speedFactor) : -1.0;
+      if (spawn(fl.edge, goal, prof, pos, sp) >= 0) fl.count--;
+    }
+  }
+
+  void updateFlow() {
+    for (size_t i = 0; i < flow.size(); i++) {
+      TrafficFlow& fl = flow[i];
+      if (fl.edge < 0 || fl.edge >= int(graph.edges.size())) continue;
+      if (fl.meanSpeed <= 0) fl.meanSpeed = graph.edges[size_t(fl.edge)].speedLimit * weather.speedFactor;
+      fl.headway = fl.count > 0 ? net->segs[size_t(graph.edges[size_t(fl.edge)].seg)].length / double(fl.count) : 0.0;
+      if (hasCamera && fl.count > 0 && edgeDistanceToCamera(fl.edge) <= bubbleRail) spawnFromFlow(int(i));
+    }
+  }
+
+  // spawn a vehicle on a lane edge with an optional goal node; the route is planned once and cached
+  int spawn(int startEdge, int goalNode, const TrafficProfile& profile, double startS = -1.0, double speed = -1.0) {
+    if (!net || startEdge < 0 || startEdge >= int(graph.edges.size())) return -1;
+    const LaneEdge& fe = graph.edges[size_t(startEdge)];
+    const RoadSegment& sg = net->segs[size_t(fe.seg)];
+    if (sg.sample.size() < 2 || sg.length < 1.0) return -1;
+    const uint32_t mask = profile.vehicle.vehicleClass;
+    if (!(fe.allowedVehicles & mask)) return -1;
+    TrafficCoarseRoute route;
+    route.valid = true;
+    route.segs.push_back(fe.seg);
+    route.forward.push_back(fe.forward ? 1 : 0);
+    route.length = sg.length;
+    route.nodes.push_back(trafficEdgeStartNode(*net, graph, startEdge));
+    const int endNode = trafficEdgeEndNode(*net, graph, startEdge);
+    route.nodes.push_back(endNode);
+    if (goalNode >= 0 && endNode >= 0 && goalNode != endNode) {
+      std::vector<char> blocked = blockedVector();
+      bool anyBlocked = false;
+      for (char c : blocked) if (c) anyBlocked = true;
+      TrafficCoarseRoute rest;
+      if (planTrafficRoute(*net, endNode, goalNode, mask, rest, &cache, anyBlocked ? &blocked : nullptr) &&
+          !rest.segs.empty()) {
+        for (size_t k = 0; k < rest.segs.size(); k++) {
+          route.segs.push_back(rest.segs[k]);
+          route.forward.push_back(rest.forward[k]);
+          route.length += net->segs[size_t(rest.segs[k])].length;
+        }
+        for (size_t k = 1; k < rest.nodes.size(); k++) route.nodes.push_back(rest.nodes[k]);
+      }
+    }
+    TrafficLaneRoute lr;
+    if (!buildTrafficLaneRoute(*net, graph, route, mask, lr, startEdge)) return -1;
+    TrafficAgent a;
+    a.id = nextId++;
+    a.active = true;
+    a.profile = profile;
+    a.route = route;
+    a.laneRoute = lr;
+    a.routeIndex = 0;
+    a.edge = lr.edges[0];
+    a.w = graph.edges[size_t(a.edge)].w;
+    a.goalNode = goalNode;
+    a.s = startS >= 0 ? std::clamp(startS, 0.0, std::max(0.0, sg.length - 2.2)) : std::min(3.0, std::max(0.0, sg.length * 0.2));
+    a.speed = speed >= 0 ? std::max(0.0, speed) : std::min(8.0, graph.edges[size_t(startEdge)].speedLimit * weather.speedFactor * 0.5);
+    updatePose(a);
+    if (hasCamera) {
+      a.distance = std::hypot(a.x - cameraX, a.z - cameraZ);
+      a.tier = a.distance <= bubbleFull ? kTierFull : kTierRail;
+    }
+    agents.push_back(a);
+    return a.id;
+  }
+
+  void promote(int agentId) {
+    for (TrafficAgent& a : agents)
+      if (a.active && a.id == agentId) { a.forcedFull = true; a.tier = kTierFull; return; }
+  }
+
+  // advance the simulation: full tier every step, rail tier at railRate, flow tier at flowRate
+  void step(double dt) {
+    if (!net || !(dt > 0)) return;
+    time += dt;
+    updateTiers();
+    railAcc += dt;
+    const double railPeriod = railRate > 0 ? 1.0 / railRate : 1.0;
+    const bool doRail = railAcc >= railPeriod;
+    const double railDt = std::min(railAcc, 0.25);
+    if (doRail) railAcc = std::fmod(railAcc, railPeriod);
+    flowAcc += dt;
+    const double flowPeriod = flowRate > 0 ? 1.0 / flowRate : 1.0;
+    const bool doFlow = flowAcc >= flowPeriod;
+    if (doFlow) flowAcc = std::fmod(flowAcc, flowPeriod);
+    for (TrafficAgent& a : agents) {
+      if (!a.active || a.finished) continue;
+      if (a.tier == kTierFull) {
+        double rem = dt;
+        while (rem > 1e-9) {
+          const double h = std::min(rem, 0.05);
+          stepAgent(a, h);
+          if (!a.active || a.finished) break;
+          rem -= h;
+        }
+      } else if (a.tier == kTierRail && doRail) {
+        double rem = railDt;
+        while (rem > 1e-9) {
+          const double h = std::min(rem, 0.05);
+          stepAgent(a, h);
+          if (!a.active || a.finished) break;
+          rem -= h;
+        }
+      }
+    }
+    if (doFlow) {
+      updateFlow();
+      // newly spawned agents from flow order for the next step
+      for (TrafficAgent& a : agents)
+        if (a.active && !a.finished && a.tier == kTierRail) { /* stepped on the next rail tick */ }
+    }
+  }
+};
 
 }  // namespace road
