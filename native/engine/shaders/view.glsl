@@ -58,7 +58,7 @@ vec4 sandAt(vec2 p) {  // height, slope x, slope z, wetness
     float y = eHere.y;
     vec3 g = eHere.g;
     shelf(y, g);
-    return vec4(y + PL.sea, chartSlope(g), y < 0.0 ? 1.0 : 0.65 * smoothstep(0.45, 0.05, y));
+    return vec4(roadSurface(p, y + PL.sea), chartSlope(g), y < 0.0 ? 1.0 : 0.65 * smoothstep(0.45, 0.05, y));
   }
 }
 

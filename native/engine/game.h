@@ -372,8 +372,31 @@ struct Game {
   float loud() const { return mute ? 0.f : set_[Settings::VOLUME] * (inSpace ? 0.18f : 1.f); }
 
   float groundAt(float x, float z) const {
-    return float(std::max(planet::height(W.chart.dir(x, z)), planet::body ? -1e9 : 0.0) - W.datum);
+    const planet::D3 n = W.chart.dir(x, z);
+    return float(std::max(road::height(n, planet::height(n)), planet::body ? -1e9 : 0.0) - W.datum);
   }
+
+  double terrainAt(const planet::D3& n) const { return road::height(n, planet::height(n)); }
+
+  // the road or embankment height under x, z, when a road touches that place
+  bool roadGround(float x, float z, float& out) const {
+    const planet::D3 n = W.chart.dir(x, z);
+    bool on = false;
+    const double h = road::height(n, planet::height(n), &on);
+    if (!on) return false;
+    out = float(std::max(h, planet::body ? -1e9 : 0.0) - W.datum);
+    return true;
+  }
+
+  // road.inc
+  uint64_t roadChart = 0;
+  bool roadToolOn = false, roadHasStart = false, roadToolPrevL = false, roadToolPrevR = false;
+  double roadStartX = 0, roadStartZ = 0;
+  uint32_t roadMarkPreset = road::kMarkAll;  // marking rule for new junctions and split nodes
+  void makeRoads();
+  void updateRoadMesh();
+  bool roadRaycast(double& x, double& z, float maxDist = 140.f) const;  // ray onto H_final in the view chart
+  void roadTool(float dt);  // two-click spline placement tool (F6)
 
   bool playable() const { return beach.live() && (beach.liveFrames > 4); }
 

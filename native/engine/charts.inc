@@ -13,6 +13,7 @@ void Game::startPlanet() {
   for (int i = 0; i < 400 && planet::height(n) < 1.2; i++) n = planet::unit(n + up * (0.25 / planet::R));
   placeOn(n, up * -1.0 + planet::cross(n, up) * 0.9, 1.6);
   pitch = -0.16f;
+  makeRoads();
   home[1] = n0;
   home[0] = planet::unit(up * -1.0);
   home[2] = planet::cross(home[0], n0);
@@ -65,7 +66,7 @@ void Game::planetFrame() {
   planet::D3 n = under();
   if (eye.y + W.datum < 6000) W.lookForFalls(n);
   const bool was = beach.live();
-  const double ground = planet::height(n), agl = eye.y + W.datum - std::max(ground, 0.0),
+  const double ground = terrainAt(n), agl = eye.y + W.datum - std::max(ground, 0.0),
                v = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
   const bool on = bubble || (was && !bubbled ? agl < 45 && v < 60 : agl < 32 && v < 45);
   if (bubbled && !bubble) tooled = false;
@@ -176,6 +177,7 @@ void Game::planetFrame() {
         }
       }
   }
+  if (W.chart.id != roadChart) updateRoadMesh();
   W.fill(p, eye.x, eye.z, eye.y + W.datum, 0);
   // seasonal fields for the shaders: spin axis, lagged seasonal term, declination, hour angle, cloud and rain
   {

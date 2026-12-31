@@ -144,7 +144,7 @@ def compile_(name, src, flags):
 
 def flags():
     sdk = ['/I', os.path.join(os.environ['VULKAN_SDK'], 'Include')]
-    planet = ['/arch:AVX', '/std:c++20', '/EHsc', '/fp:fast', *WARN, '/DATOMICS_ENABLE_DLSS', '/I', 'obj', '/I', 'sandbox', '/I', 'dlss', *sdk]
+    planet = ['/arch:AVX', '/std:c++20', '/EHsc', '/bigobj', '/fp:fast', *WARN, '/DATOMICS_ENABLE_DLSS', '/I', 'obj', '/I', 'sandbox', '/I', 'dlss', *sdk]
     api = ['/O2', '/std:c++20', '/EHsc', *WARN, '/I', 'obj', *sdk]
     box = ['/O2', '/arch:AVX', '/std:c++20', '/EHsc', '/fp:fast', *WARN, '/I', 'sandbox']
     menu = ['/O2', '/Oi', '/GL', '/arch:AVX', '/fp:fast', '/std:c++17', '/EHsc', '/W3', '/wd4244', '/wd4267', '/wd4305', '/wd4996', '/DNDEBUG']

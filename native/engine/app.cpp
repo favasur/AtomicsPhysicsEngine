@@ -101,6 +101,7 @@ struct Running {
 #include "../sandbox/universe.h"
 #include "../sandbox/tunnel_mesh.h"
 #include "../sandbox/cave_gen.h"
+#include "../sandbox/proc_audio.hpp"
 #include "sandbox_sink.h"
 
 namespace beachgame {
@@ -157,6 +158,7 @@ namespace beachgame {
 #include "felling.inc"
 #include "homestead.inc"
 #include "charts.inc"
+#include "road.inc"
 #include "sandbox.inc"
 #include "tunnel.inc"
 #include "frame.inc"

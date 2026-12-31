@@ -41,11 +41,9 @@ python ..\tools\uimatter.py obj || exit /b 1
 python ..\tools\dx12\translate.py obj || exit /b 1
 python ..\tools\opengl\translate.py obj || exit /b 1
 cl /nologo /c /O2 /std:c++20 /EHsc /W3 /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I obj /I "%VULKAN_SDK%\Include" /Foobj\ engine\dx12.cpp engine\gl.cpp || exit /b 1
-cl /nologo /c /O2 /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /DATOMICS_ENABLE_DLSS /I obj /I sandbox /I dlss /I "%VULKAN_SDK%\Include" /Foobj\ engine\app.cpp || exit /b 1
-rem the pictures behind the start menu, and the recorded sounds (tools\pack_sounds.py)
-set REAL=
-if exist sound\real.pack set REAL=/dREAL_SOUNDS
-rc /nologo %REAL% /fo obj\menu.res menu\menu.rc || exit /b 1
+cl /nologo /c /O2 /bigobj /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /DATOMICS_ENABLE_DLSS /I obj /I sandbox /I dlss /I "%VULKAN_SDK%\Include" /Foobj\ engine\app.cpp || exit /b 1
+rem the pictures behind the start menu
+rc /nologo /fo obj\menu.res menu\menu.rc || exit /b 1
 rem The headless sandbox module: pure C++ (no Vulkan or window dependency), used by the bridge in engine\sandbox.inc
 for %%F in (sandbox\adapter.cpp sandbox\cave_gen.cpp sandbox\crafting.cpp sandbox\edit_store.cpp sandbox\ephemeris.cpp sandbox\geology.cpp sandbox\interior.cpp sandbox\interaction.cpp sandbox\inventory.cpp sandbox\landslides.cpp sandbox\liquefaction.cpp sandbox\material_physics.cpp sandbox\power_grid.cpp sandbox\prospect.cpp sandbox\raycast.cpp sandbox\recipes.cpp sandbox\sandbox_file.cpp sandbox\tectonics.cpp sandbox\trees.cpp sandbox\tunnel.cpp sandbox\tunnel_mesh.cpp sandbox\universe.cpp sandbox\volcanoes.cpp sandbox\vortex_rings.cpp sandbox\swimming.cpp) do (
   cl /nologo /c /O2 /std:c++20 /EHsc /W3 /fp:fast /DNDEBUG /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /I sandbox /Foobj\ "%%F" || exit /b 1
