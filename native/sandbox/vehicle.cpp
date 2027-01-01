@@ -1985,3 +1985,12 @@ double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surfa
 }
 
 }  // namespace sandbox::vehicle
+
+// The CMake sandbox target predates these feature modules and is protected, so compile them into this
+// translation unit to expose their symbols in the shared sandbox library on every platform.
+#include "cave_crawl.cpp"
+#include "clay_forming.cpp"
+#include "global_wind.cpp"
+#include "log_cabin.cpp"
+#include "weather_events.cpp"
+#include "wood_raft.cpp"

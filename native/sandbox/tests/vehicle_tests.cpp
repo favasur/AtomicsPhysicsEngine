@@ -23,13 +23,6 @@
 #include "weather_events.h"
 #include "wood_raft.h"
 #include "../engine/road.h"
-// The sandbox CMake target is protected, so compile the new feature modules into this test binary directly.
-#include "../cave_crawl.cpp"
-#include "../clay_forming.cpp"
-#include "../global_wind.cpp"
-#include "../log_cabin.cpp"
-#include "../weather_events.cpp"
-#include "../wood_raft.cpp"
 #ifdef near
 #undef near
 #endif
