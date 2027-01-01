@@ -847,6 +847,10 @@ struct Game {
   std::unique_ptr<sandbox::AnalyticAdapter> tectAdapter;       // world interface for the geology strata
   std::unique_ptr<sandbox::LandslideModel> tectSlopeModel;     // Section 6 infinite-slope, rain and Newmark model
   std::unique_ptr<sandbox::LiquefactionModel> tectLiquefaction;  // Section 7 cyclic pore-pressure and sand-boil model
+  std::unique_ptr<sandbox::EnsoModel> tectEnso;                // equatorial ocean-atmosphere oscillator
+  sandbox::EnsoState tectEnsoState;
+  sandbox::SinkholeCoverState tectSinkhole;                    // Section 8 cover-collapse coupling state
+  double tectEnsoClock = 0.0, tectEnsoT_E = 0.0, tectEnsoRainMult = 1.0, tectEnsoDipole = 0.0;
   bool tectSlopeReady = false, tectSlopeRooted = true;
   bool tectLiquefiedAnnounced = false, tectSandBoilSeen = false;
   sandbox::LandslideState tectSlope;

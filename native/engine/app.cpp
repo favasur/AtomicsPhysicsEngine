@@ -79,6 +79,7 @@ struct Running {
 // the global namespace, so their types match the separately compiled sandbox .cpp files.
 #include "../sandbox/adapter.h"
 #include "../sandbox/edit_store.h"
+#include "../sandbox/enso.h"
 #include "../sandbox/ephemeris.h"
 #include "../sandbox/geology.h"
 #include "../sandbox/interaction.h"
@@ -97,6 +98,7 @@ struct Running {
 #include "../sandbox/recipes.h"
 #include "../sandbox/sandbox_file.h"
 #include "../sandbox/seasons.h"
+#include "../sandbox/sinkhole.h"
 #include "../sandbox/tunnel.h"
 #include "../sandbox/universe.h"
 #include "../sandbox/tunnel_mesh.h"

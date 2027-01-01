@@ -247,7 +247,7 @@ void Game::blastSeen(Vec3 p, float s) {
       if (std::hypot(p.x - eye.x, p.z - eye.z) < 120) hitStop = 0.14f;
     }
   }
-  const bool air = planet::body != 1 && planet::body != planet::ROCK || bubble;
+  const bool air = planet::hasAir(planet::body) && planet::body != 1 && planet::body != planet::ROCK || bubble;
   if (!bubble && s > 0.8f && p.y - float(groundAt(p.x, p.z)) < 1.2f * R && p.y > -W.datum - 0.5) {
     const Vec3 foot{ p.x, groundAt(p.x, p.z), p.z };
     if (air) start(DUST, foot, R, s, 3.5f + 0.8f * R, {}, {}, 0, 0.05f);

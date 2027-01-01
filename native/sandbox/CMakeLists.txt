@@ -4,6 +4,7 @@ add_library(sandbox STATIC
   cave_gen.cpp
   crafting.cpp
   edit_store.cpp
+  enso.cpp
   ephemeris.cpp
   geology.cpp
   interior.cpp
@@ -18,6 +19,7 @@ add_library(sandbox STATIC
   recipes.cpp
   sandbox_file.cpp
   seasons.cpp
+  sinkhole.cpp
   solar_system.cpp
   star_system.cpp
   surface_lod.cpp

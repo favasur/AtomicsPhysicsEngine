@@ -8,6 +8,10 @@ struct News {
 
 static constexpr News NEWS[] = {
   { "Version 27.01.01: Roads, real vehicles and the sky", nullptr },
+  { "Solid planets to land on",
+    "Mercury, Venus, Mars, Pluto, Ceres, Eris, Haumea and Makemake are playable worlds by default. Each has its own "
+    "surface seed, rock colours, gravity and World menu globe. Venus has dense yellow haze and Mars has thin dusty air; "
+    "the other solid worlds are airless. All of them can be landed on and dug, and the home system sky shows them." },
   { "Road network and traffic",
     "Build a connected road network with junctions, pads and road signs. Roads carry real lane arrays, asphalt markings and "
     "lane-following traffic cars with procedural engine and tyre sound. Tier 1 traffic advances with kinematic lane stepping." },

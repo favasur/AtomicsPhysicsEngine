@@ -86,8 +86,11 @@ layout(buffer_reference, scalar) buffer Planet {
   // w: the moon. 3 bits colour, 5 how its great craters are turned, 10 its size (thousandths), 4 how many great craters
   ivec4 seed;
   // Solar System sky bodies, written by the processor in double precision after subtracting the camera position.
-  // count.x bodies follow, four vec4 each: (direction xyz, sine of angular radius), (albedo rgb, kind),
-  // (direction to the Sun in chart axes xyz, relative irradiance 1/r_AU^2), (ring flag, spare, spare, spare).
+  // count.x bodies follow, four vec4 each: (direction xyz, sine of angular radius), (albedo rgb, appearance style),
+  // (direction to the Sun in chart axes xyz, relative irradiance 1/r_AU^2), (spin axis xyz in chart axes, spin phase).
   ivec4 solarCount;
-  vec4 solar[64];
+  vec4 solar[512];
+  // solid planets of the home system: x appearance style (0 none, 1 Mercury .. 8 Makemake), y air kind (0 none, 1 Venus dense,
+  // 2 Mars thin), z and w spare
+  ivec4 solid;
 };

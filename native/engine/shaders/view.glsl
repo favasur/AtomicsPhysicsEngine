@@ -135,10 +135,11 @@ vec3 sunlight() {
 float airTopM() { return PL.build[24]; }
 float airHR() { return PL.build[25] * THIN; }
 float airHM() { return PL.build[26] * THIN; }
-#define MIE (PL.falls.w == 3 ? 9.0e-5 : 3.0e-5)
-// Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light
-#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : AIRS[PL.seed.y & 255])
-#define AIREXT (PL.falls.w == 3 ? vec3(6.0e-5, 8.5e-5, 13.0e-5) : RAY)
+#define MIE (PL.falls.w == 3 ? 9.0e-5 : PL.solid.y == 1 ? 9.0e-5 : PL.solid.y == 2 ? 3.2e-5 : 3.0e-5)
+// Rime's air is thin and cold, Ember's is full of red dust, which swallows blue light. Venus has dense pale yellow haze;
+// Mars has thin dusty air that swallows blue and lets the ground look red.
+#define RAY (PL.falls.w == 3 ? vec3(12.5e-5, 5.6e-5, 2.6e-5) : PL.falls.w == 2 ? vec3(2.4e-5, 6.0e-5, 13.0e-5) : PL.solid.y == 1 ? vec3(15.0e-5, 14.0e-5, 9.0e-5) : PL.solid.y == 2 ? vec3(9.8e-5, 6.0e-5, 3.4e-5) : AIRS[PL.seed.y & 255])
+#define AIREXT (PL.falls.w == 3 ? vec3(6.0e-5, 8.5e-5, 13.0e-5) : PL.solid.y == 1 ? vec3(6.0e-5, 7.0e-5, 11.0e-5) : PL.solid.y == 2 ? vec3(6.5e-5, 7.5e-5, 9.5e-5) : RAY)
 
 // how much longer the way through the air is than straight up
 float airMass(float mu) { return 1.0 / (max(mu, 0.0) + 0.092 * exp(-8.0 * max(mu, 0.0))); }

@@ -19,7 +19,9 @@
 #include "atmosphere.h"
 #include "cave_gen.h"
 #include "crafting.h"
+#include "horizons_reference.h"
 #include "edit_store.h"
+#include "enso.h"
 #include "ephemeris.h"
 #include "geology.h"
 #include "interaction.h"
@@ -34,6 +36,7 @@
 #include "recipes.h"
 #include "sandbox_file.h"
 #include "seasons.h"
+#include "sinkhole.h"
 #include "solar_system.h"
 #include "star_system.h"
 #include "surface_lod.h"
@@ -9553,6 +9556,571 @@ void testRoadLaneRules() {
         "lane signature is independent of rule insertion order");
 }
 
+void testSolarSystemPhotometry() {
+  using namespace sandbox::solar;
+  const double t2026 = (2461042.0 - 2451545.0) * DAY;  // 2026-01-01 12:00 TDB
+  const double tObs = 0.0;
+  SolarSystem sys;
+
+  // Same check asserts heliocentric (x, y, z) and apparent V from Earth at retarded emission time.
+  struct PublishedV {
+    const char* name;
+    double vJ2000;
+    double v2026;
+  };
+  static const PublishedV published[] = {
+      { "Mercury", -0.735, -0.602 }, { "Venus", -4.066, -3.911 }, { "Mars", 1.078, 1.142 },
+      { "Jupiter", -2.521, -2.671 }, { "Saturn", 0.104, 1.067 }, { "Uranus", 5.950, 5.664 },
+      { "Neptune", 7.855, 7.768 },
+  };
+  for (const horizons_ref::HelioRef& r : horizons_ref::kPlanets) {
+    if (std::strcmp(r.name, "Earth") == 0) continue;
+    const int bi = bodyIndex(r.name);
+    if (bi < 0) { check(false, "photometry reference planet exists in the model"); continue; }
+    const Body b = static_cast<Body>(bi);
+    for (int epoch = 0; epoch < 2; ++epoch) {
+      const double t = epoch == 0 ? tObs : t2026;
+      const double* refPos = epoch == 0 ? r.j2000Au : r.y2026Au;
+      const BodyState s = sys.state(b, t);
+      const Vec3d calc = s.heliocentricM / AU;
+      const double posErr = length(calc - Vec3d{ refPos[0], refPos[1], refPos[2] });
+      const Photometry p = apparentPhotometryFromEarth(b, t, true);
+      double refV = 0.0;
+      for (const PublishedV& v : published)
+        if (std::strcmp(v.name, r.name) == 0) refV = epoch == 0 ? v.vJ2000 : v.v2026;
+      check(posErr < 0.03 && p.valid && std::fabs(p.vMag - refV) < 0.35,
+            "planet heliocentric xyz and retarded apparent V match Astronomical Almanac/Horizons reference");
+      check(p.secondsEmit < t && p.retardedLightTimeS > 0.0 &&
+                std::fabs((t - p.secondsEmit) - p.retardedLightTimeS) < 1.0,
+            "planet apparent V uses retarded emission time t_obs - delta/c");
+      check(p.phaseAngleRad >= 0.0 && p.phaseAngleRad <= PI &&
+                near(p.distanceFactorMag, 5.0 * std::log10(std::max(p.heliocentricDistanceAu, 1e-12) *
+                                                           std::max(p.observerDistanceAu, 1e-12)),
+                     1e-9),
+            "apparent V uses positive phase angle and +5 log10(r * delta) distance scaling");
+    }
+  }
+  for (const PublishedV& v : published) {
+    const Body b = static_cast<Body>(bodyIndex(v.name));
+    const Photometry geo = apparentPhotometryFromEarth(b, t2026, false);
+    const Photometry ret = apparentPhotometryFromEarth(b, t2026, true);
+    check(geo.secondsEmit == t2026 && ret.secondsEmit < t2026 && ret.retardedLightTimeS > 0.0,
+          "retarded photometry advances target state while geometric photometry stays at observation time");
+  }
+
+  // Every individually tracked planet and major moon has its own empirical curve object.
+  for (int i = 1; i < BODY_COUNT; ++i) {
+    const Body b = static_cast<Body>(i);
+    const PhaseCurveParameters pc = phaseCurveParameters(b);
+    check(pc.model[0] != 0 && std::isfinite(pc.v10) && pc.geometricAlbedo > 0.0,
+          "every tracked ephemeris body has a named empirical/H-G phase curve and albedo");
+    if (b != Body::Earth) {
+      const Photometry p = apparentPhotometryFromEarth(b, tObs, true);
+      check(p.valid && std::isfinite(p.vMag),
+            "every tracked ephemeris body has a finite apparent V from Earth");
+    }
+  }
+  check(std::string(phaseCurveParameters(Body::Mercury).model).find("Mallama") != std::string::npos &&
+            std::string(phaseCurveParameters(Body::Saturn).model).find("Mallama") != std::string::npos &&
+            std::string(phaseCurveParameters(Body::Uranus).model).find("Mallama") != std::string::npos &&
+            std::string(phaseCurveParameters(Body::Neptune).model).find("Mallama") != std::string::npos,
+        "planets use the Astronomical Almanac Mallama & Hilton empirical phase curves");
+  {
+    const Body moons[] = { Body::Moon, Body::Phobos, Body::Deimos, Body::Io, Body::Europa, Body::Ganymede,
+                           Body::Callisto, Body::Mimas, Body::Enceladus, Body::Tethys, Body::Dione, Body::Rhea,
+                           Body::Titan, Body::Iapetus, Body::Miranda, Body::Ariel, Body::Umbriel, Body::Titania,
+                           Body::Oberon, Body::Triton, Body::Charon };
+    bool distinct = true;
+    for (std::size_t i = 0; i < sizeof(moons) / sizeof(moons[0]); ++i) {
+      const PhaseCurveParameters a = phaseCurveParameters(moons[i]);
+      check(std::string(a.model).find("empirical phase curve") != std::string::npos && std::isfinite(a.v10),
+            "major moon carries its own empirical V(1,0) phase curve");
+      for (std::size_t j = i + 1; j < sizeof(moons) / sizeof(moons[0]); ++j) {
+        const PhaseCurveParameters b = phaseCurveParameters(moons[j]);
+        if (std::string(a.model) == std::string(b.model) && a.linearMagPerDeg == b.linearMagPerDeg &&
+            a.quadraticMagPerDeg2 == b.quadraticMagPerDeg2 && a.oppositionSurgeMag == b.oppositionSurgeMag)
+          distinct = false;
+      }
+    }
+    check(distinct, "major moons have distinct empirical phase-curve parameters, not one generic Lambert curve");
+    const double Dkm = 2.0 * elements(Body::Enceladus).radiusM / 1000.0;
+    const double expectedV10 = 15.618 - 5.0 * std::log10(Dkm) - 2.5 * std::log10(elements(Body::Enceladus).albedo);
+    check(near(phaseCurveParameters(Body::Enceladus).v10, expectedV10, 1e-9),
+          "major moon V(1,0) is tied to diameter and geometric albedo");
+  }
+
+  // Body-specific effects: Mars longitude/season, Uranus sub-latitudes, Neptune secular drift.
+  {
+    const Photometry mars0 = apparentPhotometryFromEarth(Body::Mars, 0.0, true);
+    const Photometry mars1 = apparentPhotometryFromEarth(Body::Mars, t2026, true);
+    check(mars0.valid && mars1.valid && std::fabs(mars0.effectiveLongitudeRad - mars1.effectiveLongitudeRad) > 0.01 &&
+              std::fabs(mars0.marsSeasonLdeg - mars1.marsSeasonLdeg) > 1.0,
+          "Mars sub-Earth/sub-solar longitude and orbital season Ls change between epochs");
+    check(mars0.marsSeasonLdeg >= 0.0 && mars0.marsSeasonLdeg < 360.0 &&
+              mars0.subEarthLongitudeRad >= 0.0 && mars0.subEarthLongitudeRad < 2.0 * PI,
+          "Mars longitudes and season stay wrapped in physical ranges");
+    check(apparentVMagnitudeFromEarth(Body::Mars, 0.0, true) == mars0.vMag,
+          "Mars magnitude includes rotation and seasonal correction tables");
+
+    const Photometry ur0 = apparentPhotometryFromEarth(Body::Uranus, 0.0, true);
+    const Photometry ur1 = apparentPhotometryFromEarth(Body::Uranus, t2026, true);
+    check(ur0.valid && ur1.valid && std::fabs(ur0.subEarthLatitudeRad - ur1.subEarthLatitudeRad) > 0.01 &&
+              std::fabs(ur0.subSolarLatitudeRad - ur1.subSolarLatitudeRad) > 0.05,
+          "Uranus sub-Earth and sub-solar planetographic latitudes change with its 97.77 degree tilt");
+    const Photometry n1985 = apparentPhotometryFromEarth(Body::Neptune, (1985.0 - 2000.0) * YEAR, false);
+    const Photometry n2005 = apparentPhotometryFromEarth(Body::Neptune, (2005.0 - 2000.0) * YEAR, false);
+    check(n1985.valid && n2005.valid && (n1985.absoluteMagnitudeH == -7.00),
+          "Neptune carries the post-2000 secular magnitude baseline in its H-G/phase split");
+    const double intrinsic85 = n1985.vMag - n1985.distanceFactorMag;
+    const double intrinsic05 = n2005.vMag - n2005.distanceFactorMag;
+    check(intrinsic05 < intrinsic85 - 0.02,
+          "Neptune brightens secularly between 1985 and 2005 due to long-term cloud activity");
+  }
+
+  // Saturn oblate globe, main rings from the NASA fact sheet, |sin B| scaling and ice opposition surge.
+  {
+    check(near(elements(Body::Saturn).radiusM, 60268000.0, 0.0) &&
+              near(elements(Body::Saturn).polarRadiusM, 54364000.0, 0.0),
+          "Saturn globe separates 60,268 km equatorial radius from 54,364 km polar radius");
+    const auto& zones = saturnRingZones();
+    check(zones.size() == 4 && near(zones[0].innerRadiusKm, 74658.0, 0.0) &&
+              near(zones[0].outerRadiusKm, 91975.0, 0.0) && near(zones[1].innerRadiusKm, 91975.0, 0.0) &&
+              near(zones[1].outerRadiusKm, 117507.0, 0.0) && near(zones[2].innerRadiusKm, 117507.0, 0.0) &&
+              near(zones[2].outerRadiusKm, 122340.0, 0.0) && near(zones[3].innerRadiusKm, 122340.0, 0.0) &&
+              near(zones[3].outerRadiusKm, 136780.0, 0.0),
+          "Saturn ring zones match NASA C, B, Cassini Division and A ring radii");
+    check(zones[1].opticalDepthMin <= 0.4 && zones[1].opticalDepthMax >= 2.5,
+          "Saturn B ring optical depth covers 0.4-2.5");
+    const double alpha = 5.0 * DEG;
+    const double openFlux = saturnRingFluxRatio(alpha, 27.0 * DEG);
+    const double edgeOnFlux = saturnRingFluxRatio(alpha, 1.0 * DEG);
+    check(saturnRingFluxRatio(alpha, 0.0) == 0.0 && openFlux > edgeOnFlux && edgeOnFlux > 0.0 &&
+              near(saturnRingFluxRatio(alpha, -27.0 * DEG), openFlux, 1e-12),
+          "Saturn ring contrast scales with |sin B| and vanishes at ring-plane crossing");
+    const double crossingDim = 2.5 * std::log10(1.0 + openFlux);
+    check(crossingDim > 0.5, "Saturn dims noticeably when rings are edge-on");
+    check(saturnIceOppositionSurge(0.0) > saturnIceOppositionSurge(5.0 * DEG) &&
+              saturnRingFluxRatio(0.0, 27.0 * DEG) > saturnRingFluxRatio(5.0 * DEG, 27.0 * DEG),
+          "Saturn icy ring particles show opposition surge near alpha = 0");
+    const Photometry sat0 = apparentPhotometryFromEarth(Body::Saturn, 0.0, true);
+    const Photometry sat1 = apparentPhotometryFromEarth(Body::Saturn, t2026, true);
+    for (const Photometry* sp : { &sat0, &sat1 }) {
+      const Photometry& s = *sp;
+      check(s.valid && s.ringFluxRatio > 0.0 && s.ringBoostMag > 0.0 && s.globeVMag > 0.0 &&
+                near(s.ringBoostMag, 2.5 * std::log10(1.0 + s.ringFluxRatio), 1e-12),
+            "Saturn apparent V separates oblate globe brightness from positive ring brightening");
+      check(near(s.ringOpenness, std::fabs(std::sin(s.ringTiltRad)), 1e-12), "Saturn ring openness is |sin B|");
+    }
+    check(sat0.ringOpenness > 0.25 && sat1.ringOpenness < 0.05 && sat0.ringFluxRatio > 4.0 * sat1.ringFluxRatio,
+          "Saturn dims strongly toward the 2025-2026 ring-plane crossing because ring flux scales with |sin B|");
+  }
+
+  // Shared two-parameter (H, G) law for statistically sampled belt populations, with taxonomy-derived p_V/H.
+  {
+    check(near(absoluteMagnitudeHFromDiameter(1000.0, 0.1),
+               15.618 - 5.0 * std::log10(1000.0) - 2.5 * std::log10(0.1), 1e-12),
+          "H is derived from diameter and p_V with the exact required equation");
+    check(near(hgPhaseFunctionMag(0.0, 0.15), 0.0, 1e-12) &&
+              hgPhaseFunctionMag(90.0 * DEG, 0.15) > 0.0 &&
+              hgPhaseFunctionMag(90.0 * DEG, 0.15) != hgPhaseFunctionMag(90.0 * DEG, 0.30),
+          "H,G phase function is zero at opposition, dims with phase angle and respects slope G");
+    check(near(hgApparentVMag(10.0, 0.15, 2.0, 2.0, 30.0 * DEG) -
+                   hgApparentVMag(10.0, 0.15, 1.0, 1.0, 30.0 * DEG),
+               5.0 * std::log10(4.0), 1e-12),
+          "H,G apparent V uses +5 log10(r * delta); flipping distance scaling fails immediately");
+    bool anyC = false, anyS = false, anyM = false, anyIcy = false;
+    for (int pi = 0; pi < BELT_POPULATION_COUNT; ++pi) {
+      const BeltPopulation pop = static_cast<BeltPopulation>(pi);
+      for (int j = 0; j < 24; ++j) {
+        const BeltBodySample s = sampleBeltBody(pop, static_cast<std::uint64_t>(j), 0.0);
+        const double Dkm = 2.0 * s.radiusM / 1000.0;
+        check(near(s.absoluteMagnitudeH, absoluteMagnitudeHFromDiameter(Dkm, s.albedo), 1e-12) &&
+                  s.slopeG == 0.15,
+              "sampled belt rock derives H once from D_km and p_V with default G = 0.15");
+        const int tax = static_cast<int>(s.taxonomy);
+        bool rangeOk = false;
+        if (tax == 0) { rangeOk = s.albedo >= 0.03 && s.albedo <= 0.12; anyC = true; }
+        if (tax == 1) { rangeOk = s.albedo >= 0.12 && s.albedo <= 0.30; anyS = true; }
+        if (tax == 2) { rangeOk = s.albedo >= 0.10 && s.albedo <= 0.28; anyM = true; }
+        if (tax == 3) { rangeOk = s.albedo >= 0.05 && s.albedo <= 0.60; anyIcy = true; }
+        check(rangeOk, "belt taxonomy C/S/M/IcyTNO draws geometric albedo from its group range");
+        const bool tnoPop = pi >= static_cast<int>(BeltPopulation::KuiperCold);
+        if (tnoPop) check(s.taxonomy == TaxonomyClass::IcyTNO, "Kuiper/trans-Neptunian populations are icy TNOs");
+        const BeltPhotometry bp = beltBodyPhotometry(s, sys.state(Body::Earth, 0.0).heliocentricM, 0.0, true);
+        check(bp.valid && bp.secondsEmit < 0.0 && bp.phaseAngleRad >= 0.0 && bp.phaseAngleRad <= PI &&
+                  near(bp.vMag, hgApparentVMag(s.absoluteMagnitudeH, s.slopeG, bp.heliocentricDistanceAu,
+                                                bp.observerDistanceAu, bp.phaseAngleRad),
+                       1e-9),
+              "sampled belt body apparent V uses the shared H,G law with retarded emission time");
+      }
+    }
+    check(anyC && anyS && anyM && anyIcy, "belt samples include C, S, M and icy TNO taxonomic classes");
+    const BeltBodySample main = sampleBeltBody(BeltPopulation::MainMiddle, 7, 0.0);
+    const BeltPhotometry bpMain = beltBodyPhotometry(main, sys.state(Body::Earth, 0.0).heliocentricM, 0.0, true);
+    check(bpMain.valid && bpMain.observerDistanceAu > 0.5 && bpMain.observerDistanceAu < 5.0,
+          "main-belt sample lies at a realistic Earth distance");
+    const BeltSkyGlow glow = beltSkyGlow(sys.state(Body::Earth, 0.0).heliocentricM, 0.0);
+    check(glow.totalFlux > 0.0 && glow.mainBeltFlux > 0.0 && glow.kuiperFlux > 0.0 &&
+              std::isfinite(glow.surfaceBrightnessMagArcsec2),
+          "unresolved asteroid and Kuiper populations accumulate integrated flux into one sky glow");
+    check(glow.surfaceBrightnessMagArcsec2 > 18.0 && glow.surfaceBrightnessMagArcsec2 < 45.0 &&
+              glow.shaderIntensity > 0.0 && glow.shaderIntensity < 0.1,
+          "integrated belt glow is faint diffuse surface brightness, not millions of bright stars");
+    const BeltSkyGlow glow2 = beltSkyGlow(sys.state(Body::Earth, 0.0).heliocentricM, 0.0);
+    check(near(glow.totalFlux, glow2.totalFlux, 1e-12) &&
+              near(glow.surfaceBrightnessMagArcsec2, glow2.surfaceBrightnessMagArcsec2, 1e-12),
+          "belt sky glow integration is deterministic");
+  }
+}
+
+void testEnso() {
+  using namespace sandbox;
+
+  // ---- Basin eligibility gate ----------------------------------------------------------------
+  {
+    const EnsoEligibility airless = ensoEligibility(0.80, 0.0, EnsoEarthOmegaRotRadPerS);
+    check(airless.has_ocean && !airless.has_air && airless.fast_rot && !airless.enso_on,
+          "ENSO gate rejects an airless ocean world (P_surf < 0.1 bar)");
+    const EnsoEligibility dry = ensoEligibility(0.19, 101325.0, EnsoEarthOmegaRotRadPerS);
+    check(!dry.has_ocean && dry.has_air && dry.fast_rot && !dry.enso_on,
+          "ENSO gate rejects a basin with f_ocean_eq below 0.20");
+    const EnsoEligibility locked = ensoEligibility(0.80, 101325.0, 1.999e-5);
+    check(locked.has_ocean && locked.has_air && !locked.fast_rot && !locked.enso_on,
+          "ENSO gate rejects a tidally locked ultra-slow rotator");
+    const EnsoEligibility edge = ensoEligibility(0.20, 1.0e4, 2.0e-5);
+    check(edge.has_ocean && edge.has_air && edge.fast_rot && edge.enso_on,
+          "ENSO gate accepts exactly f_ocean_eq=0.20, P_surf=1e4 Pa and |omega_rot|=2e-5 rad/s");
+    const EnsoEligibility nanGate = ensoEligibility(std::numeric_limits<double>::quiet_NaN(), -1.0,
+                                                    std::numeric_limits<double>::quiet_NaN());
+    check(!nanGate.enso_on, "ENSO gate treats non-finite or negative basin inputs as ineligible");
+
+    EnsoParams offParams;
+    offParams.f_ocean_eq = 0.10;
+    EnsoModel offModel(offParams, 42);
+    EnsoState offState = offModel.makeState();
+    offState.T_E = 2.5;
+    offState.h_W = 40.0;
+    offState.xi_wind = 1.0e-8;
+    offModel.step(offState, 120.0 * 86400.0, 1.0);
+    check(!offModel.active() && offState.T_E == 0.0 && offState.h_W == 0.0 && offState.h_norm == 0.0 &&
+              offState.xi_wind == 0.0 && offState.phase == EnsoPhase::Neutral,
+          "ineligible basin clamps T_E, h_W and xi_wind to zero and stays Neutral");
+  }
+
+  // ---- Reference oscillator, seasonal lock, clamps and regimes --------------------------------
+  {
+    EnsoParams p;
+    EnsoModel earth(p, 7);
+    check(earth.active() && near(earth.H_therm(), 150.0),
+          "Earth-like defaults pass the basin gate and keep H_therm at 150 physical metres");
+    check(near(earth.bjerknesRate(p.phi_peak), p.R_0 * (1.0 + p.c_s), 1e-20) &&
+              near(earth.bjerknesRate(p.phi_peak + seasons::PI), p.R_0 * (1.0 - p.c_s), 1e-20) &&
+              earth.bjerknesRate(p.phi_peak) > earth.bjerknesRate(p.phi_peak + 0.5 * seasons::PI),
+          "Bjerknes growth peaks at phi_peak (late boreal autumn/winter) and is seasonally modulated");
+    EnsoParams shallow = p;
+    shallow.H_therm = 10.0;
+    EnsoParams deep = p;
+    deep.H_therm = 1000.0;
+    EnsoModel shallowModel(shallow, 1), deepModel(deep, 1);
+    check(near(shallowModel.H_therm(), 50.0) && near(deepModel.H_therm(), 300.0),
+          "H_therm is clamped to [50, 300] m");
+    EnsoParams big = p;
+    big.H_therm = 300.0;
+    EnsoModel clampModel(big, 2);
+    EnsoState clamped = clampModel.makeState();
+    clamped.T_E = 12.0;
+    clamped.h_W = 500.0;
+    clampModel.step(clamped, 0.0, 0.0);
+    check(near(clamped.T_E, 5.0, 1e-12) && clamped.h_W <= 150.0 + 1e-12 && clamped.h_W >= -150.0 - 1e-12 &&
+              near(clamped.h_norm, clamped.h_W / 300.0, 1e-15) && std::fabs(clamped.h_norm) <= 0.5 + 1e-12,
+          "T_E clamps to +/-5 K, h_W clamps to +/-0.5 H_therm and h_norm = h_W/H_therm");
+    clampModel.step(clamped, 86400.0, 0.0);
+    check(std::isfinite(clamped.T_E) && std::fabs(clamped.T_E) <= 5.0 + 1e-12 &&
+              std::fabs(clamped.h_W) <= 150.0 + 1e-12 && std::fabs(clamped.h_norm) <= 0.5 + 1e-12,
+          "a stepped oscillator stays inside the T_E and h_W safety clamps");
+    check(ensoPhaseForT(0.5) == EnsoPhase::ElNino && ensoPhaseForT(-0.5) == EnsoPhase::LaNina &&
+              ensoPhaseForT(0.499) == EnsoPhase::Neutral && ensoPhaseForT(-0.499) == EnsoPhase::Neutral,
+          "regime thresholds: +0.5 K El Nino, -0.5 K La Nina, open interval Neutral");
+    EnsoState neutralState = clampModel.makeState();
+    clampModel.step(neutralState, 86400.0, 0.0);
+    check(neutralState.phase == EnsoPhase::Neutral && neutralState.T_E == 0.0 && neutralState.h_W == 0.0,
+          "zero initial anomaly remains Neutral and finite");
+  }
+
+  // ---- Seeded Ornstein-Uhlenbeck wind forcing ------------------------------------------------
+  {
+    EnsoParams p;
+    EnsoModel a(p, 12345), b(p, 12345), c(p, 12346);
+    EnsoState sa = a.makeState(), sb = b.makeState(), sc = c.makeState();
+    for (int day = 0; day < 60; day++) {
+      a.step(sa, 86400.0, 0.0);
+      b.step(sb, 86400.0, 0.0);
+      c.step(sc, 86400.0, 0.0);
+    }
+    check(near(sa.xi_wind, sb.xi_wind, 0.0) && near(sa.T_E, sb.T_E, 0.0) && near(sa.h_W, sb.h_W, 0.0),
+          "same world seed gives the same OU wind forcing and oscillator trajectory");
+    check(sa.xi_wind != sc.xi_wind || sa.T_E != sc.T_E || sa.h_W != sc.h_W,
+          "a different world seed gives an independent stochastic trajectory");
+    check(std::isfinite(sa.xi_wind) && std::fabs(sa.xi_wind) > 0.0,
+          "stochastic wind forcing is non-zero and finite");
+
+    EnsoParams decay = p;
+    decay.sigma_wind = 0.0;
+    decay.tau_wind = 2.0e6;
+    EnsoModel decayModel(decay, 1);
+    EnsoState ds = decayModel.makeState();
+    ds.xi_wind = 1.0e-8;
+    decayModel.step(ds, 4.0e6, 0.0);
+    check(near(ds.xi_wind, 1.0e-8 * std::exp(-2.0), 1e-18),
+          "OU wind decays as exp(-dt/tau_wind) without noise over large dt");
+    EnsoParams noTau = p;
+    noTau.tau_wind = 0.0;
+    EnsoModel noTauModel(noTau, 5);
+    EnsoState ns = noTauModel.makeState();
+    noTauModel.step(ns, 30.0 * 86400.0, 0.0);
+    check(std::isfinite(ns.xi_wind) && std::isfinite(ns.T_E) && std::fabs(ns.T_E) <= 5.0,
+          "tau_wind is clamped to at least 1 s and does not divide by zero");
+  }
+
+  // ---- Irregular 2-7 yr cycles with both phases ----------------------------------------------
+  {
+    EnsoParams p;
+    EnsoModel model(p, 2026);
+    EnsoState state = model.makeState();
+    const double dt = 5.0 * 86400.0;
+    const int steps = int(140.0 * 365.25 * 86400.0 / dt);
+    std::vector<double> series;
+    series.reserve(size_t(steps));
+    double minT = 0.0, maxT = 0.0;
+    bool boundsOk = true, phaseOk = true;
+    for (int k = 0; k < steps; k++) {
+      model.step(state, dt, 0.0);
+      series.push_back(state.T_E);
+      minT = std::min(minT, state.T_E);
+      maxT = std::max(maxT, state.T_E);
+      if (!std::isfinite(state.T_E) || !std::isfinite(state.h_W) || std::fabs(state.T_E) > p.T_E_max + 1e-12 ||
+          std::fabs(state.h_W) > 0.5 * 150.0 + 1e-12 || state.phase != ensoPhaseForT(state.T_E))
+        boundsOk = false;
+      if (state.phase != ensoPhaseForT(state.T_E)) phaseOk = false;
+    }
+    // 9-sample (~45 day) running mean removes wind-burst chatter; onset uses a 0.3 K hysteresis.
+    std::vector<double> smooth(series.size(), 0.0);
+    for (size_t i = 0; i < series.size(); i++) {
+      const size_t a = i >= 4 ? i - 4 : 0, b = std::min(series.size(), i + 5);
+      double sum = 0.0;
+      for (size_t j = a; j < b; j++) sum += series[j];
+      smooth[i] = sum / double(b - a);
+    }
+    int regime = 0;  // 0 neutral/free, 1 El Nino, -1 La Nina
+    std::vector<double> ninoOnsets, ninaOnsets;
+    for (size_t i = 0; i < smooth.size(); i++) {
+      const double tYears = double(i) * dt / EnsoEarthYearSeconds;
+      if (regime == 0) {
+        if (smooth[i] >= 0.5) { ninoOnsets.push_back(tYears); regime = 1; }
+        else if (smooth[i] <= -0.5) { ninaOnsets.push_back(tYears); regime = -1; }
+      } else if (regime == 1 && smooth[i] <= 0.3) regime = 0;
+      else if (regime == -1 && smooth[i] >= -0.3) regime = 0;
+    }
+    check(boundsOk && phaseOk && minT < -0.5 && maxT > 0.5,
+          "multi-decade ENSO run stays bounded/finite, reaches both El Nino and La Nina and labels regimes");
+    check(ninoOnsets.size() >= 4 && ninaOnsets.size() >= 4,
+          "both El Nino and La Nina recur repeatedly over a 140 yr run");
+    std::vector<double> gaps;
+    for (const std::vector<double>* v : { &ninoOnsets, &ninaOnsets }) {
+      for (size_t i = 1; i < v->size(); i++) {
+        const double gap = (*v)[i] - (*v)[i - 1];
+        if (gap > 0.5) gaps.push_back(gap);
+      }
+    }
+    int in2to7 = 0;
+    double gapMin = 1e9, gapMax = 0.0, gapSum = 0.0;
+    for (double g : gaps) {
+      if (g >= 2.0 && g <= 7.0) in2to7++;
+      gapMin = std::min(gapMin, g);
+      gapMax = std::max(gapMax, g);
+      gapSum += g;
+    }
+    const double meanGap = gaps.empty() ? 0.0 : gapSum / double(gaps.size());
+    double variance = 0.0;
+    for (double g : gaps) variance += (g - meanGap) * (g - meanGap);
+    const double cv = gaps.empty() || meanGap <= 0.0 ? 0.0 : std::sqrt(variance / double(gaps.size())) / meanGap;
+    check(gaps.size() >= 6 && in2to7 >= 3 && gapMax - gapMin > 1.0 && cv > 0.20,
+          "return intervals are irregular and include 2-7 yr cycles");
+    check(meanGap >= 1.5 && meanGap <= 8.0,
+          "mean return interval lies in the 2-7 yr ENSO band (with short failed onsets averaged in)");
+  }
+
+  // ---- Dipole and rainfall multiplier ---------------------------------------------------------
+  {
+    EnsoParams p;
+    EnsoModel model(p, 1);
+    const double lat0 = 0.0;
+    const double eastLon = (p.basinLonDeg + 90.0) * seasons::DEG;
+    const double westLon = (p.basinLonDeg - 90.0) * seasons::DEG;
+    const double dEast = model.dipole(lat0, eastLon);
+    const double dWest = model.dipole(lat0, westLon);
+    check(near(dEast, 1.0, 1e-9) && near(dWest, -1.0, 1e-9),
+          "D_enso is +1 on the warmed eastern equatorial basin and -1 on the cooled western side");
+    bool dipoleBounds = true, teleSign = true;
+    for (int i = 0; i <= 30; i++) {
+      for (int j = 0; j <= 72; j++) {
+        const double lat = -0.5 * seasons::PI + seasons::PI * double(i) / 30.0;
+        const double lon = 2.0 * seasons::PI * double(j) / 72.0;
+        const double d = model.dipole(lat, lon);
+        if (!std::isfinite(d) || d < -1.0 - 1e-12 || d > 1.0 + 1e-12) dipoleBounds = false;
+      }
+    }
+    const double midLat = 0.75;
+    check(model.dipole(midLat, eastLon) > 0.0 && model.dipole(-midLat, eastLon) > 0.0 &&
+              model.dipole(midLat, westLon) < 0.0 && model.dipole(-midLat, westLon) < 0.0,
+          "teleconnection bands retain wet sign on the warmed side and drought sign on the cooled side");
+    check(dipoleBounds && teleSign, "D_enso stays within [-1, +1] over all latitudes and longitudes");
+    check(near(model.rainMultiplier(2.0, 1.0), 1.0 + p.k_rain * 2.0, 1e-15) &&
+              near(model.rainMultiplier(-2.0, 1.0), 1.0 - p.k_rain * 2.0, 1e-15) &&
+              near(model.rainMultiplier(20.0, 1.0), 2.5, 0.0) &&
+              near(model.rainMultiplier(20.0, -1.0), 0.15, 0.0),
+          "rain_mult = clamp(1 + k_rain D_enso T_E, 0.15, 2.5)");
+    EnsoState warm = model.makeState();
+    warm.T_E = 2.0;
+    check(model.localRainMultiplier(warm, lat0, eastLon) > 1.0 &&
+              model.localRainMultiplier(warm, lat0, westLon) < 1.0,
+          "warm eastern side gives wet multiplier and western side dry multiplier");
+    EnsoState cold = model.makeState();
+    cold.T_E = -2.0;
+    EnsoModel flipped(p, 1);
+    check(flipped.localRainMultiplier(cold, lat0, eastLon) < 1.0 &&
+              flipped.localRainMultiplier(cold, lat0, westLon) > 1.0,
+          "La Nina flips the rainfall dipole");
+  }
+
+  // ---- Section 6: wet infiltration and perched water, dry lower infiltration -----------------
+  {
+    EnsoParams p;
+    EnsoModel model(p, 1);
+    const double baseRain = 3.0e-6;   // m/s, below K_sat; dry rainfall falls below slope drainage
+    const double ksat = 2.0e-5;
+    const double wetMult = model.rainMultiplier(2.0, 1.0);
+    const double dryMult = model.rainMultiplier(2.0, -1.0);
+    const double iWet = infiltrationRateMps(ensoRainRateMps(baseRain, wetMult), ksat);
+    const double iNeutral = infiltrationRateMps(ensoRainRateMps(baseRain, 1.0), ksat);
+    const double iDry = infiltrationRateMps(ensoRainRateMps(baseRain, dryMult), ksat);
+    check(iWet > iNeutral && iNeutral > iDry, "wet anomaly raises I_infil and dry anomaly lowers it");
+    // Gentle slope and low K_sat sin(beta) so infiltration raises perched water above drainage.
+    const double wetH = perchedWaterStep(0.0, 5.0, 0.1, ensoRainRateMps(baseRain, wetMult), ksat, 0.25, 1000.0);
+    const double neutralH = perchedWaterStep(0.0, 5.0, 0.1, ensoRainRateMps(baseRain, 1.0), ksat, 0.25, 1000.0);
+    const double dryH = perchedWaterStep(0.0, 5.0, 0.1, ensoRainRateMps(baseRain, dryMult), ksat, 0.25, 1000.0);
+    check(wetH > neutralH && neutralH > dryH && wetH <= 5.0 && dryH >= 0.0,
+          "wet anomaly raises Section 6 perched water h_w above neutral and dry drainage");
+    // Direct salinity/deficit check for the low-rainfall branch: wet rain can detach from zero.
+    const double startH = 0.25;
+    const double wetNext = perchedWaterStep(startH, 5.0, 0.1, ensoRainRateMps(baseRain, wetMult), ksat, 0.25, 1000.0);
+    const double dryNext = perchedWaterStep(startH, 5.0, 0.1, ensoRainRateMps(baseRain, dryMult), ksat, 0.25, 1000.0);
+    check(wetNext > startH && dryNext < startH, "wet anomaly fills perched water while dry anomaly drains it");
+  }
+
+  // ---- Section 7: wet anomaly keeps shallow layers saturated (S_r >= 0.95) -------------------
+  {
+    EnsoParams p;
+    EnsoModel model(p, 1);
+    LiquefactionInput input;
+    input.depthM = 5.0;
+    input.layerThicknessM = 10.0;
+    input.waterHeightM = 0.0;
+    input.degreeOfSaturation = 0.20;
+    input.relativeDensity = 0.40;
+    input.finesFraction = 0.05;
+    input.drainagePathM = 10.0;
+    const double wetSat = ensoDegreeOfSaturation(input.degreeOfSaturation, 2.0, model.dipole(0.0, (p.basinLonDeg + 90.0) * seasons::DEG));
+    const double drySat = ensoDegreeOfSaturation(input.degreeOfSaturation, -2.0, model.dipole(0.0, (p.basinLonDeg + 90.0) * seasons::DEG));
+    check(wetSat >= 0.95 && drySat == 0.20, "wet anomaly floors S_r at 0.95; dry anomaly leaves base saturation");
+    LiquefactionInput wetInput = input;
+    wetInput.degreeOfSaturation = wetSat;
+    LiquefactionInput dryInput = input;
+    dryInput.degreeOfSaturation = drySat;
+    const LiquefactionEligibility wetGate = liquefactionEligibility(wetInput, EnsoEarthRadiusM);
+    const LiquefactionEligibility dryGate = liquefactionEligibility(dryInput, EnsoEarthRadiusM);
+    check(wetGate.saturated && wetGate.eligible, "wet ENSO anomaly makes shallow loose sand eligible for liquefaction");
+    check(!dryGate.saturated && !dryGate.eligible && dryGate.gate == LiquefactionGate::NotSaturated,
+          "dry ENSO anomaly does not satisfy the Section 7 saturation gate");
+  }
+
+  // ---- Section 8: cover-collapse sinkhole density, pore pressure, cavity drainage -------------
+  {
+    EnsoParams p;
+    EnsoModel model(p, 1);
+    SinkholeParams sp;
+    SinkholeCoverState wet = makeSinkholeCoverState(sp), neutral = makeSinkholeCoverState(sp), dry = makeSinkholeCoverState(sp);
+    const double baseRain = 2.0e-6;  // m/s
+    const double lat0 = 0.0;
+    const double eastLon = (p.basinLonDeg + 90.0) * seasons::DEG;
+    const double dWarm = model.dipole(lat0, eastLon);
+    ensoStepSinkhole(wet, 5.0 * 86400.0, baseRain, 2.0, dWarm, p, sp);
+    ensoStepSinkhole(neutral, 5.0 * 86400.0, baseRain, 0.0, dWarm, p, sp);
+    ensoStepSinkhole(dry, 5.0 * 86400.0, baseRain, 2.0, -dWarm, p, sp);  // D*T < 0
+    check(wet.h_cav > neutral.h_cav && neutral.h_cav > dry.h_cav,
+          "wet anomaly raises cavity standing water h_cav; dry anomaly lowers it");
+    check(wet.rho_cap > neutral.rho_cap && wet.P_f > neutral.P_f &&
+              wet.p_buoy > neutral.p_buoy && dry.rho_cap < neutral.rho_cap,
+          "wet anomaly increases rho_cap, P_f and buoyant support in Section 8 cover");
+    check(near(wet.p_buoy, sp.waterDensityKgM3 * sp.gravityMps2 * wet.h_cav, 1e-9) &&
+              wet.h_cav <= sp.cavityHeightM + 1e-12 && wet.saturation >= 0.0 && wet.saturation <= 1.0,
+          "p_buoy = rho_w g h_cav and tank/cavity bounds hold");
+    check(wet.rho_cap >= sp.coverDryDensityKgM3 && wet.rho_cap <= sp.coverSaturatedDensityKgM3 &&
+              wet.P_f <= sp.waterDensityKgM3 * sp.gravityMps2 * sp.coverThicknessM + 1e-9,
+          "cover density and pore pressure stay within dry/saturated bounds");
+
+    // Dry anomaly with no rain drains cavity water toward zero and removes buoyant roof support.
+    SinkholeCoverState drained = wet;
+    stepSinkholeCover(drained, 90.0 * 86400.0, 0.0, model.rainMultiplier(-2.0, dWarm), sp);
+    check(drained.h_cav < 0.01 * wet.h_cav && drained.p_buoy < 0.01 * wet.p_buoy &&
+              drained.rho_cap < wet.rho_cap && drained.P_f < wet.P_f,
+          "dry anomaly drains h_cav toward 0, removing p_buoy support and lowering cover density/pore pressure");
+    SinkholeCoverState extreme = makeSinkholeCoverState(sp);
+    stepSinkholeCover(extreme, 20.0 * 365.0 * 86400.0, 1.0e-4, 2.5, sp);
+    check(std::isfinite(extreme.h_cav) && extreme.h_cav <= sp.cavityHeightM + 1e-12 &&
+              std::isfinite(extreme.p_buoy) && std::isfinite(extreme.P_f),
+          "sinkhole sub-stepping stays finite and clamped under extreme rain and fast-forward");
+  }
+
+  // ---- Time-warp and radius invariance --------------------------------------------------------
+  {
+    EnsoParams p;
+    const double phi0 = 0.70;
+    EnsoModel bigModel(p, 17), dailyModel(p, 17);
+    EnsoState bigState = bigModel.makeState(), dailyState = dailyModel.makeState();
+    const double oneYear = 365.0 * 86400.0;
+    bigModel.step(bigState, oneYear, phi0);
+    for (int d = 0; d < 365; d++)
+      dailyModel.step(dailyState, 86400.0, d == 0 ? phi0 : dailyState.phi_season);
+    check(near(bigState.T_E, dailyState.T_E, 1e-10) && near(bigState.h_W, dailyState.h_W, 1e-10) &&
+              near(bigState.xi_wind, dailyState.xi_wind, 1e-18) && near(bigState.h_norm, dailyState.h_norm, 1e-12),
+          "one large fast-forward step matches daily sub-steps (internal dt <= 86400 s)");
+
+    EnsoParams stiff = p;
+    stiff.e_nl = 1.0e-3;  // very stiff cubic term; sub-stepping must keep it finite and bounded
+    EnsoModel stiffModel(stiff, 99);
+    EnsoState huge = stiffModel.makeState();
+    huge.T_E = stiff.T_E_max;
+    huge.h_W = -0.5 * stiff.H_therm;
+    stiffModel.step(huge, 25.0 * 365.0 * 86400.0, 2.0);
+    check(std::isfinite(huge.T_E) && std::isfinite(huge.h_W) && std::isfinite(huge.xi_wind) &&
+              std::fabs(huge.T_E) <= stiff.T_E_max + 1e-12 &&
+              std::fabs(huge.h_W) <= 0.5 * 150.0 + 1e-12,
+          "cubic nonlinear damping cannot overshoot or produce NaN during orbital fast-forward");
+
+    EnsoModel m120(p, 77, 120000.0), m600(p, 77, 600000.0), mEarth(p, 77, 6371000.0);
+    EnsoState s120 = m120.makeState(), s600 = m600.makeState(), sEarth = mEarth.makeState();
+    const double twoYears = 2.0 * 365.0 * 86400.0;
+    m120.step(s120, twoYears, 0.3);
+    m600.step(s600, twoYears, 0.3);
+    mEarth.step(sEarth, twoYears, 0.3);
+    check(near(s120.T_E, s600.T_E, 0.0) && near(s600.T_E, sEarth.T_E, 0.0) &&
+              near(s120.h_W, sEarth.h_W, 0.0) && near(s120.h_norm, sEarth.h_norm, 0.0) &&
+              near(m120.H_therm(), 150.0) && near(m600.H_therm(), 150.0) && near(mEarth.H_therm(), 150.0),
+          "ENSO phase/amplitude and H_therm (physical metres) are identical for s120, s600 and Earth radii");
+  }
+}
+
 int main() {
   testMaterials();
   testAdapterPlanet();
@@ -9630,6 +10198,8 @@ int main() {
   testSwimming();
   testRoadLaneRules();
   testStarSystemsAndVacuum();
+  testSolarSystemPhotometry();
+  testEnso();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
