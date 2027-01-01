@@ -22,8 +22,11 @@ static constexpr News NEWS[] = {
     "Assign per-lane left, straight, right and U-turn movements at junctions from the F8 lane-rule mode, with per-node "
     "U-turn policies. Procedural arrows on the asphalt are generated from the same lane-rule data." },
   { "Headless vehicle physics",
-    "A planet-anchored double-precision vehicle core simulates chassis, suspension, tyres, drivetrain, brakes, reverse, "
-    "anti-roll and sleeping. Low-speed tyre relaxation holds static friction below 1.5 m/s, and a curved-planet lane "
+    "A planet-anchored double-precision vehicle core takes plain SI chassis, any-number-of-wheels and drivetrain data "
+    "and simulates suspension, tyres, brakes, reverse, anti-roll load transfer, engine RPM and sleeping. Surface queries "
+    "return heightfield or tunnel-floor grip and sink, and local gravity comes straight from the world or interior. "
+    "Low-speed tyre relaxation holds static friction below 1.5 m/s, automatic shifts have a delay and RPM gap, and "
+    "asleep parked vehicles use static records outside the 224 live slots until entered or bumped. A curved-planet lane "
     "follower keeps road vehicles on the lane surface." },
   { "Earth-scale surface and air",
     "Earth-radius worlds use relative-to-eye double precision, horizon-culled cube-sphere tiles, reversed-Z depth and "

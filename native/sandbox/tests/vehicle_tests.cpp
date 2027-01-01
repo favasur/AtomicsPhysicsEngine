@@ -757,6 +757,140 @@ void testWorldSurfaceQueryAndTunnels() {
   }
 }
 
+void testAutomaticWorldGravity() {
+  sandbox::AnalyticAdapter planetWorld(0);
+  sandbox::AnalyticAdapter moonWorld(1);
+  const sandbox::PlanetAnchor probe = makeAnchor(0.3, 0.7, 0.64, 0.0);
+  vh::WorldSurfaceQuery planetQuery(planetWorld);
+  vh::WorldSurfaceQuery moonQuery(moonWorld);
+  const double gp = planetQuery.localGravityMps2(probe);
+  const double gm = moonQuery.localGravityMps2(probe);
+  check(near(gp, vh::gravityAt(planetWorld, probe), 1e-12), "world query gravity matches gravityAt on the planet");
+  check(near(gm, 1.62, 0.05), "world query gravity reads the moon surface gravity");
+  const vh::Vec3 gv = vh::gravityVectorPlanet(planetWorld, probe);
+  check(vh::dot(gv, anchorUp(probe)) < -9.0 && near(vh::lengthOf(gv), gp, 1e-9),
+        "gravityVectorPlanet points straight toward -n with the adapter magnitude");
+
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const sandbox::PlanetAnchor flat = makeAnchor(0.2, 0.9, 0.3, 0.0);
+  const vh::Quat level = vh::orientationFromUpForward(anchorUp(flat), { 1, 0, 0 });
+  const sandbox::PlanetAnchor start{ flat.nx, flat.ny, flat.nz, planetWorld.groundHeight(flat) + 8.0 };
+  vh::Vehicle planetCar = placedCar(spec, start, level, gp);
+  vh::Vehicle moonCar = placedCar(spec, start, level, gm);
+  vh::VehicleControlInput none;
+  const double dt = 1.0 / 120.0;
+  for (int i = 0; i < 60; i++) {
+    planetCar.step(none, planetQuery, dt);
+    moonCar.step(none, moonQuery, dt);
+  }
+  check(planetCar.state().velocityLocal.z < -2.0 && planetCar.state().anchor.height < start.height - 0.8,
+        "the surface query step pulls the chassis toward -n on the planet");
+  check(moonCar.state().velocityLocal.z < 0.0 && moonCar.state().anchor.height > planetCar.state().anchor.height + 0.5,
+        "the same vehicle feels lighter on the moon through the surface query");
+}
+
+void testAntiRollFeedsFrictionCircle() {
+  const vh::VehicleSpec base = vh::makePassengerCarSpec();
+  vh::VehicleSpec spec = base;
+  spec.chassis.antiRollK = 25000.0;
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::Quat rolled = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.08), level);
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::Vehicle v = placedCar(spec, rest, rolled, g);
+  v.setVelocityLocal({ 0.0, 8.0, 0.0 });
+  vh::VehicleControlInput in;
+  in.brake = 1.0;
+  v.substep(in, SphereQuery(600000.0, 0.0, 0.95), g, dt);
+  bool within = true, sawLoadTransfer = false;
+  for (const vh::WheelContact& c : v.contacts()) {
+    if (!c.grounded) continue;
+    const double magnitude = std::hypot(c.longitudinalForce, c.lateralForce);
+    if (magnitude > 0.95 * c.normalForce + 1e-6) within = false;
+  }
+  if (v.contacts().size() == 4 && v.contacts()[0].normalForce > v.contacts()[1].normalForce + 10.0) sawLoadTransfer = true;
+  check(sawLoadTransfer, "anti-roll transfer changes the compressed and unloaded contact loads");
+  check(within, "tyre force stays inside the friction circle scaled by the anti-roll-adjusted load");
+}
+
+void testDriveSplitNormalization() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  SphereQuery surface(600000.0, 0.0, 0.95);
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  vh::VehicleSpec quarter = vh::makePassengerCarSpec();
+  vh::VehicleSpec full = quarter;
+  quarter.drivetrain.driveSplit = { 0.25, 0.25, 0.25, 0.25 };
+  full.drivetrain.driveSplit = { 1.0, 1.0, 1.0, 1.0 };
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(quarter, g) };
+  vh::Vehicle a = placedCar(quarter, rest, level, g);
+  vh::Vehicle b = placedCar(full, rest, level, g);
+  vh::VehicleControlInput launch;
+  launch.throttle = 1.0;
+  for (int i = 0; i < 120; i++) {
+    a.substep(launch, surface, g, dt);
+    b.substep(launch, surface, g, dt);
+  }
+  check(a.state().velocityLocal.x > 1.0 && near(a.state().velocityLocal.x, b.state().velocityLocal.x, 0.05),
+        "normalized drive shares give the same AWD torque for {0.25,0.25,0.25,0.25} and {1,1,1,1}");
+}
+
+void testVehicleFleetParking() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665;
+  SphereQuery surface;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  vh::Vehicle a(spec), b(spec), c(spec);
+  a.reset(rest, level, 1, 0);
+  b.reset(rest, level, 2, 0);
+  c.reset(rest, level, 3, 0);
+  vh::VehicleFleet fleet;
+  check(vh::VehicleFleet::MaxLiveSlots == 224, "the fleet exposes 224 live vehicle slots");
+  check(fleet.add(a) && fleet.add(b) && fleet.add(c), "the fleet registers active vehicles");
+  check(fleet.liveSlotCount() == 3 && fleet.parkedCount() == 0, "active vehicles take live slots on registration");
+
+  vh::VehicleControlInput idle;
+  for (int i = 0; i < 8; i++) {
+    a.step(idle, surface, g, 0.25);
+    b.step(idle, surface, g, 0.25);
+  }
+  check(a.asleep() && b.asleep(), "parked settled vehicles fall asleep");
+  fleet.sync();
+  check(fleet.liveSlotCount() == 1 && fleet.parkedCount() == 2,
+        "sleeping parked vehicles leave live slots and become static records");
+  check(fleet.find(1) == &a && fleet.find(2) == &b && fleet.find(3) == &c, "the fleet finds parked and live vehicles by id");
+
+  vh::Vehicle* entered = fleet.enter(1);
+  check(entered == &a && !a.asleep() && !a.parkedRecord().valid && fleet.liveSlotCount() == 2 && fleet.parkedCount() == 1,
+        "player entry wakes a parked vehicle into a live slot and clears its static record");
+  vh::Vehicle* bumped = fleet.bump(2, { spec.chassis.massKg * 2.0, 0.0, 0.0 });
+  check(bumped == &b && !b.asleep() && near(b.state().velocityLocal.x, 2.0, 1e-6) &&
+            fleet.liveSlotCount() == 3 && fleet.parkedCount() == 0,
+        "a bump wakes a parked vehicle into a live slot and applies the impulse");
+
+  vh::Vehicle duplicate(spec);
+  duplicate.reset(rest, level, 1, 0);
+  check(!fleet.add(duplicate), "the fleet rejects a duplicate vehicle id");
+
+  std::vector<vh::Vehicle> many;
+  many.reserve(225);
+  for (int i = 0; i < 225; i++) {
+    many.emplace_back(spec);
+    many.back().reset(rest, level, uint64_t(100 + i), 0);
+  }
+  vh::VehicleFleet full;
+  int accepted = 0;
+  for (vh::Vehicle& vehicle : many) if (full.add(vehicle)) accepted++;
+  check(accepted == 224 && full.liveSlotCount() == vh::VehicleFleet::MaxLiveSlots,
+        "active vehicles stop at the 224 live slot cap");
+  for (int i = 0; i < 8; i++) many[0].step(idle, surface, g, 0.25);
+  full.sync();
+  check(many[0].asleep() && full.liveSlotCount() == 223 && full.parkedCount() == 1,
+        "a sleeping vehicle frees its live slot for another active vehicle");
+  check(full.add(many[224]) && full.liveSlotCount() == 224,
+        "the freed live slot accepts a new active vehicle");
+}
+
 }  // namespace
 
 int main() {
@@ -774,6 +908,10 @@ int main() {
   testSleepWakeAndStaticRecord();
   testCurvedPlanetDriveAndMoonGravity();
   testWorldSurfaceQueryAndTunnels();
+  testAutomaticWorldGravity();
+  testAntiRollFeedsFrictionCircle();
+  testDriveSplitNormalization();
+  testVehicleFleetParking();
   std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

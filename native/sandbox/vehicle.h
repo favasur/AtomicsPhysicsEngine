@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -154,6 +155,8 @@ class VehicleSurfaceQuery {
   virtual double planetRadius() const = 0;
   virtual bool castRay(const PlanetAnchor& origin, const Vec3& directionPlanet, double maxDistance,
                        SurfaceHit& hit) const = 0;
+  // Local gravity toward -n supplied by this surface query. WorldSurfaceQuery reads WorldAdapter / interior.
+  virtual double localGravityMps2(const PlanetAnchor&) const { return StandardGravityMps2; }
 };
 
 // Surface query backed by WorldAdapter::groundHeight / raycastGround plus optional tunnel floor records.
@@ -164,8 +167,10 @@ class WorldSurfaceQuery final : public VehicleSurfaceQuery {
   double planetRadius() const override;
   bool castRay(const PlanetAnchor& origin, const Vec3& directionPlanet, double maxDistance,
                SurfaceHit& hit) const override;
+  double localGravityMps2(const PlanetAnchor& anchor) const override;
 
   SurfaceConditions conditions;
+  double gravityDepth = 0.0;  // 0 = adapter surface gravity; >0 = PlanetaryInterior::sampleInterior depth
 
  private:
   const WorldAdapter& world_;
@@ -176,6 +181,8 @@ class WorldSurfaceQuery final : public VehicleSurfaceQuery {
 // Local gravity in m/s^2 toward -n. Depth 0 reads the world adapter's surface gravity (so the moon is 1.62 m/s^2);
 // a positive depth reads PlanetaryInterior::sampleInterior at that depth.
 double gravityAt(const WorldAdapter& world, const PlanetAnchor& anchor, double depth = 0.0);
+// Full local gravity vector in planet space, always pointing toward -n.
+Vec3 gravityVectorPlanet(const WorldAdapter& world, const PlanetAnchor& anchor, double depth = 0.0);
 
 // ---- vehicle data: plain SI structs ----
 struct ChassisSpec {
@@ -235,7 +242,7 @@ struct VehicleSpec {
   DrivetrainSpec drivetrain;
 };
 
-// Ready-to-tune passenger car: four steerable front wheels, rear-wheel drive and a rear handbrake.
+// Ready-to-tune passenger car: two steered front wheels, rear-wheel drive and a rear handbrake.
 VehicleSpec makePassengerCarSpec();
 
 // Normalized controls. Keyboard, gamepad and tests fill the same struct.
@@ -312,9 +319,12 @@ class Vehicle {
   // Integrate frameDt in fixed substeps (default 1/120 s).
   VehicleForces step(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double gravityMps2,
                      double frameDt);
+  // Same, with local gravity read from the surface query (WorldSurfaceQuery uses WorldAdapter / interior).
+  VehicleForces step(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double frameDt);
   // One fixed substep, exposed for deterministic tests.
   VehicleForces substep(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double gravityMps2,
                         double dt);
+  VehicleForces substep(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double dt);
 
   const ChassisState& state() const { return state_; }
   const VehicleForces& lastForces() const { return lastForces_; }
@@ -324,8 +334,12 @@ class Vehicle {
   void setVelocityLocal(Vec3 v) { state_.velocityLocal = v; }
   void setAngularVelocityLocal(Vec3 w) { state_.angularVelocityLocal = w; }
 
+  uint64_t id() const { return id_; }
+  int body() const { return body_; }
   bool asleep() const { return asleep_; }
   bool wake();
+  // Player entry wakes a parked vehicle and clears its static record.
+  bool enter() { return wake(); }
   // External bump or player entry: wakes the vehicle and applies a planet-space impulse at a planet-space offset
   // from the centre of mass.
   void bump(const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
@@ -368,6 +382,33 @@ class Vehicle {
   uint64_t id_ = 0;
   int body_ = 0;
   VehicleStaticRecord parkedRecord_;
+};
+
+// Keeps active vehicles in the 224 live slots and parked, asleep vehicles in compact static records.
+// A parked vehicle uses no live slot; entering or bumping it takes a free slot before it simulates again.
+class VehicleFleet {
+ public:
+  static constexpr size_t MaxLiveSlots = 224;
+
+  bool add(Vehicle& vehicle);
+  bool remove(uint64_t id);
+  size_t sync();
+  Vehicle* enter(uint64_t id);
+  Vehicle* bump(uint64_t id, const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
+  Vehicle* find(uint64_t id) const;
+  const std::vector<Vehicle*>& liveVehicles() const { return live_; }
+  const std::vector<VehicleStaticRecord>& parkedRecords() const { return parked_; }
+  size_t liveSlotCount() const { return live_.size(); }
+  size_t parkedCount() const { return parked_.size(); }
+
+ private:
+  bool hasLive(const Vehicle* vehicle) const;
+  void removeLive(const Vehicle* vehicle);
+  void updateRecord(const Vehicle& vehicle);
+
+  std::vector<Vehicle*> vehicles_;
+  std::vector<Vehicle*> live_;
+  std::vector<VehicleStaticRecord> parked_;
 };
 
 // Advances a Tier 1 vehicle along a lane centerline at speedMps for dt seconds. Updates sMeters and the vehicle's

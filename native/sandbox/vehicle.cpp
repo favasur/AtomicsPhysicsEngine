@@ -58,6 +58,10 @@ WorldSurfaceQuery::WorldSurfaceQuery(const WorldAdapter& world, const EditStore*
 
 double WorldSurfaceQuery::planetRadius() const { return world_.radius(); }
 
+double WorldSurfaceQuery::localGravityMps2(const PlanetAnchor& anchor) const {
+  return gravityAt(world_, anchor, gravityDepth);
+}
+
 bool WorldSurfaceQuery::castRay(const PlanetAnchor& origin, const Vec3& directionPlanet, double maxDistance,
                                 SurfaceHit& hit) const {
   hit = SurfaceHit{};
@@ -128,6 +132,10 @@ double gravityAt(const WorldAdapter& world, const PlanetAnchor& anchor, double d
   }
   const double g = world.surfaceGravityMps2(anchor);
   return (std::isfinite(g) && g > 0.0) ? g : StandardGravityMps2;
+}
+
+Vec3 gravityVectorPlanet(const WorldAdapter& world, const PlanetAnchor& anchor, double depth) {
+  return anchorDirection(anchor) * (-gravityAt(world, anchor, depth));
 }
 
 VehicleSpec makePassengerCarSpec() {
@@ -353,6 +361,31 @@ VehicleForces Vehicle::step(const VehicleControlInput& control, const VehicleSur
   return lastForces_;
 }
 
+VehicleForces Vehicle::step(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double frameDt) {
+  if (!(frameDt > 0.0) || !std::isfinite(frameDt)) return lastForces_;
+  if (inputActive(control)) wake();
+  if (asleep_) {
+    accumulator_ = 0.0;
+    return VehicleForces{};
+  }
+  accumulator_ += std::min(frameDt, 0.25);
+  bool ran = false;
+  VehicleForces forces = lastForces_;
+  int guard = 0;
+  while (accumulator_ + 1e-12 >= fixedStep_ && guard++ < 10000) {
+    forces = substep(control, surface, surface.localGravityMps2(state_.anchor), fixedStep_);
+    accumulator_ -= fixedStep_;
+    ran = true;
+    if (asleep_) { accumulator_ = 0.0; break; }
+  }
+  if (ran) lastForces_ = forces;
+  return lastForces_;
+}
+
+VehicleForces Vehicle::substep(const VehicleControlInput& control, const VehicleSurfaceQuery& surface, double dt) {
+  return substep(control, surface, surface.localGravityMps2(state_.anchor), dt);
+}
+
 VehicleForces Vehicle::substep(const VehicleControlInput& control, const VehicleSurfaceQuery& surface,
                                double gravityMps2, double dt) {
   if (!(dt > 0.0) || !std::isfinite(dt)) return VehicleForces{};
@@ -490,16 +523,17 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
       if (std::fabs(a.hardpointLocal.x - b.hardpointLocal.x) > 0.25) continue;
       if (a.hardpointLocal.y * b.hardpointLocal.y >= 0.0) continue;
       paired[i] = paired[j] = 1;
+      if (!contacts_[i].grounded || !contacts_[j].grounded) break;
       double transfer = spec_.chassis.antiRollK * (comp[i] - comp[j]);
       // Clamp the transfer to the load available on the unloading wheel so normal force never goes negative.
-      if (transfer > 0.0) transfer = std::min(transfer, std::max(0.0, contacts_[j].normalForce));
-      else transfer = std::max(transfer, -std::max(0.0, contacts_[i].normalForce));
+      if (transfer > 0.0) transfer = std::min(transfer, std::max(0.0, springN[j]));
+      else transfer = std::max(transfer, -std::max(0.0, springN[i]));
       if (std::fabs(transfer) > 0.0) {
-        const Vec3 fi = bodyUp * transfer;
-        totalForce += fi + (-fi);  // net force cancels; torque resolves the roll
-        totalTorque += cross(hardpointOffsets[i], fi) + cross(hardpointOffsets[j], -fi);
-        contacts_[i].normalForce = std::max(0.0, contacts_[i].normalForce + transfer);
-        contacts_[j].normalForce = std::max(0.0, contacts_[j].normalForce - transfer);
+        // Feed the transferred load into the contact patch so both support and the friction circle use it.
+        springN[i] = std::max(0.0, springN[i] + transfer);
+        springN[j] = std::max(0.0, springN[j] - transfer);
+        contacts_[i].normalForce = springN[i];
+        contacts_[j].normalForce = springN[j];
       }
       break;
     }
@@ -571,10 +605,20 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
   const double throttle = in.throttle;
   const double engineTorque = engineTorqueAt(rpmNow) * throttle;
   const double efficiency = std::clamp(spec_.drivetrain.drivetrainEfficiency, 0.05, 1.0);
+  double requestedSplitSum = 0.0;
+  for (size_t i = 0; i < nWheels; i++) {
+    requestedSplitSum += i < spec_.drivetrain.driveSplit.size()
+                             ? std::clamp(spec_.drivetrain.driveSplit[i], 0.0, 1.0)
+                             : 0.0;
+  }
   double drivenSplitSum = 0.0, drivenOmegaSum = 0.0, reactionTorque = 0.0;
   for (size_t i = 0; i < nWheels; i++) {
     const WheelSpec& w = spec_.wheels[i];
-    const double split = i < spec_.drivetrain.driveSplit.size() ? std::clamp(spec_.drivetrain.driveSplit[i], 0.0, 1.0) : 0.0;
+    const double requestedSplit = i < spec_.drivetrain.driveSplit.size()
+                                      ? std::clamp(spec_.drivetrain.driveSplit[i], 0.0, 1.0)
+                                      : 0.0;
+    // Normalize shares so AWD with {1,1,1,1} or a 6x6 with {1,1,1,1,1,1} does not multiply engine torque.
+    const double split = requestedSplitSum > 1e-9 ? requestedSplit / requestedSplitSum : 0.0;
     const double driveTorque = engineTorque * ratio * finalDrive * split * efficiency;
     const double inertia = std::max(0.05, w.wheelInertiaKgM2);
     double omega = wheelAngularSpeed_[i] + (driveTorque - tireLong[i] * w.radius) / inertia * dt;
@@ -697,6 +741,107 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     return lastForces_;
   }
   return lastForces_;
+}
+
+bool VehicleFleet::hasLive(const Vehicle* vehicle) const {
+  return std::find(live_.begin(), live_.end(), vehicle) != live_.end();
+}
+
+void VehicleFleet::removeLive(const Vehicle* vehicle) {
+  live_.erase(std::remove(live_.begin(), live_.end(), vehicle), live_.end());
+}
+
+void VehicleFleet::updateRecord(const Vehicle& vehicle) {
+  const VehicleStaticRecord& record = vehicle.parkedRecord();
+  for (VehicleStaticRecord& existing : parked_) {
+    if (existing.id == record.id) { existing = record; return; }
+  }
+  parked_.push_back(record);
+}
+
+bool VehicleFleet::add(Vehicle& vehicle) {
+  for (Vehicle* existing : vehicles_) {
+    if (existing == &vehicle) return true;
+    if (vehicle.id() != 0 && existing->id() == vehicle.id()) return false;
+  }
+  if (!vehicle.asleep() && live_.size() >= MaxLiveSlots) return false;
+  vehicles_.push_back(&vehicle);
+  if (vehicle.asleep()) {
+    if (vehicle.parkedRecord().valid) updateRecord(vehicle);
+  } else {
+    live_.push_back(&vehicle);
+  }
+  return true;
+}
+
+bool VehicleFleet::remove(uint64_t id) {
+  for (auto it = vehicles_.begin(); it != vehicles_.end(); ++it) {
+    if ((*it)->id() != id) continue;
+    Vehicle* vehicle = *it;
+    removeLive(vehicle);
+    parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                                 [id](const VehicleStaticRecord& r) { return r.id == id; }),
+                  parked_.end());
+    vehicles_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+size_t VehicleFleet::sync() {
+  for (Vehicle* vehicle : vehicles_) {
+    if (vehicle->asleep()) {
+      removeLive(vehicle);
+      if (vehicle->parkedRecord().valid) updateRecord(*vehicle);
+    } else if (!hasLive(vehicle) && live_.size() < MaxLiveSlots) {
+      live_.push_back(vehicle);
+    }
+  }
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [this](const VehicleStaticRecord& r) {
+                                 for (Vehicle* vehicle : vehicles_) {
+                                   if (vehicle->id() == r.id && vehicle->asleep() && vehicle->parkedRecord().valid)
+                                     return false;
+                                 }
+                                 return true;
+                               }),
+                parked_.end());
+  return live_.size();
+}
+
+Vehicle* VehicleFleet::find(uint64_t id) const {
+  for (Vehicle* vehicle : vehicles_) if (vehicle->id() == id) return vehicle;
+  return nullptr;
+}
+
+Vehicle* VehicleFleet::enter(uint64_t id) {
+  Vehicle* vehicle = find(id);
+  if (vehicle == nullptr) return nullptr;
+  if (!vehicle->asleep()) {
+    if (hasLive(vehicle)) return vehicle;
+    if (live_.size() >= MaxLiveSlots) return nullptr;
+    live_.push_back(vehicle);
+    return vehicle;
+  }
+  if (live_.size() >= MaxLiveSlots) return nullptr;
+  vehicle->enter();
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [id](const VehicleStaticRecord& r) { return r.id == id; }),
+                parked_.end());
+  live_.push_back(vehicle);
+  return vehicle;
+}
+
+Vehicle* VehicleFleet::bump(uint64_t id, const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet) {
+  Vehicle* vehicle = find(id);
+  if (vehicle == nullptr) return nullptr;
+  if (!hasLive(vehicle) && live_.size() >= MaxLiveSlots) return nullptr;
+  vehicle->bump(impulsePlanet, pointOffsetPlanet);
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [id](const VehicleStaticRecord& r) { return r.id == id; }),
+                parked_.end());
+  if (!hasLive(vehicle)) live_.push_back(vehicle);
+  return vehicle;
 }
 
 double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,
