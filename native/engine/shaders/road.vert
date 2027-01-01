@@ -23,5 +23,5 @@ void main() {
   vKind = a.w;
   vRoad = c;
   vSeg = b.w;
-  gl_Position = shifted(vec4(dot(rel, pc.g.right) * pc.g.fx, -dot(rel, pc.g.up) * pc.g.fy, 0.015, dot(rel, pc.g.fwd)));
+  gl_Position = shifted(vec4(dot(rel, pc.g.right) * pc.g.fx, -dot(rel, pc.g.up) * pc.g.fy, cameraNear(), dot(rel, pc.g.fwd)));
 }

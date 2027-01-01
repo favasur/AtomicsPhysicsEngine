@@ -14,6 +14,9 @@
 #include "pack/run.h"  // shader packs use the Windows shader compiler; other systems use the stub in app.cpp
 #endif
 
+// Solar System scale: 1.0 = true 1:1 radii and distances; smaller values speed flight between worlds.
+inline double solarPlanetScale = 1.0;
+
 struct Beach {
   static constexpr int FRAMES = vk::Context::FRAMES;
   vk::Context* vk = nullptr;
@@ -282,6 +285,195 @@ public:
     const VkDeviceSize cells = (16 + (VkDeviceSize)CAVEX * CAVEY * CAVEZ / 2) * 4;
     for (auto& x : caveStage) x = vk->buffer(cells, false);
     CAVE = vk->buffer(cells + (Crafting::MANY * (VkDeviceSize)Crafting::ONE + Crafting::BOARD) * 4, true);
+  }
+
+  void setSolar(const double camHelio[3], const planet::D3& cx, const planet::D3& n, const planet::D3& cz,
+                double secondsSinceJ2000) {
+    sandbox::solar::SolarSystem sys;
+    sys.setPlanetScale(solarPlanetScale);
+    const auto states = sys.states(secondsSinceJ2000);
+    memset(pg.solar, 0, sizeof pg.solar);
+    pg.solarCount[0] = pg.solarCount[1] = pg.solarCount[2] = pg.solarCount[3] = 0;
+    struct Look {
+      sandbox::solar::Body body;
+      float r, g, b, kind, ring;
+    };
+    static constexpr Look LOOK[] = {
+        { sandbox::solar::Body::Mercury, 0.46f, 0.43f, 0.40f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Venus, 0.78f, 0.70f, 0.52f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Mars, 0.58f, 0.27f, 0.16f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Jupiter, 0.72f, 0.60f, 0.45f, 1.0f, 0.0f },
+        { sandbox::solar::Body::Saturn, 0.78f, 0.68f, 0.48f, 1.0f, 1.0f },
+        { sandbox::solar::Body::Uranus, 0.48f, 0.78f, 0.82f, 2.0f, 0.0f },
+        { sandbox::solar::Body::Neptune, 0.20f, 0.32f, 0.78f, 2.0f, 0.0f },
+        { sandbox::solar::Body::Pluto, 0.58f, 0.52f, 0.46f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Ceres, 0.42f, 0.40f, 0.36f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Eris, 0.72f, 0.74f, 0.78f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Haumea, 0.68f, 0.66f, 0.62f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Makemake, 0.62f, 0.52f, 0.45f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Vesta, 0.55f, 0.50f, 0.44f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Pallas, 0.45f, 0.43f, 0.40f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Hygiea, 0.32f, 0.31f, 0.30f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Moon, 0.62f, 0.62f, 0.60f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Phobos, 0.38f, 0.36f, 0.33f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Deimos, 0.40f, 0.38f, 0.35f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Io, 0.78f, 0.68f, 0.28f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Europa, 0.72f, 0.68f, 0.60f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Ganymede, 0.56f, 0.52f, 0.46f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Callisto, 0.36f, 0.32f, 0.28f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Mimas, 0.68f, 0.68f, 0.66f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Enceladus, 0.84f, 0.86f, 0.88f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Tethys, 0.72f, 0.72f, 0.70f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Dione, 0.68f, 0.67f, 0.64f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Rhea, 0.62f, 0.60f, 0.57f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Titan, 0.72f, 0.52f, 0.24f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Iapetus, 0.50f, 0.48f, 0.44f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Miranda, 0.55f, 0.55f, 0.54f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Ariel, 0.62f, 0.62f, 0.60f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Umbriel, 0.40f, 0.40f, 0.40f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Titania, 0.58f, 0.56f, 0.54f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Oberon, 0.48f, 0.46f, 0.44f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Triton, 0.68f, 0.66f, 0.62f, 0.0f, 0.0f },
+        { sandbox::solar::Body::Charon, 0.56f, 0.55f, 0.53f, 0.0f, 0.0f },
+    };
+    // Appearance code for each body in sky.frag's solarBodies(): every planet and major moon has its own
+    // surface/cloud/atmosphere treatment instead of a flat albedo disc.
+    auto styleOf = [](sandbox::solar::Body body) -> float {
+      using sandbox::solar::Body;
+      switch (body) {
+        case Body::Mercury: return 11.0f;
+        case Body::Venus: return 12.0f;
+        case Body::Mars: return 13.0f;
+        case Body::Jupiter: return 14.0f;
+        case Body::Saturn: return 15.0f;
+        case Body::Uranus: return 16.0f;
+        case Body::Neptune: return 17.0f;
+        case Body::Pluto: return 18.0f;
+        case Body::Ceres: case Body::Vesta: case Body::Pallas: case Body::Hygiea: return 19.0f;
+        case Body::Eris: case Body::Haumea: case Body::Makemake: return 20.0f;
+        case Body::Moon: return 21.0f;
+        case Body::Io: return 22.0f;
+        case Body::Europa: return 23.0f;
+        case Body::Ganymede: case Body::Callisto: return 24.0f;
+        case Body::Titan: return 25.0f;
+        case Body::Enceladus: return 26.0f;
+        default: return body < Body::Pluto ? 10.0f : 27.0f;
+      }
+    };
+    const sandbox::solar::Vec3d cam{ camHelio[0], camHelio[1], camHelio[2] };
+    const sandbox::solar::Vec3d ax{ cx.x, cx.y, cx.z }, ay{ n.x, n.y, n.z }, az{ cz.x, cz.y, cz.z };
+    int m = 0;
+    for (const Look& l : LOOK) {
+      if (m >= 128) break;
+      const int bi = static_cast<int>(l.body);
+      const sandbox::solar::BodyState& s = states[static_cast<std::size_t>(bi)];
+      const sandbox::solar::Vec3d rel = s.heliocentricM - cam;
+      const double dist = sandbox::solar::length(rel);
+      if (!s.valid || !(dist > s.radiusM) || !std::isfinite(dist)) continue;
+      const sandbox::solar::Vec3d dir = rel / dist;
+      const sandbox::solar::Vec3d sun = sandbox::solar::unit(sandbox::solar::Vec3d{ 0, 0, 0 } - s.heliocentricM);
+      float* b = pg.solar[m * 4];
+      b[0] = (float)sandbox::solar::dot(dir, ax);
+      b[1] = (float)sandbox::solar::dot(dir, ay);
+      b[2] = (float)sandbox::solar::dot(dir, az);
+      b[3] = (float)std::clamp(s.radiusM / dist, 0.0, 1.0);  // sin(angular radius); no fixed body-radius cap
+      b[4] = l.r;
+      b[5] = l.g;
+      b[6] = l.b;
+      b[7] = styleOf(l.body);
+      b[8] = (float)sandbox::solar::dot(sun, ax);
+      b[9] = (float)sandbox::solar::dot(sun, ay);
+      b[10] = (float)sandbox::solar::dot(sun, az);
+      b[11] = (float)sandbox::solar::inverseSquareSolarFlux(sandbox::solar::length(s.heliocentricM));
+      // Slot 3: spin axis in chart axes (xyz) and the body's current spin phase (w).
+      b[12] = (float)sandbox::solar::dot(s.spinAxis, ax);
+      b[13] = (float)sandbox::solar::dot(s.spinAxis, ay);
+      b[14] = (float)sandbox::solar::dot(s.spinAxis, az);
+      b[15] = (float)s.spinAngleRad;
+      ++m;
+    }
+    // Deterministic seeded belt samples are evaluated inside the camera bubble; no per-asteroid orbit objects are
+    // allocated. Four sparse samples per dynamical group keep the sky loop cheap while preserving real structure.
+    static constexpr sandbox::solar::BeltPopulation BELT_POPS[] = {
+        sandbox::solar::BeltPopulation::MainInner, sandbox::solar::BeltPopulation::MainMiddle,
+        sandbox::solar::BeltPopulation::MainOuter, sandbox::solar::BeltPopulation::Hungaria,
+        sandbox::solar::BeltPopulation::Cybele, sandbox::solar::BeltPopulation::Hilda,
+        sandbox::solar::BeltPopulation::JupiterL4, sandbox::solar::BeltPopulation::JupiterL5,
+        sandbox::solar::BeltPopulation::KuiperCold, sandbox::solar::BeltPopulation::KuiperHot,
+        sandbox::solar::BeltPopulation::Plutino, sandbox::solar::BeltPopulation::HaumeaFamily,
+        sandbox::solar::BeltPopulation::ScatteredDisk,
+    };
+    for (sandbox::solar::BeltPopulation pop : BELT_POPS) {
+      const bool icy = static_cast<int>(pop) >= static_cast<int>(sandbox::solar::BeltPopulation::KuiperCold);
+      for (int j = 0; j < 4 && m < 128; ++j) {
+        const sandbox::solar::BeltBodySample sm = sandbox::solar::sampleBeltBody(pop, static_cast<std::uint64_t>(j), secondsSinceJ2000);
+        const sandbox::solar::Vec3d pos = sm.heliocentricM * solarPlanetScale;
+        const sandbox::solar::Vec3d rel = pos - cam;
+        const double dist = sandbox::solar::length(rel);
+        if (!(dist > 0.0) || !std::isfinite(dist)) continue;
+        const sandbox::solar::Vec3d dir = rel / dist;
+        const sandbox::solar::Vec3d sun = sandbox::solar::unit(sandbox::solar::Vec3d{ 0, 0, 0 } - pos);
+        const double col = 0.35 + 0.55 * sm.albedo;
+        float* b = pg.solar[m * 4];
+        b[0] = (float)sandbox::solar::dot(dir, ax);
+        b[1] = (float)sandbox::solar::dot(dir, ay);
+        b[2] = (float)sandbox::solar::dot(dir, az);
+        b[3] = (float)std::clamp(sm.radiusM * solarPlanetScale / dist, 0.0, 1.0);
+        b[4] = (float)(icy ? col * 0.82 : col);
+        b[5] = (float)(icy ? col * 0.90 : col * 0.86);
+        b[6] = (float)(icy ? col : col * 0.74);
+        b[7] = 4.0f;  // sub-pixel statistical dust/albedo point
+        b[8] = (float)sandbox::solar::dot(sun, ax);
+        b[9] = (float)sandbox::solar::dot(sun, ay);
+        b[10] = (float)sandbox::solar::dot(sun, az);
+        b[11] = (float)sandbox::solar::inverseSquareSolarFlux(sandbox::solar::length(pos));
+        b[12] = b[13] = b[14] = b[15] = 0.0f;
+        ++m;
+      }
+    }
+    // Tiny irregular moons are lightweight named catalog points in their parent's frame (no spherical body slots).
+    const auto& irregular = sandbox::solar::irregularMoons();
+    for (std::size_t i = 0; i < irregular.size() && m < 128; ++i) {
+      const auto sm = sandbox::solar::irregularMoonState(i, secondsSinceJ2000, solarPlanetScale);
+      if (!sm.valid) continue;
+      const sandbox::solar::Vec3d rel = sm.heliocentricM - cam;
+      const double dist = sandbox::solar::length(rel);
+      if (!(dist > 0.0) || !std::isfinite(dist)) continue;
+      const sandbox::solar::Vec3d dir = rel / dist;
+      const sandbox::solar::Vec3d sun = sandbox::solar::unit(sandbox::solar::Vec3d{ 0, 0, 0 } - sm.heliocentricM);
+      float* b = pg.solar[m * 4];
+      b[0] = (float)sandbox::solar::dot(dir, ax);
+      b[1] = (float)sandbox::solar::dot(dir, ay);
+      b[2] = (float)sandbox::solar::dot(dir, az);
+      b[3] = (float)std::clamp(irregular[i].radiusM * solarPlanetScale / dist, 0.0, 1.0);
+      const float g = irregular[i].retrograde ? 0.48f : 0.56f;
+      b[4] = g * 1.02f;
+      b[5] = g * 0.96f;
+      b[6] = g * 0.88f;
+      b[7] = 4.0f;
+      b[8] = (float)sandbox::solar::dot(sun, ax);
+      b[9] = (float)sandbox::solar::dot(sun, ay);
+      b[10] = (float)sandbox::solar::dot(sun, az);
+      b[11] = (float)sandbox::solar::inverseSquareSolarFlux(sandbox::solar::length(sm.heliocentricM));
+      b[12] = b[13] = b[14] = b[15] = 0.0f;
+      ++m;
+    }
+    pg.solarCount[0] = m;
+    // Unresolved belts become one faint ecliptic/zodiacal glow in the sky shader (slots 126/127).
+    const sandbox::solar::BeltSkyGlow glow = sandbox::solar::beltSkyGlow(cam, secondsSinceJ2000);
+    if (glow.totalFlux > 0.0) {
+      const sandbox::solar::Vec3d sunDir = sandbox::solar::unit(sandbox::solar::Vec3d{ 0, 0, 0 } - cam);
+      float* band = pg.solar[126 * 4];
+      band[0] = (float)ax.z;
+      band[1] = (float)ay.z;
+      band[2] = (float)az.z;
+      band[3] = (float)glow.shaderIntensity;
+      float* sunB = pg.solar[127 * 4];
+      sunB[0] = (float)sandbox::solar::dot(sunDir, ax);
+      sunB[1] = (float)sandbox::solar::dot(sunDir, ay);
+      sunB[2] = (float)sandbox::solar::dot(sunDir, az);
+      sunB[3] = (float)glow.surfaceBrightnessMagArcsec2;
+    }
   }
 
   // the strip mesh and terrain-override samples of the roads in view, written by Game::updateRoadMesh (road.inc)

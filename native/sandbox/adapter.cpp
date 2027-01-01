@@ -127,6 +127,11 @@ double AnalyticAdapter::groundHeight(const PlanetAnchor& a) const {
   return road::height(n, planet::height(n));
 }
 
+double AnalyticAdapter::surfaceGravityMps2(const PlanetAnchor&) const {
+  use();
+  return 9.80665 * planet::pullOf(body_);
+}
+
 void AnalyticAdapter::planetPoint(const PlanetAnchor& a, double& x, double& y, double& z) const {
   use();
   const planet::D3 n = dirOf(a);
