@@ -64,4 +64,3 @@
     /* SYNCMODE */ "Date and clock copies the computer's UTC date and time. Date only copies the date and keeps the game's own time of day.",
     /* WORLD_RADIUS */ "How big the sandbox planet is, from the next start of the sandbox. Earth's mean radius is the default. Mass, gravity and escape speed follow the radius; every size has a save of its own.",
     /* CLOSE_DETAIL */ "Fine normal and grain texture on sand, stone and soil close to your eyes. Zero leaves the old smooth surface; higher brings out more detail only where the lens is sharp.",
-    /* RESTLESS */ "From the next start of Survival. Its plates move: mountains along their borders, volcanoes, earthquakes that damage houses. It has a save of its own.",

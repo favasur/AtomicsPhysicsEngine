@@ -464,7 +464,6 @@ private:
       }
     };
     flip("Creative mode: every tool, nothing hurts", S::CREATIVE);
-    flip("Restless planet: earthquakes and volcanoes, with a save of its own", S::RESTLESS);
     ui.labelW = labels;
     ui.rowH = rows;
     if (const int go = lastRow(ui, d); go != NONE) return go;

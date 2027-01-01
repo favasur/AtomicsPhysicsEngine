@@ -117,9 +117,6 @@ This rule covers every file merged by any pull request from `favasur/AtomicsPhys
 - `native/engine/scan.h`
 - `native/engine/scan_test.inc`
 - `native/engine/sea_test.inc`
-- `native/engine/settings.h`
-- `native/engine/settings_about.inc`
-- `native/engine/settings_rows.h`
 - `native/engine/shaders/beast.glsl`
 - `native/engine/shaders/blast.glsl`
 - `native/engine/shaders/block.comp`
@@ -255,7 +252,6 @@ This rule covers every file merged by any pull request from `favasur/AtomicsPhys
 - `native/engine/space.inc`
 - `native/engine/speed_test.inc`
 - `native/engine/survival.h`
-- `native/engine/survival.inc`
 - `native/engine/survival_beasts.inc`
 - `native/engine/survival_build.inc`
 - `native/engine/survival_cave.inc`
@@ -264,10 +260,7 @@ This rule covers every file merged by any pull request from `favasur/AtomicsPhys
 - `native/engine/survival_hands.inc`
 - `native/engine/survival_home.inc`
 - `native/engine/survival_lore.inc`
-- `native/engine/survival_play.inc`
 - `native/engine/survival_power.inc`
-- `native/engine/survival_tectonics.inc`
-- `native/engine/survival_test.inc`
 - `native/engine/synth.h`
 - `native/engine/synth_beasts.h`
 - `native/engine/synth_hits.h`
@@ -360,9 +353,7 @@ This rule covers every file merged by any pull request from `favasur/AtomicsPhys
 - `native/src/main_linux.cpp`
 - `native/src/menu_shots.h`
 - `native/src/shader_pack.h`
-- `native/src/start_menu.h`
 - `native/src/ui.h`
-- `native/src/whats_new.h`
 - `requirements.txt`
 - `tools/dx12/translate.py`
 - `tools/menu_shots.py`

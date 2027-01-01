@@ -100,11 +100,17 @@ void Game::prepareCave() {
 
 void Game::caveOn(float dt) {  // instead of walking outside
   Sv& s = *surv;
+  using sandbox::cave_crawl::Posture;
+  const Posture posture = gSurvCrawl.caveId == s.caveIs ? gSurvCrawl.posture : Posture::Standing;
+  const bool crawling = posture == Posture::Crawling, lowPosture = posture == Posture::Crouching;
+  const float bodyH = crawling ? 0.55f : lowPosture ? 1.05f : 1.7f, drop = 1.7f - bodyH;
   const float f = float(in.key['W']) - float(in.key['S']), r = float(in.key['D']) - float(in.key['A']),
               n = std::max(1.f, std::hypot(f, r)),
-              sp = crouching()        ? 0.9f
-                   : in.key[VK_SHIFT] ? 3.6f
-                                      : 1.9f;
+              sp = crawling             ? 0.82f
+                   : lowPosture         ? 1.15f
+                   : crouching()        ? 0.9f
+                   : in.key[VK_SHIFT]   ? 3.6f
+                                        : 1.9f;
   const float cx = std::sin(yaw), cz = std::cos(yaw), wx = (cx * f - cz * r) / n * sp, wz = (cz * f + cx * r) / n * sp;
   const float m = 0.0016f * set_[Settings::MOUSE] * std::min(1.f, tan_() / 0.58f);
   yaw -= in.dx * m;
@@ -113,21 +119,22 @@ void Game::caveOn(float dt) {  // instead of walking outside
   const cave::V c = s.cave_.corner;
   const float fell = s.caveFall;
   s.cave_.adapted(s.cave_.adapt < 0.02f ? 0 : s.cave_.adapt * std::exp(-dt / 0.8f));
-  cave::V q = s.cave_.walk({ s.caveEye.x - c.x, s.caveEye.y - c.y, s.caveEye.z - c.z }, { wx, 0, wz }, dt, s.caveFall,
-                           in.hit[VK_SPACE], crouching() ? 1.05f : 1.7f, grav());
+  const bool canJump = posture == Posture::Standing && in.hit[VK_SPACE];
+  cave::V q = s.cave_.walk({ s.caveEye.x - c.x, s.caveEye.y - c.y - drop, s.caveEye.z - c.z }, { wx, 0, wz }, dt, s.caveFall,
+                           canJump, bodyH, grav());
   // what stands at the old camp is walked round
   for (const cave::Prop& o : s.cave_.camp) {
     const float dx = q.x - o.x, dz = q.z - o.z, l = std::hypot(dx, dz), r = o.what <= 1 ? 0.55f : 0.3f;
     if (l < r && l > 1e-3f && q.y - 1.7f < o.y + 0.7f) q.x = o.x + dx / l * r, q.z = o.z + dz / l * r;
   }
   const float went = std::hypot(q.x + c.x - s.caveEye.x, q.z + c.z - s.caveEye.z);
-  const float up = q.y + c.y;
+  const float up = q.y + c.y + drop;
   s.caveEye = { q.x + c.x, s.caveEye.y + (up - s.caveEye.y) * (s.caveFall != 0 ? 1.f : 1 - std::exp(-14 * dt)), q.z + c.z };
   if (fell > 7.5f && s.caveFall == 0) hurt((fell - 7.5f) * 0.10f, "You fell");
   stride += went;
   if (stride > 0.72f) {
     stride = 0;
-    const int rock = s.cave_.rockAt({ q.x, q.y - 1.75f, q.z });
+    const int rock = s.cave_.rockAt({ q.x, q.y - bodyH * 0.98f - 0.02f, q.z });
     sound.stepWet = up - 1.6f < s.cave_.water;
     sound.stepOn = rock == 2 ? synth::Steps::EARTH : rock == 3 ? synth::Steps::GRAVEL : synth::Steps::ROCK;
     sound.stepLeft = leftFoot;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,10 @@ enum class SurfaceMaterial : uint8_t {
   Glass = 3,
   Count
 };
+
+// Global wind-howl drive: set by the weather events in the engine, read by the audio thread.
+inline std::atomic<float> windHowlLevel{ 0.0f };
+inline void setWindHowlLevel(float level) noexcept { windHowlLevel.store(std::clamp(level, 0.0f, 1.0f), std::memory_order_relaxed); }
 
 enum class BirdKind : uint8_t {
   Songbird = 0,  // clean sweeps and gentle warbles
@@ -115,6 +120,8 @@ public:
 
   void setSampleRate(float sampleRate) noexcept { sampleRate_ = std::max(8000.0f, sampleRate); }
   void setMasterGain(float gain) noexcept { masterGain_ = std::clamp(gain, 0.0f, 2.0f); }
+  // Wind howl for blizzards and sandstorms: resonant noise that wanders in pitch and strength.
+  void setWindHowl(float level) noexcept { setWindHowlLevel(level); }
 
   // Audio-thread calls: a modal impact, a whole bird phrase, or one delayed syllable.
   void triggerImpact(SurfaceMaterial material, float intensity, float pitchScale = 1.0f) noexcept {
@@ -155,13 +162,32 @@ public:
         birdR += s * bird.pan;
       }
 
+      // Procedural wind howl: two resonant noise bands move with slow gusts.
+      float howlL = 0.0f, howlR = 0.0f;
+      const float howl = windHowlLevel.load(std::memory_order_relaxed);
+      if (howl > 0.002f) {
+        howlPhase_ += dt;
+        const float f = 185.0f + 115.0f * std::sin(howlPhase_ * 0.83f) + 65.0f * std::sin(howlPhase_ * 2.17f + 1.3f) + 55.0f * howl;
+        const float w = kTwoPi * std::clamp(f, 90.0f, 520.0f) / sampleRate_;
+        howlLpL_ += w * howlBpL_;
+        const float hpL = white - howlLpL_ - 0.22f * howlBpL_;
+        howlBpL_ += w * hpL;
+        howlLpR_ += w * howlBpR_;
+        const float hpR = white * 0.93f - howlLpR_ - 0.22f * howlBpR_;
+        howlBpR_ += w * hpR;
+        const float mod = 0.58f + 0.42f * std::sin(howlPhase_ * 1.31f) * std::sin(howlPhase_ * 0.41f + 0.5f);
+        const float g = howl * mod * 0.42f;
+        howlL = howlBpL_ * g;
+        howlR = howlBpR_ * g;
+      }
       // Soft clip so stacked collisions and calls never wrap or harshly distort.
-      out[2 * i + 0] = std::tanh((mono + birdL) * masterGain_);
-      out[2 * i + 1] = std::tanh((mono + birdR) * masterGain_);
+      out[2 * i + 0] = std::tanh((mono + birdL + howlL) * masterGain_);
+      out[2 * i + 1] = std::tanh((mono + birdR + howlR) * masterGain_);
     }
   }
 
 private:
+  float howlPhase_ = 0.0f, howlLpL_ = 0.0f, howlLpR_ = 0.0f, howlBpL_ = 0.0f, howlBpR_ = 0.0f;
   static constexpr float kTwoPi = 6.28318530717958647692f;
 
   struct MaterialPreset {

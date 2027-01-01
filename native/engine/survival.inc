@@ -43,7 +43,7 @@ void Game::mode(bool survival, bool zaluskia) {
   static uint32_t seedWas = 0;
   static double radiusWas = planet::RPLANET;
   const uint32_t seed = (uint32_t)planet::worldSeed;
-  const bool restless = survival && set_.on(Settings::RESTLESS);
+  const bool restless = survival;  // the restless planet is always enabled in survival
   const double rad = away() ? star_.world.land.radius : set_.v[Settings::WORLD_RADIUS] * 1000;
   if (survival == plays() && restless == planet::restless && small_ == planet::wild && seed == seedWas && (small_ || rad == radiusWas)) {
     if (!surv) makeGuest();

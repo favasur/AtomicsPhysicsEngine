@@ -82,8 +82,9 @@ struct VesselDemoState {
 VesselDemoState gVesselDemo;
 
 struct SpawnedVehicle {
-  int kind = 0;  // 0 boat, 1 kayak, 2 jet ski, 3 car, 4 truck, 5 bicycle
+  int kind = 0;  // 0 boat, 1 kayak, 2 jet ski, 3 car, 4 truck, 5 bicycle, 6 log raft
   sv::Vessel vessel;
+  sandbox::wood_raft::Raft raft;  // kind 6: tied log hull on the shared vessel solver
   double x = 0.0, z = 0.0, heading = 0.0, speed = 0.0;
   float y = 0.0f;
 };
@@ -103,9 +104,9 @@ struct VesselPanelLayout {
 
 VesselPanelLayout vesselPanelLayout(float W, float H) {
   VesselPanelLayout l;
-  const int cols = 3;
+  const int cols = 3, rows = 3;  // 6 vehicles and the log raft
   l.panelW = cols * l.tileW + (cols + 1) * l.gap + 24.f;
-  l.panelH = 38.f + 2 * (l.tileH + l.gap) + 18.f;
+  l.panelH = 38.f + rows * (l.tileH + l.gap) + 18.f;
   l.panelX = (W - l.panelW) * 0.5f;
   l.panelY = std::max(18.f, (H - l.panelH) * 0.38f);
   l.gridX = l.panelX + l.gap + 12.f;
@@ -115,7 +116,7 @@ VesselPanelLayout vesselPanelLayout(float W, float H) {
 
 int vesselPanelTileAt(float mx, float my, float W, float H) {
   const VesselPanelLayout l = vesselPanelLayout(W, H);
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 7; i++) {
     const int col = i % 3, row = i / 3;
     const float x = l.gridX + col * (l.tileW + l.gap), y = l.gridY + row * (l.tileH + l.gap);
     if (mx >= x && my >= y && mx < x + l.tileW && my < y + l.tileH) return i;
@@ -180,6 +181,15 @@ void drawVehicleIcon(int kind, float x, float y, float w, float h, UI::Col c) {
     ui.rect(x + w * 0.62f, y + h * 0.44f, w * 0.08f, t, c, 1.f);
     return;
   }
+  if (kind == 6) {  // log raft: four lashed logs and two tie bars
+    for (int k = 0; k < 4; k++) {
+      const float yy = y + h * (0.26f + 0.13f * k);
+      ui.rect(x + w * 0.08f, yy, w * 0.84f, h * 0.09f, c, 1.f);
+    }
+    ui.rect(x + w * 0.26f, y + h * 0.20f, w * 0.05f, h * 0.60f, c, 1.f);
+    ui.rect(x + w * 0.69f, y + h * 0.20f, w * 0.05f, h * 0.60f, c, 1.f);
+    return;
+  }
   const bool truck = kind == 3;
   const float bodyH = truck ? h * 0.28f : h * 0.22f;
   ui.rect(x + w * 0.08f, y + h * 0.50f - bodyH * 0.5f, w * 0.84f, bodyH, c, 1.f);
@@ -201,6 +211,7 @@ const char* vesselDemoName(int index) {
     case 3: return "car";
     case 4: return "truck";
     case 5: return "bicycle";
+    case 6: return "log raft";
     default: return "boat";
   }
 }
@@ -427,8 +438,8 @@ void appendVesselDemoModels(const planet::Chart& view, double datum, std::vector
     return o;
   };
   for (const SpawnedVehicle& sp : gSpawns) {
-    if (sp.kind > 2) continue;
-    const sv::Vessel& vessel = sp.vessel;
+    if (sp.kind > 2 && sp.kind != 6) continue;
+    const sv::Vessel& vessel = sp.kind == 6 ? sp.raft.vessel() : sp.vessel;
     const sv::VesselSpec& spec = vessel.spec();
     if (spec.hull.verticesLocal.empty() || spec.hull.triangles.empty()) continue;
     const sv::VesselState& st = vessel.state();
@@ -449,7 +460,8 @@ void appendVesselDemoModels(const planet::Chart& view, double datum, std::vector
       out.push_back(vertexAt(b, n, kind));
       out.push_back(vertexAt(c, n, kind));
     };
-    const float hullKind = spec.type == sv::VesselType::Boat ? 13.f
+    const float hullKind = sp.kind == 6 ? 17.f
+                         : spec.type == sv::VesselType::Boat ? 13.f
                          : spec.type == sv::VesselType::Kayak ? 14.f : 15.f;
     for (const sv::HullTriangle& tri : spec.hull.triangles) {
       if (tri.a >= spec.hull.verticesLocal.size() || tri.b >= spec.hull.verticesLocal.size() ||
@@ -474,7 +486,9 @@ void appendVesselDemoModels(const planet::Chart& view, double datum, std::vector
       face(0, 1, 5, 4);
       face(2, 6, 7, 3);
     };
-    if (spec.type == sv::VesselType::Boat) {
+    if (sp.kind == 6) {
+      // the tied log hull itself is the whole raft
+    } else if (spec.type == sv::VesselType::Boat) {
       addBox({ -0.45, 0.0, 0.62 }, 0.62, 0.52, 0.24, 18.f);  // cabin
       addBox({ 0.30, 0.0, 0.52 }, 0.04, 0.42, 0.15, 16.f);   // windscreen
       addBox({ -2.12, 0.0, -0.08 }, 0.16, 0.14, 0.30, 16.f); // outboard motor
@@ -497,7 +511,7 @@ void appendVesselDemoModels(const planet::Chart& view, double datum, std::vector
 void appendSpawnedLandModels(const planet::Chart& view, double datum, std::vector<road::Vertex>& out) {
   (void)view;
   for (const SpawnedVehicle& sp : gSpawns) {
-    if (sp.kind < 3) continue;
+    if (sp.kind < 3 || sp.kind == 6) continue;
     const double cy = std::cos(sp.heading), sy = std::sin(sp.heading);
     auto addBox = [&](double lx, double ly, double lz, double hx, double hy, double hz, float kind) {
       const double rx = cy, rz = -sy, fx = sy, fz = cy;
@@ -588,7 +602,7 @@ void appendVesselSpawnPanel(const Game& game, std::vector<road::Vertex>& out) {
   // outer border and dark slab
   quad(lay.panelX - 3.f, lay.panelY - 3.f, lay.panelW + 6.f, lay.panelH + 6.f, 23.f, 1.32f);
   quad(lay.panelX, lay.panelY, lay.panelW, lay.panelH, 22.f, 1.31f);
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 7; i++) {
     const int col = i % 3, row = i / 3;
     const float x = lay.gridX + col * (lay.tileW + lay.gap), y = lay.gridY + row * (lay.tileH + lay.gap);
     const bool sel = i == gVesselSpawn.last;
@@ -622,7 +636,7 @@ void appendVesselSpawnPanel(const Game& game, std::vector<road::Vertex>& out) {
       R(66.f, 15.f, 36.f, 10.f);
       R(14.f, 33.f, 16.f, 9.f);
       R(82.f, 33.f, 16.f, 9.f);
-    } else {  // bicycle
+    } else if (i == 5) {  // bicycle
       auto wheel = [&](float wx) {
         R(wx, 12.f, 3.f, 24.f);
         R(wx + 21.f, 12.f, 3.f, 24.f);
@@ -635,6 +649,10 @@ void appendVesselSpawnPanel(const Game& game, std::vector<road::Vertex>& out) {
       R(46.f, 10.f, 3.f, 17.f);
       R(55.f, 14.f, 18.f, 3.f);
       R(34.f, 24.f, 3.f, 13.f);
+    } else {  // log raft
+      for (int k = 0; k < 4; k++) R(8.f, 8.f + 8.f * k, 104.f, 5.f);
+      R(26.f, 4.f, 4.f, 36.f);
+      R(72.f, 4.f, 4.f, 36.f);
     }
   }
 }
@@ -1182,7 +1200,7 @@ void Game::updateRoadPreview() {
 
 void Game::roadTool(float dt) {
   weatherEventsOn(*this, dt);
-  const bool canVessel = !plays() && !menuOpen && !editing && !dive.on && planet::body == 0 &&
+  const bool canVessel = !menuOpen && !editing && !dive.on && planet::body == 0 &&
                          !planet::columnWorld() && !planet::foreign && beach.live();
   if (canVessel) applyVesselSeaState(*this);
   else waves = set_[Settings::WAVES];
@@ -1269,30 +1287,44 @@ void Game::roadTool(float dt) {
       const int want = gVesselSpawn.want;
       gVesselSpawn.want = -1;
       bool made = false;
-      if (want >= 0 && want <= 2) {
+      if (want >= 0 && (want <= 2 || want == 6)) {
         sandbox::AnalyticAdapter world(0);
-        sv::WorldWaterQuery water(world, waves, 0.0);
-        fillVesselWater(*this, world, water);
+        sv::WorldWaterQuery baseWater(world, waves, 0.0);
+        fillVesselWater(*this, world, baseWater);
+        SurvWaterQuery water(baseWater);
         const planet::D3 n = under();
         sandbox::PlanetAnchor found{};
         if (sv::findOpenWater(world, water, sandbox::PlanetAnchor{ n.x, n.y, n.z, 0.0 }, found)) {
-          sv::WaterSample ws;
-          if (water.sampleWater(found, 0.0, ws) && ws.valid) {
-            double axA[3] = {}, azA[3] = {};
-            world.axesAt(found, axA, azA);
-            const sv::Vec3 dir = sv::normalized(sv::Vec3{ found.nx, found.ny, found.nz });
-            const sv::Vec3 forward = sv::normalized(sv::Vec3{ axA[0], axA[1], axA[2] });
-            const sv::VesselSpec spec = want == 0 ? sv::makeBoatSpec()
-                                          : want == 1 ? sv::makeKayakSpec() : sv::makeJetSkiSpec();
+          if (want == 6) {
             SpawnedVehicle sp;
-            sp.kind = want;
-            sp.vessel.setSpec(spec);
-            const double hullOrigin = spec.type == sv::VesselType::JetSki ? 0.05 : 0.0;
-            const double anchorHeight = ws.height + hullOrigin + spec.hull.comLocal.z;
-            sp.vessel.reset({ found.nx, found.ny, found.nz, anchorHeight },
-                            sv::orientationFromUpForward(dir, forward), uint64_t(1000 + gSpawns.size()), 0);
-            gSpawns.push_back(std::move(sp));
-            made = true;
+            sp.kind = 6;
+            sandbox::wood_raft::RaftModule module;
+            module.log = sandbox::wood_raft::LogSpec{ 0.18, 3.2, 480.0 };
+            module.logCount = 4;
+            if (sp.raft.create(module) &&
+                sp.raft.spawnNearWater(world, water, found, 0.0, uint64_t(1000 + gSpawns.size()))) {
+              gSpawns.push_back(std::move(sp));
+              made = true;
+            }
+          } else {
+            sv::WaterSample ws;
+            if (water.sampleWater(found, 0.0, ws) && ws.valid) {
+              double axA[3] = {}, azA[3] = {};
+              world.axesAt(found, axA, azA);
+              const sv::Vec3 dir = sv::normalized(sv::Vec3{ found.nx, found.ny, found.nz });
+              const sv::Vec3 forward = sv::normalized(sv::Vec3{ axA[0], axA[1], axA[2] });
+              const sv::VesselSpec spec = want == 0 ? sv::makeBoatSpec()
+                                            : want == 1 ? sv::makeKayakSpec() : sv::makeJetSkiSpec();
+              SpawnedVehicle sp;
+              sp.kind = want;
+              sp.vessel.setSpec(spec);
+              const double hullOrigin = spec.type == sv::VesselType::JetSki ? 0.05 : 0.0;
+              const double anchorHeight = ws.height + hullOrigin + spec.hull.comLocal.z;
+              sp.vessel.reset({ found.nx, found.ny, found.nz, anchorHeight },
+                              sv::orientationFromUpForward(dir, forward), uint64_t(1000 + gSpawns.size()), 0);
+              gSpawns.push_back(std::move(sp));
+              made = true;
+            }
           }
         }
         if (!made) tell("No open water near here. Move closer to the sea.", 3.f);
@@ -1331,14 +1363,32 @@ void Game::roadTool(float dt) {
     if (in.key['D'] || in.key[VK_RIGHT]) control.steer -= 1.0;
     control.steer = std::clamp(control.steer, -1.0, 1.0);
     sandbox::AnalyticAdapter world(0);
-    sv::WorldWaterQuery water(world, waves, 0.0);
-    fillVesselWater(*this, world, water);
+    sv::WorldWaterQuery baseWater(world, waves, 0.0);
+    fillVesselWater(*this, world, baseWater);
+    SurvWaterQuery water(baseWater);
     for (int i = 0; i < int(gSpawns.size()); i++) {
       SpawnedVehicle& sp = gSpawns[size_t(i)];
       if (sp.kind <= 2) {
         sv::VesselControlInput in = i == active ? control : sv::VesselControlInput{};
         if (i == active && sp.kind == 1) in.strokeActive = in.throttle > 0.5;
         sp.vessel.step(in, water, double(dt));
+      } else if (sp.kind == 6) {
+        if (i == active) {
+          const sv::VesselState& st = sp.raft.vessel().state();
+          const sv::Vec3 up = sv::normalized(sv::Vec3{ st.anchor.nx, st.anchor.ny, st.anchor.nz });
+          const sv::Vec3 fwd = sv::rotate(sv::normalized(st.orientation), sv::Vec3{ 1, 0, 0 });
+          const double mass = std::max(1.0, sp.raft.totalMassKg());
+          if (control.throttle > 0.0) sp.raft.vessel().bump(fwd * (mass * 1.20 * double(dt)));
+          if (control.brake > 0.0) sp.raft.vessel().bump(fwd * (-mass * 0.90 * double(dt)));
+          if (std::fabs(control.steer) > 0.01) {
+            sv::Vec3 w = sp.raft.vessel().state().angularVelocityLocal;
+            w.z += control.steer * 0.55 * double(dt);
+            w.z = std::clamp(w.z, -0.8, 0.8);
+            sp.raft.vessel().setAngularVelocityLocal(w);
+          }
+          (void)up;
+        }
+        sp.raft.step(water, double(dt));
       } else if (i == active) {
         const bool truck = sp.kind == 4, bike = sp.kind == 5;
         const double maxSpeed = truck ? 8.0 : bike ? 4.5 : 14.0;
@@ -1357,7 +1407,7 @@ void Game::roadTool(float dt) {
       }
     }
     SpawnedVehicle& av = gSpawns[size_t(active)];
-    if (av.kind >= 3) {
+    if (av.kind >= 3 && av.kind != 6) {
       const double fx = std::sin(av.heading), fz = std::cos(av.heading);
       const float dist = av.kind == 4 ? 9.0f : av.kind == 5 ? 5.0f : 7.0f;
       const float high = av.kind == 4 ? 4.2f : av.kind == 5 ? 2.2f : 3.0f;
@@ -1367,15 +1417,15 @@ void Game::roadTool(float dt) {
       snprintf(roadToolInfo, sizeof roadToolInfo, "%s | W/S drive A/D steer F11 vehicle window | %.0f km/h",
                vesselDemoName(av.kind), std::fabs(av.speed) * 3.6);
     } else {
-      const sv::Vessel& vessel = av.vessel;
+      const sv::Vessel& vessel = av.kind == 6 ? av.raft.vessel() : av.vessel;
       const sv::VesselState& vs = vessel.state();
       const sv::VesselSpec& as = vessel.spec();
       const sv::Vec3 up = sv::normalized(sv::Vec3{ vs.anchor.nx, vs.anchor.ny, vs.anchor.nz });
       const sv::Vec3 comPos = up * (planet::R + vs.anchor.height);
       const sv::Quat q = sv::normalized(vs.orientation);
       const sv::Vec3 forward = sv::rotate(q, sv::Vec3{ 1, 0, 0 });
-      const double dist = as.type == sv::VesselType::Boat ? 7.5 : as.type == sv::VesselType::Kayak ? 5.2 : 4.6;
-      const double high = as.type == sv::VesselType::Boat ? 3.0 : as.type == sv::VesselType::Kayak ? 2.0 : 1.8;
+      const double dist = av.kind == 6 ? 8.0 : as.type == sv::VesselType::Boat ? 7.5 : as.type == sv::VesselType::Kayak ? 5.2 : 4.6;
+      const double high = av.kind == 6 ? 3.2 : as.type == sv::VesselType::Boat ? 3.0 : as.type == sv::VesselType::Kayak ? 2.0 : 1.8;
       const sv::Vec3 camWorld = comPos - forward * dist + up * high;
       const sv::Vec3 camDir = sv::normalized(camWorld);
       const planet::D3 camD{ camDir.x, camDir.y, camDir.z };

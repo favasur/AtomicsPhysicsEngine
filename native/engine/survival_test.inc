@@ -4033,11 +4033,9 @@ std::string testSurvival(void (*pump)()) {
 
     // ---- the restless planet: another world with another save, and the usual one stays as it is
     const D3 stands = G.home[1];
-    double still = 0, moved = 0;
-    for (int k = 0; k < 400; k++) still += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
-    set_.v[Settings::RESTLESS] = 1;
+    double moved = 0;
     G.mode(true);
-    say("the restless planet has plates, volcanoes and its own save",
+    say("Survival always runs on the restless planet with plates, volcanoes and its own save",
         planet::restless && G.tectWorld && planet::tectonicArcCount > 0 && planet::volcanoCount > 0 && survivalStem() != L"survival_1");
     run(60);
     {
@@ -4076,11 +4074,8 @@ std::string testSurvival(void (*pump)()) {
       G.placeOn(me, G.home[0], 1.7);
       run(30);
     }
-    set_.v[Settings::RESTLESS] = 0;
     G.mode(true);
-    double again_ = 0;
-    for (int k = 0; k < 400; k++) again_ += planet::height(planet::unit(stands + D3{ std::sin(k * 1.7), std::cos(k * 2.3), std::sin(k * 0.9) }), true);
-    say("the usual survival planet is unchanged", !planet::restless && !G.tectWorld && planet::tectonicArcCount == 0 && again_ == still);
+    say("Survival stays on the restless planet without a setting", planet::restless && G.tectWorld && planet::tectonicArcCount > 0);
   }
   return log;
 }

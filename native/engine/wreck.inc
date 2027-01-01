@@ -4,6 +4,40 @@
 
 static constexpr size_t WRECKS = 220;
 
+// Loose log bodies in the water use the same Vessel hull buoyancy as the headless log raft.
+struct LooseLogFloat {
+  unsigned key = 0;
+  sandbox::vehicle::Vessel vessel;
+};
+static std::vector<LooseLogFloat> gLooseLogFloats;
+static unsigned gLooseLogNext = 1;
+
+static sandbox::vehicle::Vec3 logChartToPlanet(Vec3 v, const planet::D3& n, const planet::D3& cx, const planet::D3& cz) {
+  return { cx.x * v.x + n.x * v.y + cz.x * v.z, cx.y * v.x + n.y * v.y + cz.y * v.z,
+           cx.z * v.x + n.z * v.y + cz.z * v.z };
+}
+static Vec3 logPlanetToChart(const sandbox::vehicle::Vec3& v, const planet::D3& n, const planet::D3& cx,
+                             const planet::D3& cz) {
+  return { float(v.x * cx.x + v.y * cx.y + v.z * cx.z), float(v.x * n.x + v.y * n.y + v.z * n.z),
+           float(v.x * cz.x + v.y * cz.y + v.z * cz.z) };
+}
+static sandbox::vehicle::Quat logOrientationToVessel(const Quat& q, const planet::D3& n, const planet::D3& cx,
+                                                     const planet::D3& cz) {
+  const Vec3 lx = q.turn({ 1, 0, 0 });
+  const sandbox::vehicle::Vec3 fwd = logChartToPlanet(lx, n, cx, cz);
+  sandbox::vehicle::Vec3 up{ n.x, n.y, n.z };
+  up = up - fwd * sandbox::vehicle::dot(up, fwd);
+  if (sandbox::vehicle::lengthOf(up) < 1e-6) up = { 0.0, 0.0, 1.0 };
+  return sandbox::vehicle::orientationFromUpForward(up, fwd);
+}
+static Quat logOrientationToWreck(const sandbox::vehicle::Quat& q, const planet::D3& n, const planet::D3& cx,
+                                  const planet::D3& cz) {
+  const auto X = sandbox::vehicle::rotate(q, sandbox::vehicle::Vec3{ 1, 0, 0 });
+  const auto Y = sandbox::vehicle::rotate(q, sandbox::vehicle::Vec3{ 0, 1, 0 });
+  const auto Z = sandbox::vehicle::rotate(q, sandbox::vehicle::Vec3{ 0, 0, 1 });
+  return Quat::of(logPlanetToChart(X, n, cx, cz), logPlanetToChart(Y, n, cx, cz), logPlanetToChart(Z, n, cx, cz));
+}
+
 // no more than so many: the oldest splinters go first, then the oldest large parts
 static void fewer(std::vector<Survival::Wreck>& w) {
   for (int large = 0; large < 2; large++)
@@ -89,6 +123,7 @@ void Game::wrecksOn(float dt) {
     const auto ws = gWeatherEvents.windAt(weatherVec(eyeDir), gWeatherTime);
     if (ws.valid) wreckWater.setWindMps(ws.speedMps);
   }
+  SurvWaterQuery riverWater(wreckWater);
   for (S::Piece& p : s.pieces)
     for (S::Piece::Cut& c : p.cut) c.hot = std::max(0.f, c.hot - dt);
   std::vector<S::Wreck> burst;
@@ -115,17 +150,41 @@ void Game::wrecksOn(float dt) {
     }
     if (o.rests) continue;
     const bool floats = o.item != S::STONE && !planet::body;
-    // Logs use the boat water query for their surface height; planks and sticks keep the mean level.
+    // Every floating part samples the river-and-wave query: logs, planks and sticks all follow the current.
     float logWaterY = level;
     bool logOnWater = false;
     sandbox::vehicle::WaterSample logSample;
-    if (floats && o.item == S::LOG) {
+    if (floats) {
       const planet::D3 wd = W.chart.dir(o.p.x, o.p.z);
       const sandbox::PlanetAnchor wa{ wd.x, wd.y, wd.z, double(o.p.y) + W.datum };
-      logOnWater = wreckWater.sampleWater(wa, beach.simTime, logSample) && logSample.valid;
+      logOnWater = riverWater.sampleWater(wa, beach.simTime, logSample) && logSample.valid;
       if (logOnWater) logWaterY = float(logSample.height) - W.datum;
     }
     const float waterLevel = logOnWater ? logWaterY : level;
+    // A loose log with water under it uses the same Vessel hull buoyancy as the headless raft.
+    LooseLogFloat* logFloat = nullptr;
+    bool useVessel = false;
+    if (floats && o.item == S::LOG && !o.whole && logOnWater &&
+        float(logSample.height) - W.datum > o.p.y - std::max(o.h.y, o.h.z) + 0.02f) {
+      const unsigned found = o.seed >= 100000.f ? unsigned(o.seed - 100000.f + 0.5f) : 0;
+      if (found > 0)
+        for (auto& lf : gLooseLogFloats)
+          if (lf.key == found) { logFloat = &lf; break; }
+      if (!logFloat) {
+        const unsigned key = gLooseLogNext++;
+        o.seed = 100000.f + float(key);
+        LooseLogFloat lf;
+        lf.key = key;
+        const sandbox::wood_raft::LogSpec spec{ std::clamp(double(std::min(o.h.y, o.h.z)), 0.03, 0.45),
+                                                std::clamp(double(o.h.x) * 2.0, 0.8, 12.0), 480.0 };
+        lf.vessel.setSpec(sandbox::wood_raft::makeLogVesselSpec(spec, 1000.0));
+        lf.vessel.setTimeSeconds(double(beach.simTime));
+        gLooseLogFloats.push_back(lf);
+        logFloat = &gLooseLogFloats.back();
+      }
+      logFloat->vessel.setTimeSeconds(double(beach.simTime));
+      useVessel = true;
+    }
     const int steps = leng(o.v) > 6 || leng(o.w) > 8 ? 3 : 2;
     const float h = std::min(dt, 0.05f) / steps;
     // one part in m^2 of the inertia of a box, along its axes, for a mass of 1
@@ -140,32 +199,62 @@ void Game::wrecksOn(float dt) {
     const float floor_ = standing(o.p.x, o.p.z, o.p.y);
     const Vec3 slope = unit({ -o.sx, 1, -o.sz });
     for (int k = 0; k < steps; k++) {
-      o.v.y -= g * fall * h;
-      if (fields) {
-        o.v = add(o.v, blown, h);
-        if (const float l = leng(o.v); l > 45) o.v = add({}, o.v, 45 / l);
-      }
-      const float drag = 1 / (1 + 0.02f * leng(o.v) * h);
-      o.v = add({}, o.v, drag);
-      const float in_ = !planet::body ? std::clamp((waterLevel - o.p.y) / (2 * o.h.y) + 0.5f, 0.f, 1.f) : 0.f;
-      if (in_ > 0) {  // wood is lighter than water: it is pushed up by what it drives away
-        o.v.y += g * h * in_ * (floats ? 1.7f : 0.4f);
-        if (logOnWater) {  // orbital wave velocity from the shared boat water sample
-          const planet::D3 wv{ logSample.velocityPlanet.x, logSample.velocityPlanet.y, logSample.velocityPlanet.z };
-          const float vx = float(planet::dot(wv, W.chart.X)), vz = float(planet::dot(wv, W.chart.Z));
-          o.v.x += (vx - o.v.x) * 0.06f * h;
-          o.v.z += (vz - o.v.z) * 0.06f * h;
+      if (useVessel && logFloat) {
+        if (fields) {
+          o.v = add(o.v, blown, h);
+          if (const float l = leng(o.v); l > 45) o.v = add({}, o.v, 45 / l);
         }
-        const float wet = 1 / (1 + 2.5f * in_ * h);
-        o.v = add({}, o.v, wet);
-        o.w = add({}, o.w, wet);
+        const planet::D3 d = W.chart.dir(o.p.x, o.p.z);
+        planet::D3 cx, cz;
+        W.chart.axes(d, cx, cz);
+        const sandbox::PlanetAnchor anchor{ d.x, d.y, d.z, double(o.p.y) + W.datum };
+        const sandbox::vehicle::Quat ori = logOrientationToVessel(o.q, d, cx, cz);
+        const auto vP = logChartToPlanet(o.v, d, cx, cz);
+        const auto wP = logChartToPlanet(o.w, d, cx, cz);
+        const auto qInv = sandbox::vehicle::conjugate(ori);
+        logFloat->vessel.setWorldState(anchor, ori, sandbox::vehicle::rotate(qInv, vP),
+                                       sandbox::vehicle::rotate(qInv, wP));
+        logFloat->vessel.step(sandbox::vehicle::VesselControlInput{}, riverWater, double(h));
+        const sandbox::vehicle::VesselState& vs = logFloat->vessel.state();
+        sandbox::vehicle::Vec3 dn{ vs.anchor.nx, vs.anchor.ny, vs.anchor.nz };
+        dn = sandbox::vehicle::normalized(dn);
+        const planet::D3 vd{ dn.x, dn.y, dn.z };
+        double vx = 0, vz = 0;
+        W.chart.at(vd, vx, vz);
+        o.p = { float(vx), float(vs.anchor.height - double(W.datum)), float(vz) };
+        planet::D3 vcx, vcz;
+        W.chart.axes(vd, vcx, vcz);
+        o.q = logOrientationToWreck(vs.orientation, vd, vcx, vcz);
+        o.v = logPlanetToChart(sandbox::vehicle::rotate(vs.orientation, vs.velocityLocal), vd, vcx, vcz);
+        o.w = logPlanetToChart(sandbox::vehicle::rotate(vs.orientation, vs.angularVelocityLocal), vd, vcx, vcz);
+      } else {
+        o.v.y -= g * fall * h;
+        if (fields) {
+          o.v = add(o.v, blown, h);
+          if (const float l = leng(o.v); l > 45) o.v = add({}, o.v, 45 / l);
+        }
+        const float drag = 1 / (1 + 0.02f * leng(o.v) * h);
+        o.v = add({}, o.v, drag);
+        const float in_ = !planet::body ? std::clamp((waterLevel - o.p.y) / (2 * o.h.y) + 0.5f, 0.f, 1.f) : 0.f;
+        if (in_ > 0) {  // wood is lighter than water: it is pushed up by what it drives away
+          o.v.y += g * h * in_ * (floats ? 1.7f : 0.4f);
+          if (logOnWater) {  // orbital wave velocity from the shared boat water sample
+            const planet::D3 wv{ logSample.velocityPlanet.x, logSample.velocityPlanet.y, logSample.velocityPlanet.z };
+            const float vx = float(planet::dot(wv, W.chart.X)), vz = float(planet::dot(wv, W.chart.Z));
+            o.v.x += (vx - o.v.x) * 0.06f * h;
+            o.v.z += (vz - o.v.z) * 0.06f * h;
+          }
+          const float wet = 1 / (1 + 2.5f * in_ * h);
+          o.v = add({}, o.v, wet);
+          o.w = add({}, o.w, wet);
+        }
+        o.p = add(o.p, o.v, h);
+        const Quat d{ o.w.x, o.w.y, o.w.z, 0 }, q = o.q;
+        o.q = { q.x + 0.5f * h * (d.x * q.w + d.y * q.z - d.z * q.y), q.y + 0.5f * h * (d.y * q.w + d.z * q.x - d.x * q.z),
+                q.z + 0.5f * h * (d.z * q.w + d.x * q.y - d.y * q.x), q.w - 0.5f * h * (d.x * q.x + d.y * q.y + d.z * q.z) };
+        const float l = 1 / std::sqrt(o.q.x * o.q.x + o.q.y * o.q.y + o.q.z * o.q.z + o.q.w * o.q.w);
+        o.q = { o.q.x * l, o.q.y * l, o.q.z * l, o.q.w * l };
       }
-      o.p = add(o.p, o.v, h);
-      const Quat d{ o.w.x, o.w.y, o.w.z, 0 }, q = o.q;
-      o.q = { q.x + 0.5f * h * (d.x * q.w + d.y * q.z - d.z * q.y), q.y + 0.5f * h * (d.y * q.w + d.z * q.x - d.x * q.z),
-              q.z + 0.5f * h * (d.z * q.w + d.x * q.y - d.y * q.x), q.w - 0.5f * h * (d.x * q.x + d.y * q.y + d.z * q.z) };
-      const float l = 1 / std::sqrt(o.q.x * o.q.x + o.q.y * o.q.y + o.q.z * o.q.z + o.q.w * o.q.w);
-      o.q = { o.q.x * l, o.q.y * l, o.q.z * l, o.q.w * l };
       const Vec3 X = o.q.turn({ 1, 0, 0 }), Y = o.q.turn({ 0, 1, 0 }), Z = o.q.turn({ 0, 0, 1 });
       Vec3 r{};
       float deep = 0, sum = 0;
@@ -217,6 +306,12 @@ void Game::wrecksOn(float dt) {
     sound.chop = loud();
   }
   std::erase_if(s.wrecks, [&](const S::Wreck& o) { return o.age > 420 || o.p.y < eye.y - 200; });
+  std::erase_if(gLooseLogFloats, [&](const LooseLogFloat& lf) {
+    const float seed = 100000.f + float(lf.key);
+    for (const S::Wreck& o : s.wrecks)
+      if (o.seed == seed) return false;
+    return true;
+  });
   // you walk over them and take what is good
   if (plays())
     for (S::Wreck& o : s.wrecks)

@@ -709,7 +709,7 @@ bool Game::reachFor(bool doIt, std::string& words) {
       return true;
     }
   }
-  // clay: from the bank of a river and out of the swamp
+  // clay: from the bank of a river and out of the swamp (only when no deposit seam is being dug)
   if (pitch < -0.6f) {
     for (float t = 0.6f; t < 3.2f; t += 0.15f) {
       const Vec3 p = add(e, d, t);

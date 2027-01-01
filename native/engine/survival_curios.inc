@@ -268,14 +268,689 @@ float Game::curioPose(const Survival::Thing& t) {
   return 0;
 }
 
+// ---- unprotected gameplay hooks: rafts, log cabins, clay deposits and cave crawl
+
+namespace survveh = sandbox::vehicle;
+
+// Water query that adds downhill river flow (from the mainland towards the sea) to the boat swell.
+static std::map<std::array<int, 3>, planet::D3> gSurvRiverFlowCache;
+static uint64_t gSurvRiverFlowSeed = ~uint64_t(0);
+struct SurvWaterQuery final : survveh::WaterQuery {
+  const survveh::WaterQuery& base;
+  explicit SurvWaterQuery(const survveh::WaterQuery& b) : base(b) {}
+  double planetRadius() const override { return base.planetRadius(); }
+  double localGravityMps2(const sandbox::PlanetAnchor& a) const override { return base.localGravityMps2(a); }
+  bool sampleWater(const sandbox::PlanetAnchor& a, double t, survveh::WaterSample& s) const override {
+    if (!base.sampleWater(a, t, s) || !s.valid) return false;
+    planet::D3 n{ a.nx, a.ny, a.nz };
+    const double nl = std::sqrt(planet::dot(n, n));
+    if (!(nl > 1e-9)) return true;
+    n = n * (1.0 / nl);
+    const double gate = planet::riverGate(n);
+    if (gate <= 0.02) return true;
+    planet::D3 hint{ 1, 0, 0 };
+    if (std::fabs(n.x) > 0.7) hint = planet::D3{ 0, 1, 0 };
+    planet::D3 e = hint - n * planet::dot(hint, n);
+    const double el = std::sqrt(planet::dot(e, e));
+    if (!(el > 1e-9)) return true;
+    e = e * (1.0 / el);
+    const planet::D3 nn = planet::cross(n, e);
+    const double epsM = 2.0, ang = epsM / std::max(100.0, planet::R);
+    auto h = [&](const planet::D3& d) { return planet::height(planet::unit(d), true); };
+    const double gx = (h(n + e * ang) - h(n - e * ang)) / (2 * epsM);
+    const double gz = (h(n + nn * ang) - h(n - nn * ang)) / (2 * epsM);
+    const double slope = std::hypot(gx, gz);
+    planet::D3 dir{};
+    double speed = 0.0;
+    if (slope >= 1.0e-4) {
+      const double inv = 1.0 / slope;
+      dir = (e * (-gx) + nn * (-gz)) * inv;
+      speed = std::min(2.4, (0.12 + 10.0 * slope) * gate);
+    } else {
+      // Flat lowland channel: follow the river contour downstream towards the coast.
+      if (gSurvRiverFlowSeed != planet::worldSeed) {
+        gSurvRiverFlowSeed = planet::worldSeed;
+        gSurvRiverFlowCache.clear();
+      }
+      const std::array<int, 3> key{ int(std::lround(n.x * 512.0)), int(std::lround(n.y * 512.0)), int(std::lround(n.z * 512.0)) };
+      auto it = gSurvRiverFlowCache.find(key);
+      if (it != gSurvRiverFlowCache.end()) dir = it->second;
+      else {
+        planet::D3 ng{};
+        planet::noise(21, n, &ng);
+        planet::D3 tan = planet::cross(n, ng);
+        tan = tan - n * planet::dot(tan, n);
+        const double tl = std::sqrt(planet::dot(tan, tan));
+        if (tl > 1e-9) {
+          tan = tan * (1.0 / tl);
+          auto probe = [&](const planet::D3& d, double metres) { return h(planet::unit(n + d * (metres / std::max(100.0, planet::R)))); };
+          const double p60 = probe(tan, 60.0), m60 = probe(tan * -1.0, 60.0);
+          double sign = 0.0;
+          if (p60 < m60 - 0.01) sign = 1.0;
+          else if (m60 < p60 - 0.01) sign = -1.0;
+          else {
+            const double p240 = probe(tan, 240.0), m240 = probe(tan * -1.0, 240.0);
+            sign = p240 <= m240 ? 1.0 : -1.0;
+          }
+          dir = tan * sign;
+        }
+        if (gSurvRiverFlowCache.size() > 8192) gSurvRiverFlowCache.clear();
+        gSurvRiverFlowCache[key] = dir;
+      }
+      speed = 0.42 * gate;
+    }
+    if (speed > 0.0) {
+      const planet::D3 flow = dir * speed;
+      s.velocityPlanet.x += flow.x;
+      s.velocityPlanet.y += flow.y;
+      s.velocityPlanet.z += flow.z;
+    }
+    return true;
+  }
+};
+
+namespace {
+struct SurvRaft {
+  sandbox::wood_raft::Raft raft;
+  uint64_t id = 0;
+  float seedBase = 9000.f;
+};
+std::vector<std::unique_ptr<SurvRaft>> gSurvRafts;
+float gRaftNextSeed = 9000.f;
+
+struct SurvCabin {
+  bool active = false, roof = false;
+  uint64_t chart = 0;
+  int house = -1, roofShape = 0;
+  std::unique_ptr<sandbox::log_cabin::CabinBuilder> builder;
+};
+SurvCabin gSurvCabin;
+
+struct SurvCrawl {
+  bool wasInCave = false;
+  uint64_t caveId = 0;
+  std::unique_ptr<sandbox::cave_crawl::CrawlProfile> profile;
+  std::unique_ptr<sandbox::cave_crawl::CrawlWalker> walker;
+  Vec3 last{};
+  sandbox::cave_crawl::Posture posture = sandbox::cave_crawl::Posture::Standing;
+  float drop = 0.f, applied = 0.f;
+};
+SurvCrawl gSurvCrawl;
+
+static sandbox::ChartFrame survChartFrame(const Game& G) {
+  sandbox::ChartFrame f;
+  f.id = G.W.chart.id;
+  f.N[0] = G.W.chart.N.x, f.N[1] = G.W.chart.N.y, f.N[2] = G.W.chart.N.z;
+  f.X[0] = G.W.chart.X.x, f.X[1] = G.W.chart.X.y, f.X[2] = G.W.chart.X.z;
+  f.Z[0] = G.W.chart.Z.x, f.Z[1] = G.W.chart.Z.y, f.Z[2] = G.W.chart.Z.z;
+  return f;
+}
+
+static bool survWaterNear(Game& G) {
+  const float* w = G.beach.stateAt(9);
+  return w[3] > 0.f && std::hypot(w[0] - G.eye.x, w[2] - G.eye.z) < 9.0f;
+}
+
+static float gSurvSmoke = 0.f;
+
+// Smoke cells and indoor smoke choking; a roof over the chimney top acts as a cap that keeps rain out.
+static void curioSmokeTick(Game& G, float dt) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (s.inCave) {
+    gSurvSmoke = std::max(0.f, gSurvSmoke - dt * 0.5f);
+    return;
+  }
+  float source = 0.f;
+  bool enclosed = false;
+  for (S::Thing& t : s.things) {
+    if (t.shape != S::H_HEARTH || t.t <= 0) continue;
+    Vec3 c;
+    float turn;
+    G.thingAt(t, c, turn);
+    const float d = std::hypot(c.x - G.eye.x, c.z - G.eye.z);
+    if (d > 30.f) continue;
+    const int n = flues(G, t);
+    const Vec3 top = fromAxes(c, turn, 0, HEARTH_TOP + FLUE * n + 0.05f, FLUE_BACK);
+    bool cap = false;
+    if (n > 0) {
+      for (const S::Piece& p : s.pieces) {
+        if (p.group() != S::Piece::ROOFS && p.group() != S::Piece::FLOORS) continue;
+        Vec3 pc;
+        float pt;
+        G.pieceAt(s.houses[p.house], p, pc, pt);
+        float u, v;
+        inAxes(pc, pt, top, u, v);
+        if (std::fabs(u) < 1.55f && std::fabs(v) < 1.55f && pc.y > top.y - 0.15f && pc.y < top.y + 5.f) {
+          cap = true;
+          break;
+        }
+      }
+    }
+    const bool roofed = G.shelterHere() > 0.5f;
+    const bool headCovered = G.coveredAt({ G.eye.x, G.eye.y - 0.9f, G.eye.z });
+    // Sparse buoyant smoke cells rise in local chart-up (the planet radial up near the player).
+    if (d < 30.f && Game::any(0, 1) < dt * (n ? 2.6f : 1.4f)) {
+      G.sparks(n ? top : fromAxes(c, turn, 0, 0.75f, 0.32f), 1, true);
+      if (!s.sparks.empty()) {
+        s.sparks.back().life *= 2.4f;
+        s.sparks.back().v.y += 0.18f;
+      }
+    }
+    // Rain cannot put out a fire whose chimney has a cap roof above it.
+    if (!cap && G.sky.rain > 0.15f) t.t = std::max(0.f, t.t - dt * 2.5f * G.sky.rain);
+    if (roofed && headCovered && n == 0 && d < 8.f) {
+      source += 1.f - d / 8.f;
+      enclosed = true;
+    }
+  }
+  // Smoke cells at head height add to the density only inside the roofed room.
+  float atHead = 0.f;
+  if (enclosed) {
+    for (const S::Spark& o : s.sparks) {
+      if (!o.steam) continue;
+      if (std::hypot(o.p.x - G.eye.x, o.p.z - G.eye.z) < 2.4f && std::fabs(o.p.y - G.eye.y) < 1.3f) atHead += 1.f;
+    }
+  }
+  const float build = source * 0.22f + std::min(atHead, 6.f) * 0.015f;
+  gSurvSmoke = std::clamp(gSurvSmoke + (enclosed ? build * dt : -dt * 0.6f), 0.f, 2.f);
+  if (gSurvSmoke > 0.55f && enclosed && !s.creative) {
+    const float dmg = (gSurvSmoke - 0.55f) * dt * 0.035f;
+    if (dmg > 0.f && s.health > 0.02f) {
+      s.health = std::max(0.01f, s.health - dmg);
+      if (Game::any(0, 1) < dt * 0.45f) G.tell("Smoke builds under the roof. Build a chimney or open a vent.", 2.5f);
+    }
+  }
+}
+
+static bool survRaftNear(Game& G, int& idx, float& dist) {
+  idx = -1;
+  dist = 1e9f;
+  for (size_t i = 0; i < gSurvRafts.size(); i++) {
+    if (!gSurvRafts[i]) continue;
+    const auto& a = gSurvRafts[i]->raft.vessel().state().anchor;
+    double x = 0, z = 0;
+    G.W.chart.at(planet::D3{ a.nx, a.ny, a.nz }, x, z);
+    const float d = std::hypot(float(x) - G.eye.x, float(z) - G.eye.z);
+    if (d < dist) dist = d, idx = int(i);
+  }
+  return idx >= 0;
+}
+
+// One visual wreck per raft log, moved from the shared Raft vessel each frame. `whole` keeps it out of pickup.
+static void survRaftSync(Game& G, SurvRaft& R) {
+  using S = Survival;
+  S& s = *G.surv;
+  const auto& logs = R.raft.logs();
+  if (logs.empty()) return;
+  const auto st = R.raft.vessel().state();
+  const survveh::Vec3 up = survveh::normalized(survveh::Vec3{ st.anchor.nx, st.anchor.ny, st.anchor.nz });
+  const survveh::Vec3 com = up * (planet::R + st.anchor.height);
+  const survveh::Quat q = survveh::normalized(st.orientation);
+  const survveh::Vec3 fw = survveh::rotate(q, survveh::Vec3{ 1, 0, 0 });
+  const survveh::Vec3 comLocal = R.raft.hull().comLocal;
+  planet::D3 cx, cz;
+  G.W.chart.axes(planet::D3{ st.anchor.nx, st.anchor.ny, st.anchor.nz }, cx, cz);
+  const float fx = float(survveh::dot(fw, survveh::Vec3{ cx.x, cx.y, cx.z })),
+              fz = float(survveh::dot(fw, survveh::Vec3{ cz.x, cz.y, cz.z })), fl = std::hypot(fx, fz);
+  const float fdx = fl > 1e-4f ? fx / fl : 1.f, fdz = fl > 1e-4f ? fz / fl : 0.f;
+  const float yaw_ = std::atan2(-fdz, fdx);
+  const Quat lq = upright({ 0, 1, 0 }, { std::sin(yaw_), 0, std::cos(yaw_) });
+  for (size_t i = 0; i < logs.size(); i++) {
+    const float seed = R.seedBase + float(i);
+    const survveh::Vec3 cw = com + survveh::rotate(q, logs[i].centerLocal - comLocal);
+    const float cl = survveh::lengthOf(cw);
+    const planet::D3 d{ cw.x / cl, cw.y / cl, cw.z / cl };
+    double x = 0, z = 0;
+    G.W.chart.at(d, x, z);
+    const float y = float(cl - planet::R - G.W.datum);
+    S::Wreck* wr = nullptr;
+    for (S::Wreck& w : s.wrecks)
+      if (w.whole && w.seed == seed) {
+        wr = &w;
+        break;
+      }
+    if (!wr) {
+      S::Wreck w;
+      w.item = S::LOG;
+      w.shape = S::S_LOG;
+      w.seed = seed;
+      w.size = 1.0f;
+      w.whole = true;
+      w.rests = true;
+      w.h = { 1.40f, 0.18f, 0.18f };
+      w.p = { float(x), y, float(z) };
+      w.q = lq;
+      s.wrecks.push_back(w);
+    } else {
+      wr->p = { float(x), y, float(z) };
+      wr->q = lq;
+      wr->h = { 1.40f, 0.18f, 0.18f };
+      wr->age = 0.f;
+      wr->rests = true;
+      wr->whole = true;
+      wr->v = {};
+      wr->w = {};
+    }
+  }
+}
+
+static void survRaftsRestore(Game& G) {
+  using S = Survival;
+  S& s = *G.surv;
+  for (const S::RaftSave& rs : s.rafts) {
+    bool have = false;
+    for (const auto& R : gSurvRafts)
+      if (R && std::fabs(R->seedBase - rs.seedBase) < 0.01f) have = true;
+    if (have) continue;
+    auto R = std::make_unique<SurvRaft>();
+    R->id = rs.id;
+    R->seedBase = rs.seedBase;
+    sandbox::wood_raft::RaftModule module;
+    module.log = sandbox::wood_raft::LogSpec{ 0.18, 3.2, 480.0 };
+    module.logCount = std::clamp(rs.logs, 1, 16);
+    if (!R->raft.create(module)) continue;
+    for (int k = 16; k < rs.logs; k++)
+      if (!R->raft.appendSingleLog(sandbox::wood_raft::LogSpec{ 0.18, 3.2, 480.0 })) break;
+    const sandbox::PlanetAnchor anchor{ rs.n.x, rs.n.y, rs.n.z, rs.height };
+    const survveh::Quat rq{ rs.q.x, rs.q.y, rs.q.z, rs.q.w };
+    R->raft.vessel().setWorldState(anchor, rq, survveh::Vec3{ rs.v.x, rs.v.y, rs.v.z },
+                                   survveh::Vec3{ rs.w.x, rs.w.y, rs.w.z });
+    gSurvRafts.push_back(std::move(R));
+  }
+}
+
+static void survRaftTick(Game& G, float dt) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (!s.inCave && !s.rafts.empty()) {
+    bool matched = false;
+    for (const auto& R : gSurvRafts) {
+      if (!R) continue;
+      for (const S::RaftSave& rs : s.rafts)
+        if (std::fabs(rs.seedBase - R->seedBase) < 0.01f)
+          for (const Survival::Wreck& w : s.wrecks)
+            if (w.whole && w.seed == R->seedBase) matched = true;
+    }
+    // A freshly loaded save has raft records but no wreck visuals yet: rebuild the vessels from the save.
+    if (!matched) gSurvRafts.clear();
+    survRaftsRestore(G);
+    for (const S::RaftSave& rs : s.rafts) gRaftNextSeed = std::max(gRaftNextSeed, rs.seedBase + 32.f);
+  }
+  if (s.inCave || gSurvRafts.empty()) return;
+  // A new game or a load clears the wrecks: drop raft state that has no visuals in this world.
+  std::erase_if(gSurvRafts, [&](const std::unique_ptr<SurvRaft>& R) {
+    for (const S::RaftSave& rs : s.rafts)
+      if (std::fabs(rs.seedBase - R->seedBase) < 0.01f) return false;
+    for (const Survival::Wreck& w : s.wrecks)
+      if (w.whole && w.seed == R->seedBase) return false;
+    return true;
+  });
+  if (gSurvRafts.empty()) return;
+  sandbox::AnalyticAdapter world(planet::body);
+  survveh::WorldWaterQuery base(world, G.waves, 0.0);
+  base.setWindMps(std::max(0.0, double(G.windy())));
+  SurvWaterQuery water(base);
+  int nearIdx = -1;
+  float nearDist = 0;
+  survRaftNear(G, nearIdx, nearDist);
+  const float throttle = float(in.key['W'] || in.key[VK_UP]) - float(in.key['S'] || in.key[VK_DOWN]);
+  const float steer = float(in.key['A'] || in.key[VK_LEFT]) - float(in.key['D'] || in.key[VK_RIGHT]);
+  for (size_t i = 0; i < gSurvRafts.size(); i++) {
+    auto& R = gSurvRafts[i];
+    if (!R) continue;
+    const auto before = R->raft.vessel().state();
+    planet::D3 bcx, bcz;
+    G.W.chart.axes(planet::D3{ before.anchor.nx, before.anchor.ny, before.anchor.nz }, bcx, bcz);
+    double bx = 0, bz = 0;
+    G.W.chart.at(planet::D3{ before.anchor.nx, before.anchor.ny, before.anchor.nz }, bx, bz);
+    const float bxChart = float(bx - G.eye.x), bzChart = float(bz - G.eye.z);
+    if (int(i) == nearIdx && nearDist < 4.5f) {
+      const double mass = std::max(1.0, R->raft.totalMassKg());
+      const survveh::Vec3 fwd = survveh::rotate(survveh::normalized(before.orientation), survveh::Vec3{ 1, 0, 0 });
+      if (throttle > 0.f) R->raft.vessel().bump(fwd * (mass * 1.15 * double(dt)));
+      if (throttle < 0.f) R->raft.vessel().bump(fwd * (-mass * 0.85 * double(dt)));
+      if (std::fabs(steer) > 0.01f) {
+        survveh::Vec3 w = R->raft.vessel().state().angularVelocityLocal;
+        w.z += steer * 0.5 * double(dt);
+        w.z = std::clamp(w.z, -0.8, 0.8);
+        R->raft.vessel().setAngularVelocityLocal(w);
+      }
+    }
+    R->raft.step(water, std::clamp(dt, 0.f, 0.1f));
+    survRaftSync(G, *R);
+    const auto after = R->raft.vessel().state();
+    double ax = 0, az = 0;
+    G.W.chart.at(planet::D3{ after.anchor.nx, after.anchor.ny, after.anchor.nz }, ax, az);
+    if (int(i) == nearIdx && nearDist < 2.1f && !menuOpen) {
+      G.eye.x = float(ax) + bxChart;
+      G.eye.z = float(az) + bzChart;
+      G.eye.y = G.waterTop() + 1.25f;
+      G.vel = {};
+      G.airborne = false;
+    }
+    // Keep the saved raft state in step with the live vessel (motion survives save and load).
+    S::RaftSave rs;
+    rs.id = R->id;
+    rs.seedBase = R->seedBase;
+    rs.logs = R->raft.logCount();
+    rs.n = planet::D3{ after.anchor.nx, after.anchor.ny, after.anchor.nz };
+    rs.height = after.anchor.height;
+    rs.q = Quat{ float(after.orientation.x), float(after.orientation.y), float(after.orientation.z), float(after.orientation.w) };
+    rs.v = { float(after.velocityLocal.x), float(after.velocityLocal.y), float(after.velocityLocal.z) };
+    rs.w = { float(after.angularVelocityLocal.x), float(after.angularVelocityLocal.y), float(after.angularVelocityLocal.z) };
+    bool found = false;
+    for (S::RaftSave& out : s.rafts)
+      if (std::fabs(out.seedBase - rs.seedBase) < 0.01f) {
+        out = rs;
+        found = true;
+        break;
+      }
+    if (!found) s.rafts.push_back(rs);
+  }
+  s.rafts.erase(std::remove_if(s.rafts.begin(), s.rafts.end(), [&](const S::RaftSave& rs) {
+                  return std::none_of(gSurvRafts.begin(), gSurvRafts.end(),
+                                      [&](const std::unique_ptr<SurvRaft>& R) { return R && std::fabs(R->seedBase - rs.seedBase) < 0.01f; });
+                }),
+                s.rafts.end());
+}
+
+static bool curioRaftUse(Game& G, bool doIt, std::string& words) {
+  using S = Survival;
+  S& s = *G.surv;
+  int nearIdx = -1;
+  float dist = 0;
+  if (survRaftNear(G, nearIdx, dist) && dist < 4.5f && s.have[S::LOG] > 0 && gSurvRafts[nearIdx]->raft.logCount() < 12) {
+    words = "E  lash a log to the raft (1 log)";
+    if (doIt) {
+      const sandbox::wood_raft::LogSpec log{ 0.18, 3.2, 480.0 };
+      if (gSurvRafts[nearIdx]->raft.appendSingleLog(log)) {
+        s.have[S::LOG]--;
+        survRaftSync(G, *gSurvRafts[nearIdx]);
+        G.sound.chop = 0.5f * G.loud();
+        G.tell("You lash another log on.", 2.5f);
+      }
+    }
+    return true;
+  }
+  if (gSurvRafts.size() >= 4 || s.have[S::LOG] < 4) return false;
+  if (G.pitch <= -0.35f || !survWaterNear(G)) return false;
+  words = "E  tie a raft of four logs";
+  if (!doIt) return true;
+  sandbox::AnalyticAdapter world(planet::body);
+  survveh::WorldWaterQuery base(world, G.waves, 0.0);
+  base.setWindMps(std::max(0.0, double(G.windy())));
+  SurvWaterQuery water(base);
+  const planet::D3 n = G.under();
+  const sandbox::PlanetAnchor nearAnchor{ n.x, n.y, n.z, 0.0 };
+  sandbox::wood_raft::RaftModule module;
+  module.log = sandbox::wood_raft::LogSpec{ 0.18, 3.2, 480.0 };
+  module.logCount = 4;
+  auto R = std::make_unique<SurvRaft>();
+  R->id = uint64_t(7000 + gSurvRafts.size());
+  R->seedBase = gRaftNextSeed;
+  if (!R->raft.create(module) || !R->raft.spawnNearWater(world, water, nearAnchor, G.beach.simTime, R->id)) {
+    G.tell("No open water near here.", 3.f);
+    return true;
+  }
+  gRaftNextSeed += 32.f;
+  s.have[S::LOG] -= 4;
+  gSurvRafts.push_back(std::move(R));
+  survRaftSync(G, *gSurvRafts.back());
+  G.sound.chop = 0.6f * G.loud();
+  G.sound.splash = 0.4f * G.loud();
+  G.jerk(0.04f);
+  G.tell("You tie four logs into a raft.", 3.f);
+  return true;
+}
+
+static int cabinWallPiece(Game& G, int house, int wall) {
+  using S = Survival;
+  int i = 0, j = 0, side = 0;
+  if (wall == 0) i = 0, j = 0, side = 0;
+  else if (wall == 1) i = 0, j = -1, side = 0;
+  else if (wall == 2) i = 0, j = 0, side = 1;
+  else i = -1, j = 0, side = 1;
+  for (size_t k = 0; k < G.surv->pieces.size(); k++) {
+    const S::Piece& p = G.surv->pieces[k];
+    if (p.house == house && p.group() == S::Piece::EDGES && p.i == i && p.j == j && p.k == 0 && p.side == side) return int(k);
+  }
+  return -1;
+}
+
+static void cabinUpdatePieces(Game& G, SurvCabin& C) {
+  using S = Survival;
+  if (!C.builder || C.house < 0) return;
+  auto& s = *G.surv;
+  const auto& mask = C.builder->placedMask();
+  const auto& slots = C.builder->plan().slots;
+  bool wall[4] = { false, false, false, false };
+  for (size_t i = 0; i < slots.size() && i < mask.size(); i++) {
+    if (!mask[i]) continue;
+    const int w = (slots[i].alongX ? 0 : 2) + (slots[i].wallSide ? 1 : 0);
+    if (w >= 0 && w < 4) wall[w] = true;
+  }
+  for (int w = 0; w < 4; w++) {
+    if (!wall[w] || cabinWallPiece(G, C.house, w) >= 0) continue;
+    S::Piece np;
+    np.house = C.house;
+    np.shape = w == 0 ? S::S_DOOR : w == 2 ? S::B_LOGWINDOW : S::S_LOGWALL;
+    if (w == 0) np.i = 0, np.j = 0, np.side = 0;
+    else if (w == 1) np.i = 0, np.j = -1, np.side = 0;
+    else if (w == 2) np.i = 0, np.j = 0, np.side = 1;
+    else np.i = -1, np.j = 0, np.side = 1;
+    np.k = 0;
+    np.half = 0;
+    s.pieces.push_back(np);
+  }
+}
+
+static void cabinFields(Game& G, const SurvCabin& C) {
+  using S = Survival;
+  S& s = *G.surv;
+  s.cabinActive = C.active && C.chart == G.W.chart.id;
+  s.cabinChart = C.chart;
+  s.cabinHouse = C.house;
+  s.cabinRoof = C.roof;
+  s.cabinRoofShape = C.roofShape;
+  s.cabinMask.clear();
+  if (C.builder) {
+    const auto& mask = C.builder->placedMask();
+    for (size_t i = 0; i < mask.size(); i++)
+      if (mask[i]) s.cabinMask.push_back(int(i));
+  }
+}
+
+static void cabinRestore(Game& G) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (s.cabinHouse < 0 || s.cabinChart != G.W.chart.id || s.cabinHouse >= int(s.houses.size())) return;
+  if (gSurvCabin.chart == s.cabinChart && gSurvCabin.house == s.cabinHouse && gSurvCabin.builder &&
+      gSurvCabin.roof == s.cabinRoof && gSurvCabin.active == s.cabinActive &&
+      gSurvCabin.builder->placedCount() == (int)s.cabinMask.size())
+    return;
+  gSurvCabin = SurvCabin{};
+  gSurvCabin.chart = s.cabinChart;
+  gSurvCabin.house = s.cabinHouse;
+  gSurvCabin.roof = s.cabinRoof;
+  gSurvCabin.roofShape = s.cabinRoofShape;
+  gSurvCabin.active = s.cabinActive && !s.cabinRoof;
+  gSurvCabin.builder = std::make_unique<sandbox::log_cabin::CabinBuilder>(sandbox::log_cabin::CabinSpec{});
+  for (int slot : s.cabinMask) {
+    const char* why = nullptr;
+    gSurvCabin.builder->place(slot, &why);
+  }
+  for (int n = gSurvCabin.builder->placedCount(); n < int(s.cabinMask.size()); n++) {
+    const char* why = nullptr;
+    if (!gSurvCabin.builder->placeNext(&why)) break;
+  }
+  cabinUpdatePieces(G, gSurvCabin);
+  cabinFields(G, gSurvCabin);
+}
+
+static bool curioCabinUse(Game& G, bool doIt, std::string& words) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (s.have[S::HAMMER] <= 0) return false;
+  if (gSurvCabin.active && (gSurvCabin.chart != G.W.chart.id || gSurvCabin.house < 0 || gSurvCabin.house >= int(s.houses.size())))
+    gSurvCabin.active = false;
+  if (gSurvCabin.active) {
+    if (gSurvCabin.roof || !gSurvCabin.builder) {
+      gSurvCabin.active = false;
+      return false;
+    }
+    const S::House& h = s.houses[gSurvCabin.house];
+    const Vec3 c = G.localOf(h.n, h.y);
+    const Vec3 to = G.aimPoint();
+    if (std::hypot(to.x - c.x, to.z - c.z) > 5.5f) return false;
+    if (gSurvCabin.builder->complete()) {
+      int ri = -1;
+      for (int shape : { int(S::S_ROOF), int(S::B_THATCH), int(S::B_SHINGLES) }) {
+        const int cand = planOf(shape);
+        if (cand >= 0 && missing(s, PIECES[cand]).empty()) {
+          ri = cand;
+          break;
+        }
+      }
+      if (ri < 0) ri = planOf(S::S_ROOF);
+      if (ri < 0) return false;
+      const std::string no = missing(s, PIECES[ri]);
+      const char* label = PIECES[ri].shape == S::B_THATCH ? "thatch roof" : PIECES[ri].shape == S::B_SHINGLES ? "shingle roof" : "log roof";
+      words = no.empty() ? std::string("E  put the ") + label + " on the cabin" : no;
+      if (doIt && no.empty()) {
+        payFor(s, PIECES[ri]);
+        S::Piece rp;
+        rp.house = gSurvCabin.house;
+        rp.shape = PIECES[ri].shape;
+        rp.i = 0, rp.j = 0, rp.k = 0, rp.side = 0, rp.half = 0;
+        s.pieces.push_back(rp);
+        gSurvCabin.roof = true;
+        gSurvCabin.roofShape = rp.shape;
+        gSurvCabin.active = false;
+        cabinFields(G, gSurvCabin);
+        G.sound.chop = 0.7f * G.loud();
+        G.sound.thud = 0.6f * G.loud();
+        G.jerk(0.05f);
+        G.tell("The log cabin is roofed. The door opens with E.", 3.f);
+      } else if (doIt) G.tell(no.c_str(), 2.5f);
+      return true;
+    }
+    if (s.have[S::LOG] <= 0) {
+      words = "You need one more log for the next cabin log";
+      return true;
+    }
+    const int total = gSurvCabin.builder->plan().slotCount();
+    words = "E  lay cabin log " + std::to_string(gSurvCabin.builder->placedCount() + 1) + "/" + std::to_string(total) + " (1 log)";
+    if (doIt) {
+      const char* why = nullptr;
+      if (gSurvCabin.builder->placeNext(&why)) {
+        s.have[S::LOG]--;
+        cabinUpdatePieces(G, gSurvCabin);
+        cabinFields(G, gSurvCabin);
+        G.sound.chop = 0.5f * G.loud();
+        G.sound.thud = 0.35f * G.loud();
+        G.jerk(0.03f);
+        if (gSurvCabin.builder->complete()) G.tell("The cabin logs are all laid. Put the roof on next.", 3.f);
+      } else G.tell(why && *why ? why : "Cannot lay the next log.", 2.5f);
+    }
+    return true;
+  }
+  if (s.have[S::LOG] < 4 || G.pitch > -0.2f) return false;
+  int lp, lt;
+  if (G.lookedAt(lp, lt, 3.2f)) return false;
+  S::House h;
+  bool fresh = false, fits = false;
+  const char* why = nullptr;
+  S::Piece p = G.snapped(S::S_FLOOR, h, fresh, fits, why);
+  if (!fresh || !fits) return false;
+  words = "E  start a log cabin (4 logs: floor and first log)";
+  if (!doIt) return true;
+  const int fi = planOf(S::S_FLOOR);
+  if (fi < 0 || !missing(s, PIECES[fi]).empty()) return false;
+  payFor(s, PIECES[fi]);
+  s.houses.push_back(h);
+  s.pieces.push_back(p);
+  gSurvCabin = SurvCabin{};
+  gSurvCabin.active = true;
+  gSurvCabin.chart = G.W.chart.id;
+  gSurvCabin.house = int(s.houses.size()) - 1;
+  gSurvCabin.builder = std::make_unique<sandbox::log_cabin::CabinBuilder>(sandbox::log_cabin::CabinSpec{});
+  if (gSurvCabin.builder->placeNext(&why)) s.have[S::LOG]--;
+  cabinUpdatePieces(G, gSurvCabin);
+  cabinFields(G, gSurvCabin);
+  G.sound.chop = 0.6f * G.loud();
+  G.sound.thud = 0.4f * G.loud();
+  G.jerk(0.04f);
+  G.tell("You set the floor and lay the first cabin log.", 3.f);
+  return true;
+}
+
+// Dig clay where the continuous clay deposit field has a shallow seam. The legacy river/swamp dig stays as fallback.
+static bool curioClayUse(Game& G, bool doIt, std::string& words) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (G.pitch >= -0.6f) return false;
+  const Vec3 e = G.eye, d = G.fwd();
+  Vec3 hit{};
+  bool found = false;
+  for (float t = 0.6f; t < 3.2f; t += 0.15f) {
+    const Vec3 p = Game::add(e, d, t);
+    if (p.y > G.groundAt(p.x, p.z)) continue;
+    hit = p;
+    found = true;
+    break;
+  }
+  if (!found) return false;
+  for (const Game::Near& o : G.near_) {
+    if (!o.f) continue;
+    const Vec3 p = Game::add(o.p, { 0, 0.08f, 0 });
+    if (leng(Game::add(p, e, -1)) > 2.9f) continue;
+    const Vec3 ab = Game::add(Game::add(e, d, 3.2f), e, -1), ap = Game::add(p, e, -1);
+    const float l2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+    const float t = std::clamp((ap.x * ab.x + ap.y * ab.y + ap.z * ab.z) / std::max(l2, 1e-6f), 0.f, 1.f);
+    const Vec3 q = Game::add(e, ab, t);
+    if (leng(Game::add(p, q, -1)) < 0.55f) return false;
+  }
+  sandbox::AnalyticAdapter world(planet::body);
+  sandbox::clay::ClayField field(world, survChartFrame(G), sandbox::activePlanetSeed());
+  const sandbox::clay::ClayColumnSample col = field.column(hit.x, hit.z);
+  int best = -1;
+  for (int i = 0; i < int(sandbox::clay::ClayTypeCount); i++) {
+    const auto& L = col.layers[i];
+    if (!L.present || L.thicknessM < 0.25 || L.depthBelowSurfaceM > 2.5) continue;
+    if (best < 0 || L.thicknessM > col.layers[best].thicknessM) best = i;
+  }
+  if (best < 0) return false;
+  const char* name = sandbox::clay::clayTypeName(static_cast<sandbox::clay::ClayType>(best));
+  words = std::string("E  dig clay (") + name + ")";
+  if (doIt && s.clayIn <= 0) {
+    s.clayIn = 0.8f;
+    G.gain(S::CLAY, 1);
+    G.jerk(0.04f);
+    G.sound.thud = 0.35f * G.loud();
+    const std::string msg = std::string("You dig out a lump of ") + name + ".";
+    G.tell(msg.c_str(), 2.f);
+  }
+  return true;
+}
+}  // namespace
+
 // ---- what E does with them
 
 bool Game::curioUse(bool doIt, std::string& words) {
   using S = Survival;
   S& s = *surv;
+  if (s.inCave || seat >= 0 || s.building >= 0) return false;
   int piece, thing;
-  if (s.inCave || seat >= 0 || s.building >= 0 || !lookedAt(piece, thing, 3.2f) || thing < 0 || !isCurio(s.things[thing].shape))
+  const bool seen = lookedAt(piece, thing, 3.2f);
+  if (!seen || thing < 0 || !isCurio(s.things[thing].shape)) {
+    if (seen) return false;  // a piece or another thing: build/home/reach handle it
+    if (gSurvCabin.active && curioCabinUse(*this, doIt, words)) return true;
+    if (curioRaftUse(*this, doIt, words)) return true;
+    if (curioClayUse(*this, doIt, words)) return true;
+    if (curioCabinUse(*this, doIt, words)) return true;
     return false;
+  }
   S::Thing& t = s.things[thing];
   Vec3 at;
   float turn;
@@ -434,6 +1109,11 @@ void Game::shockFelt(Vec3 p, float strength) {
 void Game::curioTick(float dt) {
   using S = Survival;
   S& s = *surv;
+  // Restore the camera before cave walking runs (caveOn runs after survive in moving.inc).
+  if (s.inCave && gSurvCrawl.applied > 0.f) {
+    s.caveEye.y += gSurvCrawl.applied;
+    gSurvCrawl.applied = 0.f;
+  }
   const float step = std::min(dt, 0.1f);
   float heard = 0, note = 440;
   for (S::Thing& t : s.things) {
@@ -495,13 +1175,68 @@ void Game::curioTick(float dt) {
     }
   }
   if (heard > 0.01f) sound.harpHz = note, sound.harp = heard * loud();
+  if (s.cabinHouse < 0 && !s.cabinActive && !s.cabinRoof && gSurvCabin.house >= 0) gSurvCabin = SurvCabin{};
+  cabinRestore(*this);
+  if (gSurvCabin.chart == s.cabinChart && gSurvCabin.house == s.cabinHouse && gSurvCabin.builder) cabinFields(*this, gSurvCabin);
+  survRaftTick(*this, dt);
+  curioSmokeTick(*this, dt);
+  // Cave crawl hook: classify the low-roof pinches with CrawlWalker and lower the camera in curioHud.
+  if (s.inCave) {
+    if (!gSurvCrawl.wasInCave || gSurvCrawl.caveId != s.caveIs || !gSurvCrawl.walker) {
+      gSurvCrawl.caveId = s.caveIs;
+      gSurvCrawl.profile = std::make_unique<sandbox::cave_crawl::CrawlProfile>(sandbox::cave_crawl::CrawlSpec{},
+                                                                               s.caveIs ^ 0x9e3779b97f4a7c15ull);
+      gSurvCrawl.walker = std::make_unique<sandbox::cave_crawl::CrawlWalker>(*gSurvCrawl.profile, 0.0, 0.0);
+      gSurvCrawl.last = s.caveEye;
+      gSurvCrawl.wasInCave = true;
+      gSurvCrawl.posture = sandbox::cave_crawl::Posture::Standing;
+      gSurvCrawl.drop = 0.f;
+    }
+    const float h = std::clamp(dt, 0.f, 0.1f);
+    const float moved = std::hypot(s.caveEye.x - gSurvCrawl.last.x, s.caveEye.z - gSurvCrawl.last.z);
+    gSurvCrawl.last = s.caveEye;
+    const double wanted = h > 1e-4f ? double(moved) / double(h) : 0.0;
+    const sandbox::cave_crawl::CrawlStepResult res = gSurvCrawl.walker->step(h, wanted, true);
+    const sandbox::cave_crawl::Posture before = gSurvCrawl.posture;
+    gSurvCrawl.posture = res.posture;
+    gSurvCrawl.drop = std::max(0.f, 1.7f - float(res.eyeHeightM));
+    s.crawlPosture = int(gSurvCrawl.posture);
+    s.crawlDrop = gSurvCrawl.drop;
+    if (before != sandbox::cave_crawl::Posture::Crawling && gSurvCrawl.posture == sandbox::cave_crawl::Posture::Crawling)
+      tell("The roof is low: you crawl.", 2.5f);
+    else if (before == sandbox::cave_crawl::Posture::Crawling && gSurvCrawl.posture != sandbox::cave_crawl::Posture::Crawling)
+      tell("The roof opens up again.", 2.f);
+  } else {
+    gSurvCrawl.wasInCave = false;
+    gSurvCrawl.posture = sandbox::cave_crawl::Posture::Standing;
+    gSurvCrawl.drop = 0.f;
+  }
 }
 
 // the marks of your cairns, seen from far off
 void Game::curioHud(int w, int h) {
   using S = Survival;
   const S& s = *surv;
-  if (s.inCave || menuOpen || editing || cine) return;
+  if (s.inCave) {
+    if (!menuOpen && !editing && !cine) {
+      if (gSurvCrawl.drop > 0.f && gSurvCrawl.caveId == s.caveIs && gSurvCrawl.applied <= 0.f) {
+        const bool dryHead = s.cave_.water < -1e8f || s.caveEye.y - gSurvCrawl.drop > s.cave_.water + 0.05f;
+        if (dryHead) {
+          surv->caveEye.y -= gSurvCrawl.drop;
+          gSurvCrawl.applied = gSurvCrawl.drop;
+        }
+      }
+      if (gSurvCrawl.caveId == s.caveIs && gSurvCrawl.posture != sandbox::cave_crawl::Posture::Standing) {
+        const char* word = gSurvCrawl.posture == sandbox::cave_crawl::Posture::Crawling ? "Crawling under the low rock"
+                                                                                       : "Crouching under the low rock";
+        const float l = (float)ui.textW(word), x = 16.f, y = (float)h - 44.f;
+        ui.chip(x - 8.f, y - 5.f, l + 20.f, ui.lineH + 10.f, 0.55f);
+        ui.text(x, y, word, 1, 0.86f, 0.92f, 1.f);
+      }
+    }
+    return;
+  }
+  if (menuOpen || editing || cine) return;
   const Vec3 f = fwd(), r = right(), up = { r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x };
   const float focal = 0.5f * h / tan_();
   int shown = 0;

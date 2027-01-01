@@ -8,6 +8,21 @@ struct News {
 
 static constexpr News NEWS[] = {
   { "Version 27.01.01: Roads, real vehicles and the sky", nullptr },
+  { "Survival: the restless planet is always on",
+    "Every Survival world now moves: plates, faults, volcanoes, landslides and earthquakes run with no option to turn "
+    "them off. The geological clock is slowed to about 4.75 years a second so crust jolts and quakes are rarer." },
+  { "Hearth smoke and chimney caps",
+    "A lit hearth indoors now chokes you when smoke has no chimney or vent to leave by. Smoke rises along the local "
+    "planet up direction, and a roof above the chimney top keeps rain from putting the fire out." },
+  { "Rivers carry floating things",
+    "Floating logs, rafts and boats now drift downstream. Flow follows the ground downhill from the mainland and uses "
+    "the river channel toward the sea on flat lowlands." },
+  { "Rafts and log cabins in Survival",
+    "Tie logs into a raft, steer it with W/S/A/D and ride it. Build a log cabin step by step with E, then add a log, "
+    "thatch or shingle roof. Raft motion and cabin state are saved." },
+  { "Storms howl and bend trees",
+    "Blizzards and sandstorms now howl and throw gusting snow and sand puffs. Strong gusts shake trees and can uproot "
+    "them with their roots showing at the base." },
   { "Solid planets to land on",
     "Mercury, Venus, Mars, Pluto, Ceres, Eris, Haumea and Makemake are playable worlds by default. Each has its own "
     "surface seed, rock colours, gravity and World menu globe. Venus has dense yellow haze and Mars has thin dusty air; "
@@ -103,8 +118,8 @@ static constexpr News NEWS[] = {
     "Smooth dark glass with soft shadows, from the main menu to the crafting book. Keys spring up under the mouse, what you "
     "choose slides into place, and the land stays in sight behind it all." },
   { "The restless planet",
-    "Survival, Restless planet. Its plates move: mountain chains and rifts along their borders, volcanoes that erupt, slopes that "
-    "slide, and earthquakes that crack your house. It has a save of its own; the quiet planet stays as it was." },
+    "Survival always moves now: plates push up mountain chains and rifts along their borders, volcanoes erupt, slopes slide "
+    "and earthquakes crack houses. It has a save of its own." },
   { "Version 1.13: Moons and rings of other stars", nullptr },
   { "Every star has its own moon",
     "Rust, ice, sulphur, coal, copper or rose, small and far away or large and low over the land. Its craters lie elsewhere, and you "
