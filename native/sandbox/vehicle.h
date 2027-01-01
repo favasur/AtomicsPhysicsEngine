@@ -203,6 +203,26 @@ struct ChassisSpec {
   double sleepAngularSpeed = 0.05;   // rad/s
 };
 
+struct TireSpec {
+  // Pacejka Magic Formula: Y(x) = D sin(C atan(Bx - E(Bx - atan(Bx)))) + Sv.
+  double pacejkaBLong = 12.0;
+  double pacejkaCLong = 1.6;
+  double pacejkaELong = 0.5;
+  double pacejkaBLat = 8.0;
+  double pacejkaCLat = 1.5;
+  double pacejkaELat = 0.5;
+  double pacejkaSh = 0.0;              // horizontal slip offset
+  double pacejkaSv = 0.0;              // vertical force offset
+  double loadSensitivity = 0.18;       // fractional peak-grip drop at twice the nominal load
+  double nominalLoadN = 0.0;           // 0 uses the static corner load at the current gravity
+};
+
+// Pacejka Magic Formula force for one slip input and peak force D.
+double pacejkaMagicFormula(double slip, double peakForce, double B, double C, double E,
+                           double horizontalOffset = 0.0, double verticalOffset = 0.0);
+// Effective peak force D = mu(Fz) * Fz. Peak grip falls as vertical load climbs above nominal.
+double tirePeakForce(double baseFriction, double normalForce, double nominalLoadN, double loadSensitivity);
+
 struct WheelSpec {
   Vec3 hardpointLocal{ 0, 0, 0 };  // suspension mount relative to chassis origin
   double radius = 0.35;            // wheel radius, m
@@ -211,9 +231,24 @@ struct WheelSpec {
   double springK = 25000.0;        // N/m
   double damperBump = 2200.0;      // N*s/m under compression
   double damperRebound = 3200.0;   // N*s/m under extension (stiffer to stop pogo bounce)
+  double bumpStopStart = 0.85;     // fraction of travel where the progressive bump stop starts
+  double bumpStopK = 180000.0;     // N/m extra rate past the bump stop start
+  double bumpStopDamp = 8000.0;    // N*s/m extra damping past the bump stop start
   double wheelInertiaKgM2 = 12.0;  // rotational inertia of wheel and hub
   bool steerable = false;
+  TireSpec tire;
 };
+
+// Critical damping for one corner: c_crit = 2 sqrt(k m), where m is the corner mass.
+inline double criticalDamping(double springK, double cornerMassKg) {
+  if (!(springK > 0.0) || !(cornerMassKg > 0.0)) return 0.0;
+  return 2.0 * std::sqrt(springK * cornerMassKg);
+}
+// Damping ratio zeta = c / c_crit.
+inline double dampingRatio(double damper, double springK, double cornerMassKg) {
+  const double critical = criticalDamping(springK, cornerMassKg);
+  return critical > 1e-9 ? damper / critical : 0.0;
+}
 
 struct EngineTorquePoint {
   double rpm = 800.0, torqueNm = 0.0;

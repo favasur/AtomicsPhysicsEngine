@@ -52,6 +52,31 @@ SurfaceProperties surfacePropertiesFor(Material material, const SurfaceCondition
   return p;
 }
 
+double pacejkaMagicFormula(double slip, double peakForce, double B, double C, double E,
+                           double horizontalOffset, double verticalOffset) {
+  const double D = std::max(0.0, finiteOr(peakForce, 0.0));
+  const double x = finiteOr(slip, 0.0) + horizontalOffset;
+  const double b = std::max(1e-6, std::fabs(B));
+  const double c = std::max(1e-6, std::fabs(C));
+  const double e = std::clamp(finiteOr(E, 0.0), -10.0, 10.0);
+  const double u = b * x;
+  const double shaped = u - e * (u - std::atan(u));
+  return D * std::sin(c * std::atan(shaped)) + verticalOffset;
+}
+
+double tirePeakForce(double baseFriction, double normalForce, double nominalLoadN, double loadSensitivity) {
+  const double mu = std::clamp(finiteOr(baseFriction, 0.0), 0.0, 2.0);
+  const double fz = std::max(0.0, finiteOr(normalForce, 0.0));
+  if (!(fz > 0.0)) return 0.0;
+  double loadFactor = 1.0;
+  if (nominalLoadN > 0.0 && std::isfinite(nominalLoadN)) {
+    const double sensitivity = std::clamp(finiteOr(loadSensitivity, 0.0), 0.0, 0.75);
+    const double loadRatio = fz / nominalLoadN;
+    loadFactor = std::clamp(1.0 - sensitivity * std::max(0.0, loadRatio - 1.0), 0.35, 1.0);
+  }
+  return mu * loadFactor * fz;
+}
+
 WorldSurfaceQuery::WorldSurfaceQuery(const WorldAdapter& world, const EditStore* store,
                                      const std::vector<ExcavationRecord>* extraTunnels)
     : world_(world), store_(store), extraTunnels_(extraTunnels) {}
@@ -499,7 +524,11 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     const Vec3 normal = lengthOf(hit.normal) > 1e-9 ? normalized(hit.normal) : n;
     // A steep wall hit cannot push along the chassis up axis; scale the suspension load by the support cosine.
     const double support = std::max(0.0, dot(bodyUp, normal));
-    const double fn = std::max(0.0, w.springK * x + damper * vc) * support;
+    const double bumpStart = w.travel * std::clamp(finiteOr(w.bumpStopStart, 0.85), 0.0, 1.0);
+    const double bumpX = std::max(0.0, x - bumpStart);
+    const double bumpForce = std::max(0.0, w.bumpStopK) * bumpX +
+                             (bumpX > 0.0 ? std::max(0.0, w.bumpStopDamp) * vc : 0.0);
+    const double fn = std::max(0.0, w.springK * x + damper * vc + bumpForce) * support;
     springN[i] = fn;
     contactNormals[i] = normal;
     contactPoints[i] = hardpointWorld + down * hit.distance;
@@ -558,32 +587,38 @@ VehicleForces Vehicle::substep(const VehicleControlInput& control, const Vehicle
     const double denom = std::max(std::fabs(vLong), 1.2);
     const double slipRatio = (wheelAngularSpeed_[i] * w.radius - vLong) / denom;
     const double tanAlpha = vLat / denom;
-    const double peakLong = 0.12, peakLat = 0.14;
-    double targetSx = std::clamp(slipRatio / peakLong, -1.0, 1.0);
-    double targetSy = std::clamp(-tanAlpha / peakLat, -1.0, 1.0);
-    const double targetMag = std::hypot(targetSx, targetSy);
-    if (targetMag > 1.0) { targetSx /= targetMag; targetSy /= targetMag; }
     // Low-speed tyre relaxation: blend slip toward the steady slip over roughly one relaxation length.
+    const double targetLong = std::clamp(slipRatio, -4.0, 4.0);
+    const double targetLat = std::clamp(-tanAlpha, -4.0, 4.0);
     const double relaxSpeed = std::max(std::hypot(vLong, vLat), std::fabs(wheelAngularSpeed_[i] * w.radius));
     const double relaxAlpha = std::clamp(dt * relaxSpeed / TyreRelaxationLengthM, 0.0, 1.0);
-    relaxedSlipLong_[i] += (targetSx - relaxedSlipLong_[i]) * relaxAlpha;
-    relaxedSlipLat_[i] += (targetSy - relaxedSlipLat_[i]) * relaxAlpha;
-    double sx = relaxedSlipLong_[i];
-    double sy = relaxedSlipLat_[i];
-    const double mag = std::hypot(sx, sy);
-    if (mag > 1.0) { sx /= mag; sy /= mag; }
-    const double mu = std::clamp(hits[i].friction, 0.0, 2.0);
-    const double maxFriction = mu * springN[i];
-    const double flong = maxFriction * sx;
-    const double flat = maxFriction * sy;
+    relaxedSlipLong_[i] += (targetLong - relaxedSlipLong_[i]) * relaxAlpha;
+    relaxedSlipLat_[i] += (targetLat - relaxedSlipLat_[i]) * relaxAlpha;
+    const double kappa = relaxedSlipLong_[i];
+    const double lateralSlip = relaxedSlipLat_[i];
+    const TireSpec& tire = w.tire;
+    const double nominalLoad = tire.nominalLoadN > 0.0 ? tire.nominalLoadN : std::max(1.0, mass * g / double(nWheels));
+    const double peakFriction = tirePeakForce(hits[i].friction, springN[i], nominalLoad, tire.loadSensitivity);
+    double flong = pacejkaMagicFormula(kappa, peakFriction, tire.pacejkaBLong, tire.pacejkaCLong,
+                                       tire.pacejkaELong, tire.pacejkaSh, tire.pacejkaSv);
+    double flat = pacejkaMagicFormula(lateralSlip, peakFriction, tire.pacejkaBLat, tire.pacejkaCLat,
+                                      tire.pacejkaELat, tire.pacejkaSh, tire.pacejkaSv);
+    // Combined-slip ellipse: (Fx / Dx)^2 + (Fy / Dy)^2 <= 1.
+    const double ellipseScale = peakFriction > 1e-12
+                                    ? std::hypot(flong / peakFriction, flat / peakFriction)
+                                    : 0.0;
+    if (ellipseScale > 1.0) {
+      flong /= ellipseScale;
+      flat /= ellipseScale;
+    }
     const double rrCoef = std::max(0.0, hits[i].rollingResistance) + 0.30 * std::clamp(hits[i].sink, 0.0, 1.0);
     const double rollForce = -std::clamp(vLong / 0.5, -1.0, 1.0) * rrCoef * springN[i];
     double totalLong = flong + rollForce;
     double totalLat = flat;
     const double totalMag = std::hypot(totalLong, totalLat);
-    if (totalMag > maxFriction && totalMag > 1e-12) {
-      totalLong *= maxFriction / totalMag;
-      totalLat *= maxFriction / totalMag;
+    if (totalMag > peakFriction && totalMag > 1e-12) {
+      totalLong *= peakFriction / totalMag;
+      totalLat *= peakFriction / totalMag;
     }
     tireLong[i] = flong;
     const Vec3 wheelForce = nS * springN[i] + wheelForward * totalLong + wheelLateral * totalLat;

@@ -23,11 +23,12 @@ static constexpr News NEWS[] = {
     "U-turn policies. Procedural arrows on the asphalt are generated from the same lane-rule data." },
   { "Headless vehicle physics",
     "A planet-anchored double-precision vehicle core takes plain SI chassis, any-number-of-wheels and drivetrain data "
-    "and simulates suspension, tyres, brakes, reverse, anti-roll load transfer, engine RPM and sleeping. Surface queries "
-    "return heightfield or tunnel-floor grip and sink, and local gravity comes straight from the world or interior. "
-    "Low-speed tyre relaxation holds static friction below 1.5 m/s, automatic shifts have a delay and RPM gap, and "
-    "asleep parked vehicles use static records outside the 224 live slots until entered or bumped. A curved-planet lane "
-    "follower keeps road vehicles on the lane surface." },
+    "and simulates spring-damper suspension with critical-damping helpers and progressive bump stops, Pacejka Magic "
+    "Formula tyres with load-sensitive peak grip and a combined-slip ellipse, brakes, reverse, anti-roll load transfer, "
+    "engine RPM and sleeping. Surface queries return heightfield or tunnel-floor grip and sink, and local gravity comes "
+    "straight from the world or interior. Low-speed tyre relaxation holds static friction below 1.5 m/s, automatic "
+    "shifts have a delay and RPM gap, and asleep parked vehicles use static records outside the 224 live slots until "
+    "entered or bumped. A curved-planet lane follower keeps road vehicles on the lane surface." },
   { "Earth-scale surface and air",
     "Earth-radius worlds use relative-to-eye double precision, horizon-culled cube-sphere tiles, reversed-Z depth and "
     "metre-bounded local hazards. A continuous Rayleigh and Mie atmosphere shell grows from 12 km on small worlds to "

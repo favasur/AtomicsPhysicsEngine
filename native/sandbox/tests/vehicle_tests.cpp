@@ -757,6 +757,50 @@ void testWorldSurfaceQueryAndTunnels() {
   }
 }
 
+void testSpringDamperPacejkaAndLoadSensitivity() {
+  const vh::VehicleSpec spec = vh::makePassengerCarSpec();
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  const double cornerMass = spec.chassis.massKg / double(spec.wheels.size());
+  const double ccrit = vh::criticalDamping(spec.wheels[0].springK, cornerMass);
+  check(near(ccrit, std::sqrt(4.0 * spec.wheels[0].springK * cornerMass), 1e-9),
+        "critical damping is 2 sqrt(k m) for one corner");
+  const double bumpRatio = vh::dampingRatio(spec.wheels[0].damperBump, spec.wheels[0].springK, cornerMass);
+  const double reboundRatio = vh::dampingRatio(spec.wheels[0].damperRebound, spec.wheels[0].springK, cornerMass);
+  check(bumpRatio > 0.1 && reboundRatio > bumpRatio && reboundRatio < 1.0,
+        "damping ratio shows a stiffer rebound than bump below critical damping");
+
+  const vh::TireSpec tire;
+  const double small = vh::pacejkaMagicFormula(0.02, 1000.0, tire.pacejkaBLong, tire.pacejkaCLong, tire.pacejkaELong);
+  const double peak = vh::pacejkaMagicFormula(0.16, 1000.0, tire.pacejkaBLong, tire.pacejkaCLong, tire.pacejkaELong);
+  const double slide = vh::pacejkaMagicFormula(0.90, 1000.0, tire.pacejkaBLong, tire.pacejkaCLong, tire.pacejkaELong);
+  check(small > 0.0 && small < peak && peak <= 1000.0 + 1e-6 && slide < peak * 0.9,
+        "Pacejka curve rises to a peak then falls off into a slide");
+
+  const double nominalPeak = vh::tirePeakForce(0.90, 4000.0, 4000.0, 0.18);
+  const double loadedPeak = vh::tirePeakForce(0.90, 8000.0, 4000.0, 0.18);
+  check(near(nominalPeak, 3600.0, 1e-6), "nominal tyre peak force is mu times vertical load");
+  check(loadedPeak < 2.0 * nominalPeak && loadedPeak > nominalPeak,
+        "doubling vertical load raises peak force less than linearly");
+
+  SphereQuery surface;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const sandbox::PlanetAnchor rest{ 0, 0, 1, staticHeightAboveGround(spec, g) };
+  const sandbox::PlanetAnchor low{ 0, 0, 1, rest.height - 0.06 };
+  vh::Vehicle v = placedCar(spec, low, level, g);
+  vh::VehicleControlInput in;
+  in.brake = 1.0;
+  v.substep(in, surface, g, dt);
+  bool bumpStopForce = false;
+  const double bumpStart = spec.wheels[0].travel * spec.wheels[0].bumpStopStart;
+  for (const vh::WheelContact& c : v.contacts()) {
+    if (!c.grounded) continue;
+    if (c.compression > bumpStart + 1e-6 && c.normalForce > spec.wheels[0].springK * c.compression + 1.0)
+      bumpStopForce = true;
+    if (c.compression > spec.wheels[0].travel + 1e-6) bumpStopForce = false;
+  }
+  check(bumpStopForce, "progressive bump stop adds force past its travel limit");
+}
+
 void testAutomaticWorldGravity() {
   sandbox::AnalyticAdapter planetWorld(0);
   sandbox::AnalyticAdapter moonWorld(1);
@@ -912,6 +956,7 @@ int main() {
   testAntiRollFeedsFrictionCircle();
   testDriveSplitNormalization();
   testVehicleFleetParking();
+  testSpringDamperPacejkaAndLoadSensitivity();
   std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
