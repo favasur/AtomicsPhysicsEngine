@@ -757,6 +757,234 @@ void testWorldSurfaceQueryAndTunnels() {
   }
 }
 
+double vesselAnchorHeightForHullOrigin(const vh::VesselSpec& spec, double waterHeight, double hullOriginHeight) {
+  return waterHeight + hullOriginHeight + spec.hull.comLocal.z;
+}
+
+vh::Vessel placedVessel(const vh::VesselSpec& spec, double hullOriginHeight, const vh::Quat& q,
+                        double waterHeight = 0.0) {
+  vh::Vessel v(spec);
+  v.reset({ 0, 0, 1, vesselAnchorHeightForHullOrigin(spec, waterHeight, hullOriginHeight) }, q, 1, 0);
+  return v;
+}
+
+void testWaterQueriesAndHullBuoyancy() {
+  const double R = 600000.0, g = 9.80665;
+  vh::FlatWaterQuery flat(R, 0.0, g);
+  const sandbox::PlanetAnchor probe = makeAnchor(0.3, 0.7, 0.64, 0.0);
+  vh::WaterSample sample;
+  check(flat.sampleWater(probe, 0.0, sample) && near(sample.height, 0.0) &&
+            near(vh::dot(sample.normalPlanet, anchorUp(probe)), 1.0, 1e-9) &&
+            vh::lengthOf(sample.velocityPlanet) < 1e-12,
+        "flat water query returns a level surface with zero velocity");
+  check(near(flat.localGravityMps2(probe), g, 1e-9), "flat water query exposes local gravity");
+  vh::WaveWaterQuery wave(R, 0.0, 0.4, 24.0, 4.0, g);
+  vh::WaterSample w0, w1;
+  const bool w0ok = wave.sampleWater(probe, 0.0, w0);
+  const bool w1ok = wave.sampleWater(probe, 1.0, w1);
+  check(w0ok && w1ok && std::fabs(w0.height - w1.height) > 0.1 && near(vh::lengthOf(w0.normalPlanet), 1.0, 1e-9) &&
+            vh::lengthOf(w0.velocityPlanet) > 1e-6,
+        "wave query changes height over time and returns a normal and orbital velocity");
+
+  const vh::VehicleSpec base = vh::makePassengerCarSpec();
+  (void)base;
+  const vh::VesselSpec boatSpec = vh::makeBoatSpec();
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  vh::Vessel deep = placedVessel(boatSpec, -0.5, level);
+  deep.substep({}, flat, g, 1.0 / 120.0);
+  check(deep.lastForces().buoyancyForceN > boatSpec.hull.massKg * g,
+        "a deeply submerged boat gets more buoyancy than its weight");
+  check(deep.lastForces().submergedAreaM2 > 0.0 && deep.lastForces().submergedFraction > 0.0 &&
+            deep.lastForces().submergedFraction <= 1.0,
+        "submerged hull triangles report wetted area and fraction");
+  check(std::isfinite(deep.lastForces().forcePlanet.z) && deep.lastForces().forceLocal.z > 0.0,
+        "buoyancy pushes along local planet up");
+
+  vh::VesselSpec freshSpec = boatSpec;
+  freshSpec.hull.waterDensityKgM3 = 1000.0;
+  vh::Vessel fresh = placedVessel(freshSpec, -0.5, level);
+  vh::Vessel salt = placedVessel(boatSpec, -0.5, level);
+  fresh.substep({}, flat, g, 1.0 / 120.0);
+  salt.substep({}, flat, g, 1.0 / 120.0);
+  check(salt.lastForces().buoyancyForceN > fresh.lastForces().buoyancyForceN * 1.02,
+        "salt water gives about 2.5 percent more buoyancy than fresh water");
+
+  const vh::Quat rolled = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.10), level);
+  vh::Vessel heeled = placedVessel(boatSpec, -0.35, rolled);
+  heeled.substep({}, flat, g, 1.0 / 120.0);
+  check(heeled.lastForces().torqueLocal.x < -1.0, "a heeled boat gets a restoring roll torque from shifted buoyancy");
+  check(std::fabs(heeled.lastForces().rightingArmM) > 1e-4, "the buoyancy centre produces a righting arm");
+}
+
+void testHullPartialSubmersionAndSlamming() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  vh::FlatWaterQuery flat;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::VesselSpec spec = vh::makeBoatSpec();
+  vh::Vessel shallow = placedVessel(spec, 0.10, level);
+  vh::Vessel deep = placedVessel(spec, -0.30, level);
+  shallow.substep({}, flat, g, dt);
+  deep.substep({}, flat, g, dt);
+  check(shallow.lastForces().submergedAreaM2 > 0.0 && shallow.lastForces().submergedFraction > 0.0 &&
+            shallow.lastForces().submergedFraction < 1.0,
+        "a partially submerged hull clips triangles against the water surface");
+  check(deep.lastForces().submergedAreaM2 > shallow.lastForces().submergedAreaM2,
+        "deeper immersion increases the clipped underwater area");
+
+  vh::Vessel splash = placedVessel(spec, 0.45, level);
+  splash.setVelocityLocal({ 0, 0, -4.0 });
+  double maxSlam = 0.0;
+  for (int i = 0; i < 40; i++) maxSlam = std::max(maxSlam, splash.substep({}, flat, g, dt).slammingForceN);
+  check(maxSlam > 0.0, "a hull entering the water receives an upward wave-slam force");
+}
+
+void testBoatPlaningRudderAndHullSpeed() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  vh::FlatWaterQuery flat;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::VesselSpec boat = vh::makeBoatSpec();
+  vh::Vessel planing = placedVessel(boat, 0.0, level);
+  planing.setVelocityLocal({ 8, 0, 0 });
+  const vh::VesselForces planingForces = planing.substep({}, flat, g, dt);
+  check(planingForces.planingLiftN > 0.0, "angled bottom faces make upward planing lift at speed");
+  const vh::VesselSpec displacement = vh::makeDisplacementBoatSpec();
+  vh::Vessel heavy = placedVessel(displacement, 0.0, level);
+  heavy.setVelocityLocal({ 8, 0, 0 });
+  const vh::VesselForces heavyForces = heavy.substep({}, flat, g, dt);
+  check(heavyForces.planingLiftN == 0.0, "the displacement preset has no planing lift");
+
+  vh::VesselSpec noWave = boat;
+  noWave.hull.waveMakingCdA = 0.0;
+  vh::Vessel waveDrag = placedVessel(boat, 0.0, level);
+  vh::Vessel noWaveDrag = placedVessel(noWave, 0.0, level);
+  waveDrag.setVelocityLocal({ 10, 0, 0 });
+  noWaveDrag.setVelocityLocal({ 10, 0, 0 });
+  waveDrag.substep({}, flat, g, dt);
+  noWaveDrag.substep({}, flat, g, dt);
+  check(waveDrag.state().velocityLocal.x < noWaveDrag.state().velocityLocal.x - 1e-4 ||
+            waveDrag.lastForces().dragForceN > noWaveDrag.lastForces().dragForceN + 1.0,
+        "hull-speed wave-making drag climbs faster than plain drag");
+
+  vh::VehicleControlInput unused;
+  (void)unused;
+  vh::VesselControlInput poweredIn;
+  poweredIn.throttle = 1.0;
+  poweredIn.steer = 1.0;
+  vh::VesselControlInput coastIn;
+  coastIn.steer = 1.0;
+  vh::Vessel powered = placedVessel(boat, 0.10, level);
+  vh::Vessel coast = placedVessel(boat, 0.10, level);
+  powered.setVelocityLocal({ 4, 0, 0 });
+  coast.setVelocityLocal({ 4, 0, 0 });
+  powered.substep(poweredIn, flat, g, dt);
+  coast.substep(coastIn, flat, g, dt);
+  check(powered.lastForces().propulsionForceN > 0.0 && powered.state().angularVelocityLocal.z < -1e-5,
+        "a boat with left rudder turns left under power");
+  check(std::fabs(powered.state().angularVelocityLocal.z) > std::fabs(coast.state().angularVelocityLocal.z) * 1.1,
+        "prop wash adds rudder turning force over a coasting boat");
+}
+
+void testKayakDirectionalDragPaddleAndStability() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  vh::FlatWaterQuery flat;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::VesselSpec spec = vh::makeKayakSpec();
+  vh::Vessel forward = placedVessel(spec, 0.0, level);
+  vh::Vessel sideways = placedVessel(spec, 0.0, level);
+  forward.setVelocityLocal({ 6, 0, 0 });
+  sideways.setVelocityLocal({ 0, 6, 0 });
+  forward.substep({}, flat, g, dt);
+  sideways.substep({}, flat, g, dt);
+  check(std::fabs(forward.state().velocityLocal.x) > std::fabs(sideways.state().velocityLocal.y),
+        "low forward drag and high sideways drag keep the kayak tracking straight");
+
+  const vh::Quat smallRoll = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.08), level);
+  const vh::Quat largeRoll = vh::multiply(vh::quatFromAxisAngle({ 1, 0, 0 }, 0.25), level);
+  vh::Vessel smallHeel = placedVessel(spec, -0.25, smallRoll);
+  vh::Vessel largeHeel = placedVessel(spec, -0.25, largeRoll);
+  smallHeel.substep({}, flat, g, dt);
+  largeHeel.substep({}, flat, g, dt);
+  const vh::VesselForces smallForces = smallHeel.lastForces();
+  const vh::VesselForces largeForces = largeHeel.lastForces();
+  check(smallForces.torqueLocal.x < 0.0 && largeForces.torqueLocal.x < 0.0,
+        "kayak buoyancy gives a restoring roll torque at small and large heel");
+  check(std::fabs(largeForces.rightingArmM) >= std::fabs(smallForces.rightingArmM) * 0.95 &&
+            std::fabs(largeForces.rightingArmM) > 1e-4,
+        "the flared kayak hull tracks a growing righting arm with heel");
+
+  vh::VesselControlInput centered;
+  centered.throttle = 1.0;
+  centered.strokeActive = true;
+  vh::VesselControlInput sweep = centered;
+  sweep.steer = 1.0;
+  vh::Vessel straight = placedVessel(spec, 0.05, level);
+  vh::Vessel turning = placedVessel(spec, 0.05, level);
+  for (int i = 0; i < 24; i++) {
+    straight.substep(centered, flat, g, dt);
+    turning.substep(sweep, flat, g, dt);
+  }
+  check(straight.lastForces().propulsionForceN > 0.0 && straight.state().velocityLocal.x > 0.05,
+        "a centred paddle stroke drives the kayak forward");
+  check(std::fabs(straight.state().angularVelocityLocal.z) <
+            std::fabs(turning.state().angularVelocityLocal.z) * 0.2,
+        "a stroke near the hull drives straight with almost no yaw");
+  check(turning.state().velocityLocal.x > 0.05 && turning.state().angularVelocityLocal.z < -0.01,
+        "an off-centre sweep stroke turns the kayak sharply");
+}
+
+void testJetSkiThrustSteeringAirborneAndLean() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  vh::FlatWaterQuery flat;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::VesselSpec spec = vh::makeJetSkiSpec();
+  vh::VesselControlInput full;
+  full.throttle = 1.0;
+  vh::Vessel rest = placedVessel(spec, 0.10, level);
+  rest.substep(full, flat, g, dt);
+  check(rest.jetIntakeSubmerged(), "the jet-ski intake is submerged at rest");
+  const double thrustAtRest = rest.lastForces().propulsionForceN;
+  check(thrustAtRest > 0.0, "the waterjet makes momentum-flux thrust at rest");
+  vh::Vessel moving = placedVessel(spec, 0.10, level);
+  moving.setVelocityLocal({ 8, 0, 0 });
+  moving.substep(full, flat, g, dt);
+  check(moving.lastForces().propulsionForceN > 0.0 &&
+            moving.lastForces().propulsionForceN < thrustAtRest,
+        "jet thrust tapers as forward speed rises");
+
+  vh::VesselControlInput poweredIn;
+  poweredIn.throttle = 1.0;
+  poweredIn.steer = 1.0;
+  vh::VesselControlInput coastIn;
+  coastIn.steer = 1.0;
+  vh::Vessel powered = placedVessel(spec, 0.10, level);
+  vh::Vessel unpowered = placedVessel(spec, 0.10, level);
+  powered.setVelocityLocal({ 3, 0, 0 });
+  unpowered.setVelocityLocal({ 3, 0, 0 });
+  powered.substep(poweredIn, flat, g, dt);
+  unpowered.substep(coastIn, flat, g, dt);
+  check(powered.lastForces().propulsionForceN > 0.0 && powered.state().angularVelocityLocal.z < -1e-5,
+        "the swivelled jet nozzle turns the craft left under throttle");
+  check(unpowered.lastForces().propulsionForceN == 0.0 &&
+            std::fabs(unpowered.state().angularVelocityLocal.z) <
+                std::fabs(powered.state().angularVelocityLocal.z) * 0.05,
+        "releasing the throttle cuts thrust and removes jet steering authority");
+
+  vh::Vessel air = placedVessel(spec, 1.0, level);
+  vh::VesselControlInput airIn;
+  airIn.throttle = 1.0;
+  airIn.steer = 1.0;
+  for (int i = 0; i < 30; i++) air.substep(airIn, flat, g, dt);
+  check(!air.jetIntakeSubmerged() && air.lastForces().propulsionForceN == 0.0,
+        "an airborne intake unloads the pump and cuts thrust");
+  check(air.engineRpm() > rest.engineRpm() + 1000.0, "unloaded airborne pump lets engine RPM climb");
+
+  vh::Vessel lean = placedVessel(spec, 0.10, level);
+  vh::VesselControlInput leanIn;
+  leanIn.steer = 1.0;
+  for (int i = 0; i < 60; i++) lean.substep(leanIn, flat, g, dt);
+  check(lean.comLocal().y < spec.hull.comLocal.y - 0.02, "left steering shifts rider centre of mass to the left");
+}
+
 void testSpringDamperPacejkaAndLoadSensitivity() {
   const vh::VehicleSpec spec = vh::makePassengerCarSpec();
   const double g = 9.80665, dt = 1.0 / 120.0;
@@ -957,6 +1185,11 @@ int main() {
   testDriveSplitNormalization();
   testVehicleFleetParking();
   testSpringDamperPacejkaAndLoadSensitivity();
+  testWaterQueriesAndHullBuoyancy();
+  testHullPartialSubmersionAndSlamming();
+  testBoatPlaningRudderAndHullSpeed();
+  testKayakDirectionalDragPaddleAndStability();
+  testJetSkiThrustSteeringAirborneAndLean();
   std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -446,6 +446,202 @@ class VehicleFleet {
   std::vector<VehicleStaticRecord> parked_;
 };
 
+// ---- water vessels: shared submerged hull physics and per-craft propulsion ----
+struct WaterSample {
+  bool valid = false;
+  double height = 0.0;                 // water surface height over sea at the sampled point
+  Vec3 normalPlanet{ 0, 0, 1 };        // unit surface normal pointing out of the water
+  Vec3 velocityPlanet;                 // orbital water particle velocity in planet space
+};
+
+// Water surface query. Return constant height and zero velocity for flat water; wave queries vary with time.
+class WaterQuery {
+ public:
+  virtual ~WaterQuery() = default;
+  virtual double planetRadius() const = 0;
+  virtual bool sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const = 0;
+  virtual double localGravityMps2(const PlanetAnchor&) const { return StandardGravityMps2; }
+};
+
+class FlatWaterQuery final : public WaterQuery {
+ public:
+  explicit FlatWaterQuery(double radiusMeters = 600000.0, double meanHeightMeters = 0.0,
+                          double gravityMps2 = StandardGravityMps2);
+  double planetRadius() const override { return radiusMeters; }
+  bool sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const override;
+  double localGravityMps2(const PlanetAnchor&) const override { return gravityMps2; }
+
+  double radiusMeters = 600000.0;
+  double meanHeightMeters = 0.0;
+  double gravityMps2 = StandardGravityMps2;
+};
+
+// Simple analytic swell on a sphere. Set amplitudeMeters to zero for flat water with a wave-capable query.
+class WaveWaterQuery final : public WaterQuery {
+ public:
+  explicit WaveWaterQuery(double radiusMeters = 600000.0, double meanHeightMeters = 0.0,
+                          double amplitudeMeters = 0.25, double wavelengthMeters = 24.0,
+                          double periodSeconds = 4.0, double gravityMps2 = StandardGravityMps2);
+  double planetRadius() const override { return radiusMeters; }
+  bool sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const override;
+  double localGravityMps2(const PlanetAnchor&) const override { return gravityMps2; }
+
+  double radiusMeters = 600000.0;
+  double meanHeightMeters = 0.0;
+  double amplitudeMeters = 0.25;
+  double wavelengthMeters = 24.0;
+  double periodSeconds = 4.0;
+  double gravityMps2 = StandardGravityMps2;
+};
+
+enum class VesselType : uint8_t { Boat = 0, Kayak = 1, JetSki = 2 };
+
+struct HullTriangle {
+  uint32_t a = 0, b = 0, c = 0;
+};
+
+struct HullSpec {
+  double massKg = 800.0;
+  double Ixx = 600.0, Iyy = 2200.0, Izz = 1800.0;  // body inertia about +forward, +right, +up
+  Vec3 comLocal{ 0, 0, -0.1 };                      // nominal centre of mass relative hull reference origin
+  std::vector<Vec3> verticesLocal;                  // closed hull mesh, local +x forward, +y right, +z up
+  std::vector<HullTriangle> triangles;              // outward-wound triangles
+  double waterDensityKgM3 = 1025.0;                 // 1000 fresh, 1025 salt
+  double pressureDragCd = 1.0;                      // normal flow moving into water
+  double suctionDragCd = 0.15;                      // normal flow pulling out of water
+  double skinDragCd = 0.015;                        // tangential skin friction
+  double planingLiftCl = 0.6;                       // lift on angled bottom faces
+  double slammingCoeff = 0.5;                       // wave-slam impact coefficient
+  double hullSpeedMps = 0.0;                        // 0 disables hull-speed wave-making drag
+  double waveMakingCdA = 0.0;                       // m^2 at hull speed
+  double forwardDragCdA = 0.0;                      // extra directional drag along hull forward, m^2
+  double sideDragCdA = 0.0;                         // extra directional drag sideways, m^2
+  double linearWaterDamping = 100.0;                // N*s/m at full submersion
+  double angularWaterDamping = 180.0;               // N*m*s/rad at full submersion
+};
+
+struct BoatSpec {
+  Vec3 propLocal{ -1.5, 0.0, -0.35 };  // outboard or propeller position relative hull origin
+  double maxPropThrustN = 5200.0;
+  double maxRudderRad = 0.55;
+  double propWashSpeedMps = 4.5;       // extra wash flow at full throttle
+  double rudderAreaM2 = 0.25;
+  double rudderClSlope = 1.5;
+};
+
+struct KayakSpec {
+  Vec3 bladeRestLocal{ 0.0, 0.0, -0.15 };  // paddle blade reference position relative hull origin
+  double bladeAreaM2 = 0.06;
+  double bladeDragCd = 1.2;
+  double bladeSweepLengthM = 0.45;         // fore-and-aft stroke sweep
+  double bladeSpeedMps = 2.5;              // target blade speed through water
+  double bladeSideOffsetM = 0.42;          // lateral blade lever arm at full steer
+  double paddleCadenceRadPerSec = 2.4;
+};
+
+struct JetSkiSpec {
+  Vec3 intakeLocal{ -0.45, 0.0, -0.28 };  // pump intake grate relative hull origin
+  Vec3 nozzleLocal{ -1.15, 0.0, -0.35 };  // jet exit nozzle relative hull origin
+  double nozzleAreaM2 = 0.008;
+  double maxExitSpeedMps = 18.0;
+  double maxNozzleRad = 0.55;
+  double maxRiderLeanM = 0.22;            // lateral centre-of-mass shift at full steer
+  double riderLeanRate = 8.0;             // 1/s response to steer
+  double idleRpm = 1200.0;
+  double redlineRpm = 8500.0;
+  double rpmResponse = 4.0;               // 1/s genset response
+};
+
+struct VesselSpec {
+  VesselType type = VesselType::Boat;
+  HullSpec hull;
+  BoatSpec boat;
+  KayakSpec kayak;
+  JetSkiSpec jetSki;
+};
+
+// Ready-to-tune presets. makeDisplacementBoatSpec removes planing lift and adds hull-speed drag.
+VesselSpec makeBoatSpec();
+VesselSpec makeDisplacementBoatSpec();
+VesselSpec makeKayakSpec();
+VesselSpec makeJetSkiSpec();
+
+struct VesselControlInput {
+  double throttle = 0.0;   // 0..1
+  double brake = 0.0;      // 0..1 water brake
+  double steer = 0.0;      // -1..1, +1 steers left
+  bool strokeActive = false;  // kayak paddle power phase
+};
+
+struct VesselState {
+  PlanetAnchor anchor;  // centre of mass; double planet anchor
+  Quat orientation;     // body-to-planet quaternion
+  Vec3 velocityLocal;   // body-local linear velocity (+forward, +right, +up)
+  Vec3 angularVelocityLocal;
+};
+
+struct VesselForces {
+  Vec3 forcePlanet, torquePlanet;
+  Vec3 forceLocal, torqueLocal;
+  double buoyancyForceN = 0.0;
+  double dragForceN = 0.0;
+  double slammingForceN = 0.0;
+  double planingLiftN = 0.0;
+  double propulsionForceN = 0.0;
+  double submergedAreaM2 = 0.0;
+  double submergedFraction = 0.0;
+  double rightingArmM = 0.0;
+};
+
+class Vessel {
+ public:
+  Vessel() = default;
+  explicit Vessel(const VesselSpec& spec);
+
+  void setSpec(const VesselSpec& spec);
+  const VesselSpec& spec() const { return spec_; }
+  void reset(const PlanetAnchor& anchor, const Quat& orientation, uint64_t id = 0, int body = 0);
+  void setFixedStep(double seconds);
+  double fixedStep() const { return fixedStep_; }
+
+  VesselForces step(const VesselControlInput& control, const WaterQuery& water, double frameDt);
+  VesselForces step(const VesselControlInput& control, const WaterQuery& water, double gravityMps2, double frameDt);
+  VesselForces substep(const VesselControlInput& control, const WaterQuery& water, double dt);
+  VesselForces substep(const VesselControlInput& control, const WaterQuery& water, double gravityMps2, double dt);
+
+  const VesselState& state() const { return state_; }
+  const VesselForces& lastForces() const { return lastForces_; }
+  void setVelocityLocal(Vec3 v) { state_.velocityLocal = v; }
+  void setAngularVelocityLocal(Vec3 w) { state_.angularVelocityLocal = w; }
+  Vec3 comLocal() const { return dynamicComLocal_; }
+  double engineRpm() const { return engineRpm_; }
+  bool jetIntakeSubmerged() const { return jetIntakeSubmerged_; }
+  uint64_t id() const { return id_; }
+  int body() const { return body_; }
+
+ private:
+  void rebuildHullData();
+  void updateRiderLean(double steer, double dt);
+  VesselForces integrate(double dt);
+
+  VesselSpec spec_;
+  VesselState state_;
+  VesselForces lastForces_;
+  Vec3 dynamicComLocal_;
+  Vec3 riderLeanLocal_;
+  std::vector<double> prevSubmergedArea_;
+  std::vector<char> prevSubmergedValid_;
+  double hullSurfaceAreaM2_ = 0.0;
+  double timeSeconds_ = 0.0;
+  double accumulator_ = 0.0;
+  double fixedStep_ = 1.0 / 120.0;
+  double paddlePhase_ = 1.5707963267948966;
+  double engineRpm_ = 1200.0;
+  bool jetIntakeSubmerged_ = false;
+  uint64_t id_ = 0;
+  int body_ = 0;
+};
+
 // Advances a Tier 1 vehicle along a lane centerline at speedMps for dt seconds. Updates sMeters and the vehicle's
 // double planet anchor, orientation and body-local velocity, and returns the new arc length. No wheel forces run.
 double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,

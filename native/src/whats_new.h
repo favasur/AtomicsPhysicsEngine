@@ -29,6 +29,13 @@ static constexpr News NEWS[] = {
     "straight from the world or interior. Low-speed tyre relaxation holds static friction below 1.5 m/s, automatic "
     "shifts have a delay and RPM gap, and asleep parked vehicles use static records outside the 224 live slots until "
     "entered or bumped. A curved-planet lane follower keeps road vehicles on the lane surface." },
+  { "Water vessels on shared hull physics",
+    "Boats, kayaks and jet skis share one planet-anchored submerged-triangle hull solver. Every fixed tick clips each "
+    "hull triangle against the local wave surface, then adds Archimedes buoyancy at the shifted centre of buoyancy, "
+    "normal and tangential water drag, planing lift, hull-speed wave-making drag and wave slamming. Boats get vectored "
+    "propulsion and rudder foil lift with prop wash, kayaks get directional drag, righting-arm roll stability and "
+    "off-centre paddle strokes, and jet skis get momentum-flux waterjet thrust, off-throttle steering loss, airborne "
+    "pump unloading and rider weight shift." },
   { "Earth-scale surface and air",
     "Earth-radius worlds use relative-to-eye double precision, horizon-culled cube-sphere tiles, reversed-Z depth and "
     "metre-bounded local hazards. A continuous Rayleigh and Mie atmosphere shell grows from 12 km on small worlds to "

@@ -25,6 +25,41 @@ Vec3 anchorDirection(const PlanetAnchor& a) {
 
 double finiteOr(double v, double fallback) { return std::isfinite(v) ? v : fallback; }
 
+int clipTriangleBelowWater(const Vec3 in[3], const double depth[3], Vec3 out[4]) {
+  int count = 0;
+  for (int i = 0; i < 3; i++) {
+    const int j = (i + 1) % 3;
+    const bool inI = depth[i] >= 0.0;
+    const bool inJ = depth[j] >= 0.0;
+    if (inI && count < 4) out[count++] = in[i];
+    if (inI != inJ && count < 4) {
+      const double denom = depth[i] - depth[j];
+      if (std::fabs(denom) > 1e-15) {
+        const double t = std::clamp(depth[i] / denom, 0.0, 1.0);
+        out[count++] = in[i] + (in[j] - in[i]) * t;
+      }
+    }
+  }
+  return count;
+}
+
+// Adds an outward-wound hull triangle. The preset hulls are convex, so the hull centre is a reliable reference.
+void addHullTriangle(HullSpec& hull, uint32_t a, uint32_t b, uint32_t c, Vec3 center) {
+  if (a >= hull.verticesLocal.size() || b >= hull.verticesLocal.size() || c >= hull.verticesLocal.size()) return;
+  const Vec3 pa = hull.verticesLocal[a];
+  const Vec3 pb = hull.verticesLocal[b];
+  const Vec3 pc = hull.verticesLocal[c];
+  const Vec3 normal = cross(pb - pa, pc - pa);
+  const Vec3 faceCenter = (pa + pb + pc) / 3.0;
+  if (dot(normal, faceCenter - center) < 0.0) hull.triangles.push_back({ a, c, b });
+  else hull.triangles.push_back({ a, b, c });
+}
+
+void addHullQuad(HullSpec& hull, uint32_t a, uint32_t b, uint32_t c, uint32_t d, Vec3 center) {
+  addHullTriangle(hull, a, b, c, center);
+  addHullTriangle(hull, a, c, d, center);
+}
+
 }  // namespace
 
 SurfaceProperties surfacePropertiesFor(Material material, const SurfaceConditions& conditions) {
@@ -75,6 +110,48 @@ double tirePeakForce(double baseFriction, double normalForce, double nominalLoad
     loadFactor = std::clamp(1.0 - sensitivity * std::max(0.0, loadRatio - 1.0), 0.35, 1.0);
   }
   return mu * loadFactor * fz;
+}
+
+FlatWaterQuery::FlatWaterQuery(double radiusMeters_, double meanHeightMeters_, double gravityMps2_)
+    : radiusMeters(radiusMeters_), meanHeightMeters(meanHeightMeters_), gravityMps2(gravityMps2_) {}
+
+bool FlatWaterQuery::sampleWater(const PlanetAnchor& point, double, WaterSample& sample) const {
+  sample = WaterSample{};
+  sample.valid = true;
+  sample.height = meanHeightMeters;
+  sample.normalPlanet = anchorDirection(point);
+  sample.velocityPlanet = Vec3{};
+  return true;
+}
+
+WaveWaterQuery::WaveWaterQuery(double radiusMeters_, double meanHeightMeters_, double amplitudeMeters_,
+                               double wavelengthMeters_, double periodSeconds_, double gravityMps2_)
+    : radiusMeters(radiusMeters_),
+      meanHeightMeters(meanHeightMeters_),
+      amplitudeMeters(amplitudeMeters_),
+      wavelengthMeters(wavelengthMeters_),
+      periodSeconds(periodSeconds_),
+      gravityMps2(gravityMps2_) {}
+
+bool WaveWaterQuery::sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const {
+  sample = WaterSample{};
+  if (!(radiusMeters > 0.0) || !std::isfinite(radiusMeters) || !std::isfinite(timeSeconds)) return false;
+  const Vec3 dir = anchorDirection(point);
+  Vec3 reference{ 0, 0, 1 };
+  if (std::fabs(dir.z) > 0.9) reference = { 0, 1, 0 };
+  const Vec3 east = normalized(cross(reference, dir));
+  const double wavelength = std::max(0.1, wavelengthMeters);
+  const double period = std::max(0.05, periodSeconds);
+  const double k = 2.0 * 3.14159265358979323846 / wavelength;
+  const double omega = 2.0 * 3.14159265358979323846 / period;
+  const double coord = dot(dir, east) * radiusMeters;
+  const double phase = k * coord - omega * timeSeconds;
+  sample.valid = true;
+  sample.height = meanHeightMeters + amplitudeMeters * std::sin(phase);
+  const double slope = amplitudeMeters * k * std::cos(phase);
+  sample.normalPlanet = normalized(dir - east * slope);
+  sample.velocityPlanet = dir * (-amplitudeMeters * omega * std::cos(phase));
+  return true;
 }
 
 WorldSurfaceQuery::WorldSurfaceQuery(const WorldAdapter& world, const EditStore* store,
@@ -877,6 +954,561 @@ Vehicle* VehicleFleet::bump(uint64_t id, const Vec3& impulsePlanet, const Vec3& 
                 parked_.end());
   if (!hasLive(vehicle)) live_.push_back(vehicle);
   return vehicle;
+}
+
+VesselSpec makeBoatSpec() {
+  VesselSpec s;
+  s.type = VesselType::Boat;
+  HullSpec& h = s.hull;
+  h.massKg = 850.0;
+  h.Ixx = 650.0; h.Iyy = 2300.0; h.Izz = 1900.0;
+  h.comLocal = { 0.0, 0.0, -0.05 };
+  h.verticesLocal = {
+    { -2.0, -0.60, -0.35 }, { -2.0, 0.60, -0.35 }, { 2.0, -0.60, -0.22 }, { 2.0, 0.60, -0.22 },
+    { -2.0, -0.80, 0.40 }, { -2.0, 0.80, 0.40 }, { 2.0, -0.80, 0.40 }, { 2.0, 0.80, 0.40 }
+  };
+  const Vec3 center{ 0.0, 0.0, 0.0 };
+  addHullQuad(h, 0, 2, 3, 1, center);  // bottom, rising toward the bow
+  addHullQuad(h, 4, 5, 7, 6, center);  // deck
+  addHullQuad(h, 0, 4, 6, 2, center);  // port side
+  addHullQuad(h, 1, 3, 7, 5, center);  // starboard side
+  addHullQuad(h, 0, 1, 5, 4, center);  // transom
+  addHullQuad(h, 2, 6, 7, 3, center);  // bow
+  h.waterDensityKgM3 = 1025.0;
+  h.pressureDragCd = 1.1;
+  h.suctionDragCd = 0.15;
+  h.skinDragCd = 0.015;
+  h.planingLiftCl = 0.70;
+  h.slammingCoeff = 0.6;
+  h.hullSpeedMps = 2.8;
+  h.waveMakingCdA = 0.25;
+  h.forwardDragCdA = 0.04;
+  h.sideDragCdA = 0.25;
+  h.linearWaterDamping = 120.0;
+  h.angularWaterDamping = 250.0;
+  s.boat.propLocal = { -1.5, 0.0, -0.40 };
+  s.boat.maxPropThrustN = 5200.0;
+  s.boat.maxRudderRad = 0.55;
+  s.boat.propWashSpeedMps = 4.5;
+  s.boat.rudderAreaM2 = 0.25;
+  s.boat.rudderClSlope = 1.5;
+  return s;
+}
+
+VesselSpec makeDisplacementBoatSpec() {
+  VesselSpec s = makeBoatSpec();
+  s.hull.massKg = 1200.0;
+  s.hull.Ixx = 950.0; s.hull.Iyy = 3200.0; s.hull.Izz = 2600.0;
+  s.hull.comLocal = { 0.0, 0.0, -0.12 };
+  s.hull.pressureDragCd = 1.25;
+  s.hull.planingLiftCl = 0.0;
+  s.hull.hullSpeedMps = 2.2;
+  s.hull.waveMakingCdA = 0.90;
+  s.boat.maxPropThrustN = 4200.0;
+  return s;
+}
+
+VesselSpec makeKayakSpec() {
+  VesselSpec s;
+  s.type = VesselType::Kayak;
+  HullSpec& h = s.hull;
+  h.massKg = 85.0;
+  h.Ixx = 12.0; h.Iyy = 130.0; h.Izz = 120.0;
+  h.comLocal = { 0.0, 0.0, -0.02 };
+  // Slender flared hull: narrow keel, wider gunwale. The ring order runs around the cross-section.
+  const double sectionY[6] = { 0.0, 0.20, 0.32, 0.0, -0.32, -0.20 };
+  const double sectionZ[6] = { -0.15, -0.08, 0.12, 0.22, 0.12, -0.08 };
+  const double stationX[5] = { -1.9, -1.0, 0.0, 1.0, 1.9 };
+  const double stationScale[5] = { 0.18, 0.78, 1.0, 0.78, 0.18 };
+  for (int st = 0; st < 5; st++) {
+    for (int j = 0; j < 6; j++) {
+      h.verticesLocal.push_back({ stationX[st], sectionY[j] * stationScale[st], sectionZ[j] * stationScale[st] });
+    }
+  }
+  for (int st = 0; st < 4; st++) {
+    for (int j = 0; j < 6; j++) {
+      const int j2 = (j + 1) % 6;
+      addHullQuad(h, uint32_t(st * 6 + j), uint32_t(st * 6 + j2), uint32_t((st + 1) * 6 + j2),
+                  uint32_t((st + 1) * 6 + j), { 0.0, 0.0, 0.02 });
+    }
+  }
+  const uint32_t capStern = uint32_t(h.verticesLocal.size());
+  h.verticesLocal.push_back({ -2.08, 0.0, 0.02 });
+  const uint32_t capBow = uint32_t(h.verticesLocal.size());
+  h.verticesLocal.push_back({ 2.08, 0.0, 0.02 });
+  for (int j = 0; j < 6; j++) {
+    const int j2 = (j + 1) % 6;
+    addHullTriangle(h, capStern, uint32_t(j), uint32_t(j2), { 0.0, 0.0, 0.02 });
+    addHullTriangle(h, capBow, uint32_t(4 * 6 + j), uint32_t(4 * 6 + j2), { 0.0, 0.0, 0.02 });
+  }
+  h.waterDensityKgM3 = 1000.0;
+  h.pressureDragCd = 0.90;
+  h.suctionDragCd = 0.15;
+  h.skinDragCd = 0.08;
+  h.planingLiftCl = 0.0;
+  h.slammingCoeff = 0.25;
+  h.forwardDragCdA = 0.08;
+  h.sideDragCdA = 0.90;  // high sideways drag makes the long hull track straight
+  h.linearWaterDamping = 60.0;
+  h.angularWaterDamping = 100.0;
+  s.kayak.bladeRestLocal = { 0.0, 0.0, -0.15 };
+  s.kayak.bladeAreaM2 = 0.06;
+  s.kayak.bladeDragCd = 1.2;
+  s.kayak.bladeSweepLengthM = 0.45;
+  s.kayak.bladeSpeedMps = 2.5;
+  s.kayak.bladeSideOffsetM = 0.42;
+  s.kayak.paddleCadenceRadPerSec = 2.4;
+  return s;
+}
+
+VesselSpec makeJetSkiSpec() {
+  VesselSpec s;
+  s.type = VesselType::JetSki;
+  HullSpec& h = s.hull;
+  h.massKg = 240.0;
+  h.Ixx = 45.0; h.Iyy = 190.0; h.Izz = 170.0;
+  h.comLocal = { 0.0, 0.0, -0.06 };
+  h.verticesLocal = {
+    { -1.2, -0.35, -0.30 }, { -1.2, 0.35, -0.30 }, { 1.2, -0.35, -0.14 }, { 1.2, 0.35, -0.14 },
+    { -1.2, -0.42, 0.25 }, { -1.2, 0.42, 0.25 }, { 1.2, -0.38, 0.20 }, { 1.2, 0.38, 0.20 }
+  };
+  const Vec3 center{ 0.0, 0.0, 0.0 };
+  addHullQuad(h, 0, 2, 3, 1, center);
+  addHullQuad(h, 4, 5, 7, 6, center);
+  addHullQuad(h, 0, 4, 6, 2, center);
+  addHullQuad(h, 1, 3, 7, 5, center);
+  addHullQuad(h, 0, 1, 5, 4, center);
+  addHullQuad(h, 2, 6, 7, 3, center);
+  h.waterDensityKgM3 = 1025.0;
+  h.pressureDragCd = 1.1;
+  h.suctionDragCd = 0.15;
+  h.skinDragCd = 0.02;
+  h.planingLiftCl = 0.85;
+  h.slammingCoeff = 0.65;
+  h.waveMakingCdA = 0.02;
+  h.forwardDragCdA = 0.03;
+  h.sideDragCdA = 0.25;
+  h.linearWaterDamping = 90.0;
+  h.angularWaterDamping = 150.0;
+  s.jetSki.intakeLocal = { -0.45, 0.0, -0.28 };
+  s.jetSki.nozzleLocal = { -1.15, 0.0, -0.32 };
+  s.jetSki.nozzleAreaM2 = 0.008;
+  s.jetSki.maxExitSpeedMps = 18.0;
+  s.jetSki.maxNozzleRad = 0.55;
+  s.jetSki.maxRiderLeanM = 0.22;
+  s.jetSki.riderLeanRate = 8.0;
+  s.jetSki.idleRpm = 1200.0;
+  s.jetSki.redlineRpm = 8500.0;
+  s.jetSki.rpmResponse = 5.0;
+  return s;
+}
+
+Vessel::Vessel(const VesselSpec& spec) { setSpec(spec); }
+
+void Vessel::rebuildHullData() {
+  hullSurfaceAreaM2_ = 0.0;
+  for (const HullTriangle& tri : spec_.hull.triangles) {
+    if (tri.a >= spec_.hull.verticesLocal.size() || tri.b >= spec_.hull.verticesLocal.size() ||
+        tri.c >= spec_.hull.verticesLocal.size()) continue;
+    const Vec3 e1 = spec_.hull.verticesLocal[tri.b] - spec_.hull.verticesLocal[tri.a];
+    const Vec3 e2 = spec_.hull.verticesLocal[tri.c] - spec_.hull.verticesLocal[tri.a];
+    hullSurfaceAreaM2_ += 0.5 * lengthOf(cross(e1, e2));
+  }
+  prevSubmergedArea_.assign(spec_.hull.triangles.size(), 0.0);
+  prevSubmergedValid_.assign(spec_.hull.triangles.size(), 0);
+}
+
+void Vessel::setSpec(const VesselSpec& spec) {
+  spec_ = spec;
+  rebuildHullData();
+  dynamicComLocal_ = spec_.hull.comLocal;
+  riderLeanLocal_ = Vec3{};
+  engineRpm_ = spec_.type == VesselType::JetSki ? std::max(1.0, spec_.jetSki.idleRpm) : 0.0;
+  jetIntakeSubmerged_ = false;
+}
+
+void Vessel::reset(const PlanetAnchor& anchor, const Quat& orientation, uint64_t id, int body) {
+  state_ = VesselState{};
+  state_.anchor.nx = finiteOr(anchor.nx, 0.0);
+  state_.anchor.ny = finiteOr(anchor.ny, 0.0);
+  state_.anchor.nz = finiteOr(anchor.nz, 1.0);
+  const Vec3 n = anchorDirection(state_.anchor);
+  state_.anchor.nx = n.x; state_.anchor.ny = n.y; state_.anchor.nz = n.z;
+  state_.anchor.height = finiteOr(anchor.height, 0.0);
+  state_.orientation = normalized(orientation);
+  lastForces_ = VesselForces{};
+  rebuildHullData();
+  dynamicComLocal_ = spec_.hull.comLocal;
+  riderLeanLocal_ = Vec3{};
+  timeSeconds_ = 0.0;
+  accumulator_ = 0.0;
+  paddlePhase_ = 1.5707963267948966;
+  engineRpm_ = spec_.type == VesselType::JetSki ? std::max(1.0, spec_.jetSki.idleRpm) : 0.0;
+  jetIntakeSubmerged_ = false;
+  id_ = id;
+  body_ = body;
+}
+
+void Vessel::setFixedStep(double seconds) {
+  if (!(std::isfinite(seconds) && seconds > 0.0)) return;
+  fixedStep_ = std::clamp(seconds, 1.0 / 240.0, 1.0 / 120.0);
+  accumulator_ = 0.0;
+}
+
+void Vessel::updateRiderLean(double steer, double dt) {
+  Vec3 target{};
+  if (spec_.type == VesselType::JetSki) {
+    // steer +1 turns left; the rider shifts the centre of mass to the left (-y).
+    target.y = -steer * std::max(0.0, spec_.jetSki.maxRiderLeanM);
+  }
+  const double rate = spec_.type == VesselType::JetSki ? std::max(0.0, spec_.jetSki.riderLeanRate) : 0.0;
+  const double blend = std::clamp(dt * rate, 0.0, 1.0);
+  riderLeanLocal_ += (target - riderLeanLocal_) * blend;
+  dynamicComLocal_ = spec_.hull.comLocal + riderLeanLocal_;
+}
+
+VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& water, double frameDt) {
+  if (!(frameDt > 0.0) || !std::isfinite(frameDt)) return lastForces_;
+  accumulator_ += std::min(frameDt, 0.25);
+  bool ran = false;
+  VesselForces forces = lastForces_;
+  int guard = 0;
+  while (accumulator_ + 1e-12 >= fixedStep_ && guard++ < 10000) {
+    forces = substep(control, water, water.localGravityMps2(state_.anchor), fixedStep_);
+    accumulator_ -= fixedStep_;
+    ran = true;
+  }
+  if (ran) lastForces_ = forces;
+  return lastForces_;
+}
+
+VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& water, double gravityMps2,
+                          double frameDt) {
+  if (!(frameDt > 0.0) || !std::isfinite(frameDt)) return lastForces_;
+  accumulator_ += std::min(frameDt, 0.25);
+  bool ran = false;
+  VesselForces forces = lastForces_;
+  int guard = 0;
+  while (accumulator_ + 1e-12 >= fixedStep_ && guard++ < 10000) {
+    forces = substep(control, water, gravityMps2, fixedStep_);
+    accumulator_ -= fixedStep_;
+    ran = true;
+  }
+  if (ran) lastForces_ = forces;
+  return lastForces_;
+}
+
+VesselForces Vessel::substep(const VesselControlInput& control, const WaterQuery& water, double dt) {
+  return substep(control, water, water.localGravityMps2(state_.anchor), dt);
+}
+
+VesselForces Vessel::substep(const VesselControlInput& control, const WaterQuery& water, double gravityMps2,
+                             double dt) {
+  if (!(dt > 0.0) || !std::isfinite(dt)) return VesselForces{};
+  const double radius = water.planetRadius();
+  if (!(radius > 0.0) || !std::isfinite(radius)) return VesselForces{};
+  if (spec_.hull.verticesLocal.empty() || spec_.hull.triangles.empty()) return VesselForces{};
+
+  VesselControlInput in = control;
+  in.throttle = std::clamp(finiteOr(in.throttle, 0.0), 0.0, 1.0);
+  in.brake = std::clamp(finiteOr(in.brake, 0.0), 0.0, 1.0);
+  in.steer = std::clamp(finiteOr(in.steer, 0.0), -1.0, 1.0);
+  const double gravity = (std::isfinite(gravityMps2) && gravityMps2 > 0.0)
+                             ? gravityMps2
+                             : (water.localGravityMps2(state_.anchor) > 0.0 ? water.localGravityMps2(state_.anchor)
+                                                                            : StandardGravityMps2);
+  updateRiderLean(in.steer, dt);
+
+  const Quat q = normalized(state_.orientation);
+  state_.orientation = q;
+  const Vec3 n = anchorDirection(state_.anchor);
+  state_.anchor.nx = n.x; state_.anchor.ny = n.y; state_.anchor.nz = n.z;
+  const double mass = std::max(0.1, spec_.hull.massKg);
+  const double rho = std::max(0.0, spec_.hull.waterDensityKgM3);
+  const Vec3 comPos = n * (radius + state_.anchor.height);
+  const Vec3 bodyFwd = rotate(q, Vec3{ 1, 0, 0 });
+  const Vec3 bodyRight = rotate(q, Vec3{ 0, 1, 0 });
+  const Vec3 worldVel = rotate(q, state_.velocityLocal);
+  const Vec3 worldOmega = rotate(q, state_.angularVelocityLocal);
+
+  VesselForces out;
+  Vec3 totalForce = n * (-mass * gravity);
+  Vec3 totalTorque{};
+  Vec3 buoyancyMoment{};
+  double totalBuoyancyMag = 0.0;
+  double totalSubmergedArea = 0.0;
+
+  auto applyHullForce = [&](const Vec3& f, const Vec3& point) {
+    totalForce += f;
+    totalTorque += cross(point - comPos, f);
+  };
+
+  WaterSample comWater;
+  const bool hasComWater = water.sampleWater(state_.anchor, timeSeconds_, comWater);
+
+  // Transform the hull vertices and sample the water depth at each vertex once per substep.
+  const size_t vertexCount = spec_.hull.verticesLocal.size();
+  std::vector<Vec3> worldVerts(vertexCount);
+  std::vector<double> vertexDepth(vertexCount, -1e9);
+  for (size_t i = 0; i < vertexCount; i++) {
+    const Vec3 relCom = spec_.hull.verticesLocal[i] - dynamicComLocal_;
+    worldVerts[i] = comPos + rotate(q, relCom);
+    const PlanetAnchor va = anchorOfPoint(worldVerts[i], radius);
+    WaterSample ws;
+    if (water.sampleWater(va, timeSeconds_, ws)) vertexDepth[i] = ws.height - va.height;
+  }
+
+  const size_t triCount = spec_.hull.triangles.size();
+  for (size_t ti = 0; ti < triCount; ti++) {
+    const HullTriangle& tri = spec_.hull.triangles[ti];
+    if (tri.a >= vertexCount || tri.b >= vertexCount || tri.c >= vertexCount) continue;
+    Vec3 p[3] = { worldVerts[tri.a], worldVerts[tri.b], worldVerts[tri.c] };
+    double d[3] = { vertexDepth[tri.a], vertexDepth[tri.b], vertexDepth[tri.c] };
+    double triSubmergedArea = 0.0;
+    bool allDry = d[0] < 0.0 && d[1] < 0.0 && d[2] < 0.0;
+
+    if (!allDry) {
+      Vec3 poly[4];
+      const int polyCount = clipTriangleBelowWater(p, d, poly);
+      for (int s = 1; s + 1 < polyCount; s++) {
+        const Vec3 a = poly[0], b = poly[s], c = poly[s + 1];
+        const Vec3 e1 = b - a, e2 = c - a;
+        const Vec3 crossE = cross(e1, e2);
+        const double twiceArea = lengthOf(crossE);
+        const double area = 0.5 * twiceArea;
+        if (area < 1e-7) continue;
+        const Vec3 normal = crossE / twiceArea;
+        const Vec3 center = (a + b + c) / 3.0;
+        const PlanetAnchor ca = anchorOfPoint(center, radius);
+        WaterSample ws;
+        if (!water.sampleWater(ca, timeSeconds_, ws)) continue;
+        const double depth = std::max(0.0, ws.height - ca.height);
+        if (depth <= 1e-9) continue;
+        const Vec3 up = anchorDirection(ca);
+        const double upProjection = std::max(0.0, -dot(normal, up));
+        const double fBuoyMag = rho * gravity * depth * area * upProjection;
+        if (fBuoyMag > 0.0) {
+          const Vec3 fBuoy = up * fBuoyMag;
+          applyHullForce(fBuoy, center);
+          buoyancyMoment += (center - comPos) * fBuoyMag;
+          totalBuoyancyMag += fBuoyMag;
+          out.buoyancyForceN += fBuoyMag;
+        }
+        triSubmergedArea += area;
+        totalSubmergedArea += area;
+
+        const Vec3 vPoint = worldVel + cross(worldOmega, center - comPos);
+        const Vec3 vRel = vPoint - ws.velocityPlanet;
+        const double speed = lengthOf(vRel);
+        if (speed > 1e-6) {
+          const double vn = dot(vRel, normal);
+          const Vec3 vTan = vRel - normal * vn;
+          const double cdNormal = vn >= 0.0 ? std::max(0.0, spec_.hull.pressureDragCd)
+                                            : std::max(0.0, spec_.hull.suctionDragCd);
+          const Vec3 fPressure = normal * (-0.5 * rho * cdNormal * area * vn * std::fabs(vn));
+          const Vec3 fViscous = vTan * (-0.5 * rho * std::max(0.0, spec_.hull.skinDragCd) * area * speed);
+          applyHullForce(fPressure + fViscous, center);
+          out.dragForceN += lengthOf(fPressure + fViscous);
+
+          const double downProjection = -dot(normal, up);
+          if (vn > 0.0 && downProjection > 0.0 && spec_.hull.planingLiftCl > 0.0) {
+            const double sinAlpha = std::clamp(vn / speed, 0.0, 1.0);
+            const double liftMag = 0.5 * rho * spec_.hull.planingLiftCl * area * speed * speed * sinAlpha;
+            if (liftMag > 0.0) {
+              applyHullForce(up * liftMag, center);
+              out.planingLiftN += liftMag;
+            }
+          }
+        }
+      }
+    }
+
+    // Wave slamming: newly wetted area moving down into the water gives an upward impulse force.
+    const double prevArea = prevSubmergedValid_[ti] ? prevSubmergedArea_[ti] : triSubmergedArea;
+    const double dAreaRate = prevSubmergedValid_[ti] ? std::max(0.0, (triSubmergedArea - prevArea) / dt) : 0.0;
+    prevSubmergedArea_[ti] = triSubmergedArea;
+    prevSubmergedValid_[ti] = 1;
+    if (dAreaRate > 1e-9) {
+      const Vec3 triCenter = (p[0] + p[1] + p[2]) / 3.0;
+      const PlanetAnchor cta = anchorOfPoint(triCenter, radius);
+      const Vec3 upTri = anchorDirection(cta);
+      const Vec3 vTri = worldVel + cross(worldOmega, triCenter - comPos);
+      const double vImpact = std::max(0.0, -dot(vTri, upTri));
+      if (vImpact > 1e-6 && spec_.hull.slammingCoeff > 0.0) {
+        const double slamMag = spec_.hull.slammingCoeff * rho * dAreaRate * vImpact;
+        applyHullForce(upTri * slamMag, triCenter);
+        out.slammingForceN += slamMag;
+      }
+    }
+  }
+
+  out.submergedAreaM2 = totalSubmergedArea;
+  out.submergedFraction = hullSurfaceAreaM2_ > 1e-12
+                              ? std::clamp(totalSubmergedArea / hullSurfaceAreaM2_, 0.0, 1.0)
+                              : 0.0;
+  const Vec3 comWaterVelocity = hasComWater ? comWater.velocityPlanet : Vec3{};
+  const Vec3 comRelVel = worldVel - comWaterVelocity;
+  const Vec3 comRelLocal = rotate(conjugate(q), comRelVel);
+
+  // Extra directional drag, hull-speed wave-making drag, water brake and damping.
+  if (totalSubmergedArea > 0.0 && out.submergedFraction > 0.0) {
+    const double frac = out.submergedFraction;
+    Vec3 fDirectional = bodyFwd * (-0.5 * rho * std::max(0.0, spec_.hull.forwardDragCdA) * frac * comRelLocal.x *
+                                   std::fabs(comRelLocal.x)) +
+                          bodyRight * (-0.5 * rho * std::max(0.0, spec_.hull.sideDragCdA) * frac * comRelLocal.y *
+                                       std::fabs(comRelLocal.y));
+    if (spec_.hull.hullSpeedMps > 1e-6 && spec_.hull.waveMakingCdA > 0.0) {
+      const double ratio = std::min(std::fabs(comRelLocal.x) / spec_.hull.hullSpeedMps, 3.0);
+      const double factor = ratio * ratio * ratio * ratio;
+      fDirectional += bodyFwd * (-0.5 * rho * spec_.hull.waveMakingCdA * frac * comRelLocal.x *
+                                 std::fabs(comRelLocal.x) * factor);
+    }
+    totalForce += fDirectional;
+    out.dragForceN += lengthOf(fDirectional);
+
+    const Vec3 fDamp = comRelVel * (-std::max(0.0, spec_.hull.linearWaterDamping) * frac);
+    const Vec3 tDamp = worldOmega * (-std::max(0.0, spec_.hull.angularWaterDamping) * frac);
+    totalForce += fDamp;
+    totalTorque += tDamp;
+    out.dragForceN += lengthOf(fDamp);
+
+    if (in.brake > 0.0) {
+      const Vec3 fBrake = worldVel * (-in.brake * mass * 1.5 * frac);
+      totalForce += fBrake;
+      out.dragForceN += lengthOf(fBrake);
+    }
+  }
+
+  if (totalBuoyancyMag > 1e-9) {
+    const Vec3 cbOffset = buoyancyMoment / totalBuoyancyMag;
+    Vec3 tangentRight = bodyRight - n * dot(bodyRight, n);
+    if (lengthOf(tangentRight) > 1e-9) tangentRight = normalized(tangentRight);
+    out.rightingArmM = dot(cbOffset, tangentRight);
+  }
+
+  // Per-craft propulsion branch.
+  auto applyPropulsion = [&](const Vec3& f, const Vec3& point) {
+    totalForce += f;
+    totalTorque += cross(point - comPos, f);
+    out.propulsionForceN += lengthOf(f);
+  };
+  if (spec_.type == VesselType::Boat) {
+    const BoatSpec& b = spec_.boat;
+    const Vec3 propRel = b.propLocal - dynamicComLocal_;
+    const Vec3 propWorld = comPos + rotate(q, propRel);
+    const PlanetAnchor propAnchor = anchorOfPoint(propWorld, radius);
+    WaterSample propWater;
+    const bool submerged = water.sampleWater(propAnchor, timeSeconds_, propWater) &&
+                           propAnchor.height <= propWater.height;
+    if (submerged) {
+      const double delta = in.steer * b.maxRudderRad;
+      // steer +1 is left: tilt thrust and the stern foil force to starboard (+y) to turn the bow left.
+      const Vec3 thrustDir = normalized(bodyFwd * std::cos(delta) + bodyRight * std::sin(delta));
+      applyPropulsion(thrustDir * (in.throttle * std::max(0.0, b.maxPropThrustN)), propWorld);
+      const Vec3 vProp = worldVel + cross(worldOmega, propWorld - comPos) - propWater.velocityPlanet;
+      const double washSpeed = dot(vProp, bodyFwd) + in.throttle * std::max(0.0, b.propWashSpeedMps);
+      const double fRudder = 0.5 * rho * std::max(0.0, b.rudderAreaM2) * b.rudderClSlope * delta * washSpeed *
+                             std::fabs(washSpeed);
+      applyPropulsion(bodyRight * fRudder, propWorld);
+    }
+  } else if (spec_.type == VesselType::Kayak) {
+    const KayakSpec& k = spec_.kayak;
+    if (in.strokeActive && in.throttle > 0.0) {
+      paddlePhase_ += std::max(0.0, k.paddleCadenceRadPerSec) * dt;
+      if (paddlePhase_ > 2.0 * 3.14159265358979323846) paddlePhase_ -= 2.0 * 3.14159265358979323846;
+      const double pulse = std::max(0.0, std::sin(paddlePhase_));
+      if (pulse > 1e-6) {
+        Vec3 bladeLocal = k.bladeRestLocal;
+        bladeLocal.x += k.bladeSweepLengthM * std::cos(paddlePhase_);
+        bladeLocal.y += in.steer * k.bladeSideOffsetM;
+        const Vec3 bladeWorld = comPos + rotate(q, bladeLocal - dynamicComLocal_);
+        const PlanetAnchor bladeAnchor = anchorOfPoint(bladeWorld, radius);
+        WaterSample bladeWater;
+        if (water.sampleWater(bladeAnchor, timeSeconds_, bladeWater) &&
+            bladeAnchor.height <= bladeWater.height) {
+          const Vec3 vBlade = worldVel + cross(worldOmega, bladeWorld - comPos) - bladeWater.velocityPlanet;
+          const Vec3 targetVel = bodyFwd * (-k.bladeSpeedMps * (0.35 + 0.65 * in.throttle) * pulse);
+          const Vec3 vSlip = targetVel - vBlade;
+          const double slipSpeed = lengthOf(vSlip);
+          if (slipSpeed > 1e-6) {
+            const Vec3 fBlade = vSlip * (-0.5 * rho * std::max(0.0, k.bladeAreaM2) *
+                                         std::max(0.0, k.bladeDragCd) * slipSpeed);
+            applyPropulsion(fBlade, bladeWorld);
+          }
+        }
+      }
+    }
+  } else {
+    const JetSkiSpec& j = spec_.jetSki;
+    const Vec3 intakeRel = j.intakeLocal - dynamicComLocal_;
+    const Vec3 intakeWorld = comPos + rotate(q, intakeRel);
+    const PlanetAnchor intakeAnchor = anchorOfPoint(intakeWorld, radius);
+    WaterSample intakeWater;
+    jetIntakeSubmerged_ = water.sampleWater(intakeAnchor, timeSeconds_, intakeWater) &&
+                          intakeAnchor.height <= intakeWater.height;
+    const double idle = std::max(1.0, j.idleRpm);
+    const double redline = std::max(idle + 1.0, j.redlineRpm);
+    double targetRpm = idle;
+    if (in.throttle > 0.01) {
+      targetRpm = jetIntakeSubmerged_ ? idle + (redline - idle) * (0.25 + 0.50 * in.throttle) : redline;
+    }
+    engineRpm_ += (targetRpm - engineRpm_) * std::clamp(dt * std::max(0.0, j.rpmResponse), 0.0, 1.0);
+    engineRpm_ = std::clamp(engineRpm_, idle, redline);
+    if (jetIntakeSubmerged_ && in.throttle > 0.01) {
+      const Vec3 nozzleRel = j.nozzleLocal - dynamicComLocal_;
+      const Vec3 nozzleWorld = comPos + rotate(q, nozzleRel);
+      const Vec3 vRel = worldVel + cross(worldOmega, nozzleWorld - comPos) - intakeWater.velocityPlanet;
+      const double v0 = std::max(0.0, dot(vRel, bodyFwd));
+      const double ve = in.throttle * std::max(0.0, j.maxExitSpeedMps);
+      const double mDot = rho * std::max(0.0, j.nozzleAreaM2) * ve;
+      const double thrust = std::max(0.0, mDot * (ve - v0));
+      const double delta = in.steer * j.maxNozzleRad;
+      const Vec3 jetDir = normalized(bodyFwd * std::cos(delta) + bodyRight * std::sin(delta));
+      if (thrust > 0.0) applyPropulsion(jetDir * thrust, nozzleWorld);
+    }
+  }
+
+  // Integrate the rigid hull in body-local linear and angular coordinates.
+  const Vec3 forceBody = rotate(conjugate(q), totalForce);
+  const Vec3 torqueBody = rotate(conjugate(q), totalTorque);
+  const Vec3 oldOmega = state_.angularVelocityLocal;
+  const double Ixx = std::max(1e-6, spec_.hull.Ixx);
+  const double Iyy = std::max(1e-6, spec_.hull.Iyy);
+  const double Izz = std::max(1e-6, spec_.hull.Izz);
+  const Vec3 omegaDot{
+    (torqueBody.x - (Izz - Iyy) * oldOmega.y * oldOmega.z) / Ixx,
+    (torqueBody.y - (Ixx - Izz) * oldOmega.z * oldOmega.x) / Iyy,
+    (torqueBody.z - (Iyy - Ixx) * oldOmega.x * oldOmega.y) / Izz
+  };
+  const Vec3 newOmega = oldOmega + omegaDot * dt;
+  const Vec3 newVelocity = state_.velocityLocal + forceBody * (dt / mass);
+  const Vec3 omegaMid = (oldOmega + newOmega) * 0.5;
+  const Quat omegaQ{ 0.0, omegaMid.x, omegaMid.y, omegaMid.z };
+  const Quat qDot = multiply(q, omegaQ);
+  const Quat newQ = normalized(Quat{ q.w + 0.5 * qDot.w * dt, q.x + 0.5 * qDot.x * dt,
+                                     q.y + 0.5 * qDot.y * dt, q.z + 0.5 * qDot.z * dt });
+  const Vec3 newWorldVelocity = rotate(newQ, newVelocity);
+  const Vec3 newPos = comPos + newWorldVelocity * dt;
+  const double newRadius = lengthOf(newPos);
+  if (newRadius > 1e-9) {
+    const Vec3 newN = newPos / newRadius;
+    state_.anchor.nx = newN.x;
+    state_.anchor.ny = newN.y;
+    state_.anchor.nz = newN.z;
+    state_.anchor.height = newRadius - radius;
+  }
+  state_.orientation = newQ;
+  state_.velocityLocal = newVelocity;
+  state_.angularVelocityLocal = newOmega;
+  timeSeconds_ += dt;
+
+  const TangentFrame frame = tangentFrame(state_.anchor, state_.orientation);
+  out.forcePlanet = totalForce;
+  out.torquePlanet = totalTorque;
+  out.forceLocal = Vec3{ dot(totalForce, frame.forward), dot(totalForce, frame.right), dot(totalForce, frame.up) };
+  out.torqueLocal = Vec3{ dot(totalTorque, frame.forward), dot(totalTorque, frame.right), dot(totalTorque, frame.up) };
+  lastForces_ = out;
+  return lastForces_;
 }
 
 double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,
