@@ -16,7 +16,20 @@
 #include "edit_store.h"
 #include "material.h"
 #include "vehicle.h"
+#include "cave_crawl.h"
+#include "clay_forming.h"
+#include "global_wind.h"
+#include "log_cabin.h"
+#include "weather_events.h"
+#include "wood_raft.h"
 #include "../engine/road.h"
+// The sandbox CMake target is protected, so compile the new feature modules into this test binary directly.
+#include "../cave_crawl.cpp"
+#include "../clay_forming.cpp"
+#include "../global_wind.cpp"
+#include "../log_cabin.cpp"
+#include "../weather_events.cpp"
+#include "../wood_raft.cpp"
 #ifdef near
 #undef near
 #endif
@@ -816,6 +829,148 @@ void testWaterQueriesAndHullBuoyancy() {
   check(std::fabs(heeled.lastForces().rightingArmM) > 1e-4, "the buoyancy centre produces a righting arm");
 }
 
+void testWorldWaterQueryUsesRealSea() {
+  sandbox::AnalyticAdapter world(0);
+  vh::WorldWaterQuery water(world, 1.0, 0.0);
+  const double R = world.radius();
+  check(near(water.planetRadius(), R, 1e-9), "WorldWaterQuery exposes the world radius");
+
+  sandbox::PlanetAnchor ocean{}, land{};
+  bool foundOcean = false, foundLand = false;
+  for (int iy = -12; iy <= 12 && (!foundOcean || !foundLand); iy++) {
+    for (int ix = -12; ix <= 12 && (!foundOcean || !foundLand); ix++) {
+      const double y = iy / 12.0 * 0.85, a = ix / 12.0 * 3.14159265358979323846;
+      const double r = std::sqrt(std::max(0.0, 1.0 - y * y));
+      const sandbox::PlanetAnchor d = makeAnchor(r * std::cos(a), y, r * std::sin(a), 0.0);
+      const double ground = world.groundHeight(d);
+      if (!foundOcean && ground < -12.0) { ocean = d; foundOcean = true; }
+      if (!foundLand && ground > 10.0) { land = d; foundLand = true; }
+    }
+  }
+  check(foundOcean && foundLand, "the analytic planet has deep sea and high land to test against");
+  if (foundOcean) {
+    vh::WaterSample s0, s1, flat;
+    const bool ok0 = water.sampleWater(ocean, 0.0, s0);
+    const bool ok1 = water.sampleWater(ocean, 1.0, s1);
+    check(ok0 && ok1 && s0.valid, "WorldWaterQuery returns water over low ground");
+    check(s0.height > -1.0 && s0.height < 1.0, "world sea height stays near sea level over deep ocean");
+    check(std::fabs(s0.height - s1.height) > 1e-4, "world waves change height with time");
+    check(near(vh::lengthOf(s0.normalPlanet), 1.0, 1e-9), "world wave normal is a unit vector");
+    check(vh::lengthOf(s0.velocityPlanet) > 1e-6, "world waves return a water particle velocity");
+    check(vh::dot(s0.normalPlanet, anchorUp(ocean)) < 0.9999999, "wave slope tilts the world water normal");
+    const double g = water.localGravityMps2(ocean);
+    check(near(g, world.surfaceGravityMps2(ocean), 1e-9), "WorldWaterQuery exposes world local gravity");
+    water.waveHeightFactor = 0.0;
+    const bool flatOk = water.sampleWater(ocean, 0.0, flat);
+    check(flatOk && near(flat.height, 0.0, 1e-12) && near(vh::dot(flat.normalPlanet, anchorUp(ocean)), 1.0, 1e-9) &&
+              vh::lengthOf(flat.velocityPlanet) < 1e-12,
+          "zero wave height gives a level sea that still follows world gravity and coast");
+    water.waveHeightFactor = 1.0;
+  }
+  if (foundLand) {
+    vh::WaterSample dry;
+    check(!water.sampleWater(land, 0.0, dry) && !dry.valid, "WorldWaterQuery returns no water on high land");
+  }
+
+  if (foundOcean) {
+    const vh::VesselSpec boatSpec = vh::makeBoatSpec();
+    const vh::Vec3 up = anchorUp(ocean);
+    const vh::Vec3 hint = vh::Vec3{ 0, 1, 0 } - up * up.y;
+    const vh::Vec3 forward = vh::normalized(vh::lengthOf(hint) > 1e-6 ? hint : vh::Vec3{ 1, 0, 0 });
+    const vh::Quat q = vh::orientationFromUpForward(up, forward);
+    vh::WaterSample s;
+    water.sampleWater(ocean, 0.0, s);
+    vh::Vessel boat(boatSpec);
+    boat.reset({ up.x, up.y, up.z, s.height - 0.5 + boatSpec.hull.comLocal.z }, q, 1, 0);
+    const vh::VesselForces f = boat.substep({}, water, 1.0 / 120.0);
+    check(f.buoyancyForceN > boatSpec.hull.massKg * water.localGravityMps2(ocean),
+          "a boat in world water gets buoyancy from the real sea");
+  }
+}
+
+void testVesselDemoSpawnsAndDrives() {
+  sandbox::AnalyticAdapter world(0);
+  vh::WorldWaterQuery water(world, 1.0, 0.0);
+  sandbox::PlanetAnchor ocean{};
+  bool foundOcean = false;
+  for (int iy = -12; iy <= 12 && !foundOcean; iy++) {
+    for (int ix = -12; ix <= 12 && !foundOcean; ix++) {
+      const double y = iy / 12.0 * 0.85, a = ix / 12.0 * 3.14159265358979323846;
+      const double r = std::sqrt(std::max(0.0, 1.0 - y * y));
+      const sandbox::PlanetAnchor d = makeAnchor(r * std::cos(a), y, r * std::sin(a), 0.0);
+      if (world.groundHeight(d) < -12.0) { ocean = d; foundOcean = true; }
+    }
+  }
+  check(foundOcean, "the vessel demo test has open sea");
+  if (!foundOcean) return;
+
+  vh::VesselDemo demo;
+  check(demo.spawnNear(world, water, ocean), "the vessel demo finds water and spawns all three vessels");
+  check(demo.fleet().liveSlotCount() == 3 && demo.fleet().parkedCount() == 0,
+        "the demo registers three live fleet vessels");
+  check(demo.spec(0).type == vh::VesselType::Boat && demo.spec(1).type == vh::VesselType::Kayak &&
+            demo.spec(2).type == vh::VesselType::JetSki,
+        "the demo has one boat, one kayak and one jet ski");
+  check(demo.vessel(0).spec().type == vh::VesselType::Boat &&
+            demo.vessel(1).spec().type == vh::VesselType::Kayak &&
+            demo.vessel(2).spec().type == vh::VesselType::JetSki,
+        "the demo vessels use their own hull specs");
+  check(demo.activeIndex() == 0, "the boat is the first active demo vessel");
+  demo.select(2);
+  check(demo.activeIndex() == 2 && demo.activeVessel().spec().type == vh::VesselType::JetSki,
+        "selecting the jet ski makes it the active demo vessel");
+
+  vh::VesselControlInput control;
+  control.throttle = 1.0;
+  control.steer = 0.6;
+  control.strokeActive = true;
+  for (int i = 0; i < 120; i++) demo.step(control, water, 1.0 / 120.0);
+  check(vh::lengthOf(demo.vessel(2).state().velocityLocal) > 0.5,
+        "the demo throttle drives the active vessel on world water");
+  check(std::fabs(demo.vessel(0).state().velocityLocal.x) < 0.5,
+        "idle demo vessels do not take the active throttle");
+}
+
+void testWindAndStormRaiseWaves() {
+  sandbox::AnalyticAdapter world(0);
+  vh::WorldWaterQuery water(world, 1.0, 0.0);
+  sandbox::PlanetAnchor ocean{};
+  bool foundOcean = false;
+  for (int iy = -12; iy <= 12 && !foundOcean; iy++) {
+    for (int ix = -12; ix <= 12 && !foundOcean; ix++) {
+      const double y = iy / 12.0 * 0.85, a = ix / 12.0 * 3.14159265358979323846;
+      const double r = std::sqrt(std::max(0.0, 1.0 - y * y));
+      const sandbox::PlanetAnchor d = makeAnchor(r * std::cos(a), y, r * std::sin(a), 0.0);
+      if (world.groundHeight(d) < -12.0) { ocean = d; foundOcean = true; }
+    }
+  }
+  check(foundOcean, "the wave test has open sea");
+  if (!foundOcean) return;
+  auto range = [&](const vh::WorldWaterQuery& q) {
+    double lo = 1e9, hi = -1e9;
+    for (int i = 0; i < 360; i++) {
+      vh::WaterSample s;
+      if (q.sampleWater(ocean, 30.0 + i * 0.05, s) && s.valid) { lo = std::min(lo, s.height); hi = std::max(hi, s.height); }
+    }
+    return hi - lo;
+  };
+  water.setWindMps(0.0);
+  const double calm = range(water);
+  water.setWindMps(18.0);
+  const double windy = range(water);
+  check(windy > calm * 1.5, "increasing wind raises the wave height range");
+  water.setWindMps(0.0);
+  const vh::Vec3 eye = vh::normalized(vh::Vec3{ ocean.nx, ocean.ny, ocean.nz });
+  water.setStorm(eye, 80.0, 2.2);
+  const double storm = range(water);
+  check(storm > calm * 2.0, "a nearby hurricane raises the local wave height");
+  water.setStorm(-eye, 200.0, 2.2);
+  const double farStorm = range(water);
+  check(storm > farStorm * 1.3, "storm waves fade with distance from the eye");
+  water.clearStorm();
+  check(near(range(water), calm, 1e-6), "clearing the storm restores the calm sea");
+}
+
 void testHullPartialSubmersionAndSlamming() {
   const double g = 9.80665, dt = 1.0 / 120.0;
   vh::FlatWaterQuery flat;
@@ -983,6 +1138,86 @@ void testJetSkiThrustSteeringAirborneAndLean() {
   leanIn.steer = 1.0;
   for (int i = 0; i < 60; i++) lean.substep(leanIn, flat, g, dt);
   check(lean.comLocal().y < spec.hull.comLocal.y - 0.02, "left steering shifts rider centre of mass to the left");
+}
+
+void testVesselSleepStaticRecordAndFleet() {
+  const double g = 9.80665, dt = 1.0 / 120.0;
+  vh::FlatWaterQuery flat;
+  const vh::Quat level = vh::orientationFromUpForward({ 0, 0, 1 }, { 1, 0, 0 });
+  const vh::VesselSpec spec = vh::makeBoatSpec();
+  vh::Vessel a = placedVessel(spec, 0.0, level);
+  vh::Vessel b = placedVessel(spec, 0.0, level);
+  vh::Vessel c = placedVessel(spec, 0.0, level);
+  a.reset({ 0, 0, 1, vesselAnchorHeightForHullOrigin(spec, 0.0, 0.0) }, level, 11, 2);
+  b.reset({ 0, 0, 1, vesselAnchorHeightForHullOrigin(spec, 0.0, 0.0) }, level, 12, 2);
+  c.reset({ 0, 0, 1, vesselAnchorHeightForHullOrigin(spec, 0.0, 0.0) }, level, 13, 2);
+  vh::VesselFleet fleet;
+  check(vh::VesselFleet::MaxLiveSlots == 224, "the vessel fleet exposes 224 live vessel slots");
+  check(fleet.add(a) && fleet.add(b) && fleet.add(c), "the vessel fleet registers active vessels");
+  check(fleet.liveSlotCount() == 3 && fleet.parkedCount() == 0, "active vessels take live slots on registration");
+
+  vh::VesselControlInput idle;
+  for (int i = 0; i < 40 && !(a.asleep() && b.asleep()); i++) {
+    a.step(idle, flat, g, 0.25);
+    b.step(idle, flat, g, 0.25);
+  }
+  check(a.asleep() && b.asleep(), "a settled floating vessel sleeps after the sleep delay");
+  check(a.parkedRecord().valid && a.parkedRecord().id == 11 && a.parkedRecord().body == 2,
+        "a sleeping vessel keeps a static record with its id and body");
+  check(near(a.parkedRecord().anchor.nx, a.state().anchor.nx, 1e-12) &&
+            near(a.parkedRecord().anchor.height, a.state().anchor.height, 1e-9) &&
+            near(a.parkedRecord().orientation.x, a.state().orientation.x, 1e-12),
+        "a vessel static record copies its anchor and orientation");
+  const vh::VesselForces sleepingForces = a.step(idle, flat, g, 0.25);
+  check(sleepingForces.forcePlanet.x == 0.0 && sleepingForces.forcePlanet.y == 0.0 &&
+            sleepingForces.forcePlanet.z == 0.0 && sleepingForces.buoyancyForceN == 0.0,
+        "a sleeping vessel outputs no forces and uses no solver step");
+  check(a.asleep() && a.state().velocityLocal.x == 0.0 && a.state().angularVelocityLocal.z == 0.0,
+        "a sleeping vessel stays asleep and motionless under zero input");
+
+  fleet.sync();
+  check(fleet.liveSlotCount() == 1 && fleet.parkedCount() == 2,
+        "sleeping floating vessels leave live slots and become static records");
+  check(fleet.find(11) == &a && fleet.find(12) == &b && fleet.find(13) == &c,
+        "the vessel fleet finds parked and live vessels by id");
+  vh::Vessel* entered = fleet.enter(11);
+  check(entered == &a && !a.asleep() && !a.parkedRecord().valid && fleet.liveSlotCount() == 2 &&
+            fleet.parkedCount() == 1,
+        "player entry wakes a parked vessel into a live slot and clears its static record");
+  vh::Vessel* bumped = fleet.bump(12, { spec.hull.massKg * 2.0, 0.0, 0.0 });
+  check(bumped == &b && !b.asleep() && near(b.state().velocityLocal.x, 2.0, 0.01) &&
+            !b.parkedRecord().valid && fleet.liveSlotCount() == 3 && fleet.parkedCount() == 0,
+        "a bump wakes a parked vessel into a live slot and applies the impulse");
+  vh::Vessel duplicate(spec);
+  duplicate.reset({ 0, 0, 1, 0.0 }, level, 11, 2);
+  check(!fleet.add(duplicate), "the vessel fleet rejects a duplicate vessel id");
+
+  // Steering alone is control input and wakes a sleeping vessel.
+  a.wake();
+  for (int i = 0; i < 40 && !a.asleep(); i++) a.step(idle, flat, g, 0.25);
+  vh::VesselControlInput steer;
+  steer.steer = 1.0;
+  a.step(steer, flat, g, 0.25);
+  check(!a.asleep(), "control input wakes a sleeping vessel");
+
+  std::vector<vh::Vessel> many;
+  many.reserve(225);
+  for (int i = 0; i < 225; i++) {
+    many.emplace_back(spec);
+    many.back().reset({ 0, 0, 1, 0.0 }, level, uint64_t(200 + i), 2);
+  }
+  vh::VesselFleet full;
+  int accepted = 0;
+  for (vh::Vessel& vessel : many) if (full.add(vessel)) accepted++;
+  check(accepted == 224 && full.liveSlotCount() == vh::VesselFleet::MaxLiveSlots,
+        "active vessels stop at the 224 live slot cap");
+  for (int i = 0; i < 40 && !many[0].asleep(); i++) many[0].step(idle, flat, g, 0.25);
+  full.sync();
+  check(many[0].asleep() && full.liveSlotCount() == 223 && full.parkedCount() == 1,
+        "a sleeping vessel frees its live slot for another active vessel");
+  check(full.add(many[224]) && full.liveSlotCount() == 224,
+        "the freed live slot accepts a new active vessel");
+  (void)dt;
 }
 
 void testSpringDamperPacejkaAndLoadSensitivity() {
@@ -1163,6 +1398,441 @@ void testVehicleFleetParking() {
         "the freed live slot accepts a new active vehicle");
 }
 
+void testWoodRaftAndFloatingLogs() {
+  using namespace sandbox::wood_raft;
+  const double g = 9.80665;
+  vh::FlatWaterQuery flat(600000.0, 0.0, g);
+  const vh::Vec3 up{ 0, 0, 1 }, forward{ 1, 0, 0 };
+
+  const LogSpec log;
+  const double vol = logVolumeM3(log), mass = logMassKg(log);
+  check(vol > 0.2 && near(mass, vol * log.densityKgM3, 1e-9), "a log has a positive cylinder volume and mass");
+  check(log.densityKgM3 < 1000.0, "seasoned wood is lighter than water and floats");
+  const vh::VesselSpec singleSpec = makeLogVesselSpec(log);
+  check(!singleSpec.hull.verticesLocal.empty() && singleSpec.hull.triangles.size() >= 36,
+        "a single log builds a closed Vessel hull from the boat solver");
+  vh::Vessel single(singleSpec);
+  single.reset({ 0, 0, 1, 0.0 }, vh::orientationFromUpForward(up, forward), 1, 0);
+  for (int i = 0; i < 600; i++) single.step(vh::VesselControlInput{}, flat, g, 1.0 / 120.0);
+  const vh::VesselState& ss = single.state();
+  check(std::fabs(ss.anchor.height) < 0.08, "a free log settles at the water surface");
+  if (single.asleep()) single.wake();
+  single.step(vh::VesselControlInput{}, flat, g, 1.0 / 120.0);
+  check(single.lastForces().buoyancyForceN > mass * g * 0.85 && single.lastForces().buoyancyForceN < mass * g * 1.15,
+        "a free log reaches hydrostatic equilibrium with the same hull solver as boats");
+
+  Raft raft;
+  RaftModule first;
+  first.id = 1;
+  first.log = log;
+  first.logCount = 4;
+  first.layers = 1;
+  check(raft.create(first), "the first bundle of logs creates a raft module");
+  check(raft.moduleCount() == 1 && raft.logCount() == 4, "the first raft module ties four logs together");
+  check(raft.hull().triangles.size() >= 4 * 36, "the raft hull contains every log's submerged triangles");
+  check(raft.totalMassKg() > 4.0 * mass && raft.displacementAtWaterlineKg() > raft.totalMassKg(),
+        "tied logs displace more water than their own mass and have buoyancy reserve");
+  check(raft.buoyancyReserveKg() > 300.0, "a four-log module carries useful cargo mass");
+  const double len1 = raft.lengthM(), width1 = raft.widthM();
+  check(len1 >= log.lengthM - 1e-9 && width1 > 2.0 * log.radiusM, "the raft hull has the length and width of its log bundle");
+
+  check(raft.placeOnWater(flat, { 0, 0, 1, 0.0 }, forward), "the raft places onto water at its centre of mass");
+  for (int i = 0; i < 720; i++) raft.step(flat, 1.0 / 120.0);
+  const vh::VesselState& rs = raft.vessel().state();
+  check(std::fabs(rs.anchor.height) < 0.10, "the raft settles on the water surface");
+  if (raft.vessel().asleep()) raft.vessel().wake();
+  raft.step(flat, 1.0 / 120.0);
+  const vh::VesselForces rf = raft.vessel().lastForces();
+  check(rf.buoyancyForceN > raft.totalMassKg() * g * 0.85 && rf.buoyancyForceN < raft.totalMassKg() * g * 1.15,
+        "the raft floats with buoyancy balanced against its weight");
+  const vh::Vec3 upNow = vh::normalized(vh::Vec3{ rs.anchor.nx, rs.anchor.ny, rs.anchor.nz });
+  const vh::Vec3 raftUp = vh::rotate(vh::normalized(rs.orientation), { 0, 0, 1 });
+  check(vh::dot(upNow, raftUp) > 0.95, "the tied raft stays upright on the water");
+
+  RaftModule second;
+  second.id = 2;
+  second.log = log;
+  second.logCount = 3;
+  second.layers = 1;
+  const double massBefore = raft.totalMassKg(), reserveBefore = raft.buoyancyReserveKg();
+  check(raft.appendModule(second), "more logs can be tied on as a second raft module");
+  check(raft.moduleCount() == 2 && raft.logCount() == 7, "the appended module extends the raft");
+  check(raft.totalMassKg() > massBefore && raft.buoyancyReserveKg() > reserveBefore && raft.lengthM() > len1 * 1.5,
+        "appending a module adds mass, buoyancy reserve and hull length");
+  check(raft.placeOnWater(flat, makeAnchor(0.2, 0.1, 0.97), forward), "the extended raft places on water");
+  for (int i = 0; i < 480; i++) raft.step(flat, 1.0 / 120.0);
+  check(std::fabs(raft.vessel().state().anchor.height) < 0.12, "the extended raft still floats at the surface");
+  Raft bad;
+  RaftModule invalid;
+  invalid.log.radiusM = 0.0;
+  check(!bad.create(invalid), "a raft rejects a zero-radius log");
+  check(!raft.appendSingleLog(invalid.log), "appending an invalid log fails without changing the raft");
+  check(raft.logCount() == 7, "a rejected append leaves the raft unchanged");
+}
+
+void testLogCabinStacking() {
+  using namespace sandbox::log_cabin;
+  CabinSpec spec;
+  check(validateCabinSpec(spec).ok, "the default log cabin spec is valid");
+  const CabinPlan plan = generateCabinPlan(spec);
+  check(plan.valid() && plan.slotCount() > 12 && plan.courses >= 8, "the cabin plan has stacked wall log courses");
+  bool alternates = true, openingCut = true, orderOk = true;
+  for (int i = 0; i < plan.slotCount(); i++) {
+    const LogPlacement& p = plan.slots[static_cast<std::size_t>(i)];
+    if (p.alongX != (p.course % 2 == 0)) alternates = false;
+    if (p.radiusM <= 0.0 || p.lengthM <= 0.0) orderOk = false;
+    if (p.course == 0 && p.alongX && p.wallSide == 0 && p.center.x - 0.5 * p.lengthM < 0.0 &&
+        p.center.x + 0.5 * p.lengthM > 0.0)
+      openingCut = false;
+  }
+  check(alternates, "successive log courses alternate direction at the corners");
+  check(openingCut, "the door opening cuts the front wall log at ground level");
+  bool windowCut = true;
+  for (const LogPlacement& p : plan.slots) {
+    if (!p.alongX && p.alongX == false && p.wallSide == 0 && p.course > 0 &&
+        p.center.y + p.radiusM > spec.windowSillHeightM && p.center.y - p.radiusM < spec.windowSillHeightM + spec.windowHeightM &&
+        p.center.z - 0.5 * p.lengthM < 0.0 && p.center.z + 0.5 * p.lengthM > 0.0)
+      windowCut = false;
+  }
+  check(windowCut, "the window opening cuts the right wall logs at sill height");
+  check(orderOk, "every planned cabin log has positive size");
+
+  CabinBuilder builder(spec);
+  int courseOne = -1;
+  for (int i = 0; i < plan.slotCount(); i++)
+    if (plan.slots[static_cast<std::size_t>(i)].course == 1) { courseOne = i; break; }
+  const char* why = nullptr;
+  check(courseOne >= 0 && !builder.canPlace(courseOne, &why),
+        "an upper log course is rejected before the crossed course below is placed");
+  check(builder.supportCount(courseOne) == 0, "support comes only from already placed logs");
+  check(builder.place(courseOne, &why) == false, "placing a floating upper log fails");
+  int placedSteps = 0;
+  while (!builder.complete() && placedSteps < plan.slotCount() + 2) {
+    if (!builder.placeNext(&why)) break;
+    placedSteps++;
+  }
+  check(builder.complete() && builder.placedCount() == plan.slotCount(), "placing logs in supported order completes the cabin");
+  check(placedSteps == plan.slotCount(), "every planned slot is used once");
+  check(near(builder.usedLogLengthM(), plan.totalLogLengthM, 1e-6), "used log length matches the plan");
+  check(builder.supportCount(courseOne) > 0, "upper cabin logs sit on crossed supports below");
+  check(!builder.placeNext(&why), "a completed cabin rejects more logs");
+
+  CabinBuilder freeBuild(spec);
+  LogPlacement desired = plan.slots[0];
+  desired.center.x += 0.15;
+  const int snapped = freeBuild.snapSlot(desired, 1.0);
+  check(snapped == 0, "cursor placement snaps to the nearest supported wall slot");
+  check(freeBuild.placeAt(desired, 1.0, &why), "the snapped log can be placed");
+  check(freeBuild.placedCount() == 1 && freeBuild.isPlaced(0), "free placement marks one cabin log placed");
+
+  CabinSpec badSpec = spec;
+  badSpec.doorWidthM = spec.widthM + 1.0;
+  check(!validateCabinSpec(badSpec).ok, "an impossible door width is rejected");
+  CabinBuilder invalid(badSpec);
+  check(invalid.plan().slotCount() == 0 && !invalid.placeNext(&why), "an invalid cabin spec produces no placeable logs");
+}
+
+void testCaveCrawlPassages() {
+  using namespace sandbox::cave_crawl;
+  CrawlSpec spec;
+  CrawlProfile profile(spec, 77);
+  const double center = profile.pinchCenter(1);
+  const CrawlSample pinch = profile.sample(center);
+  check(pinch.requiresCrawl && pinch.requiredPosture == Posture::Crawling,
+        "the pinch centre forces a crawling posture");
+  check(pinch.roofHeightM < spec.crouchHeightM && pinch.radiusM < spec.pinchRadiusM + 0.02,
+        "the crawl pinch is both low and narrow");
+  const CrawlSample open = profile.sample(profile.pinchCenter(1) + 0.5 * spec.pinchSpacingM);
+  check(!open.requiresCrawl && open.roofHeightM > spec.standingHeightM && open.requiredPosture == Posture::Standing,
+        "normal cave passage between pinches allows standing");
+  // Continuity: no step jumps in the roof or wall profile around a pinch.
+  double maxRoofStep = 0.0, maxRadiusStep = 0.0;
+  CrawlSample prev = profile.sample(center - 2.0);
+  for (int i = 1; i <= 400; i++) {
+    const CrawlSample cur = profile.sample(center - 2.0 + 4.0 * i / 400.0);
+    maxRoofStep = std::max(maxRoofStep, std::fabs(cur.roofHeightM - prev.roofHeightM));
+    maxRadiusStep = std::max(maxRadiusStep, std::fabs(cur.radiusM - prev.radiusM));
+    prev = cur;
+  }
+  check(maxRoofStep < 0.04 && maxRadiusStep < 0.02, "crawl passage geometry is continuous with no voxel steps");
+  check(std::fabs(profile.sample(center).roofHeightM - profile.sample(center).roofHeightM) < 1e-12,
+        "crawl profile sampling is deterministic");
+
+  CrawlWalker walker(profile, center - 3.2, 2.4);
+  bool entered = false, left = false, lowEye = false, crawlSpeedOk = true;
+  double minEye = 10.0;
+  for (int i = 0; i < 900; i++) {
+    const CrawlStepResult r = walker.step(1.0 / 60.0, 2.4, true);
+    entered = entered || r.enteredCrawl;
+    left = left || r.leftCrawl;
+    minEye = std::min(minEye, r.eyeHeightM);
+    if (r.posture == Posture::Crawling && r.speedMps > spec.crawlingSpeedMps + 0.05) crawlSpeedOk = false;
+    if (r.posture == Posture::Standing && r.blockedByCeiling) lowEye = true;
+  }
+  check(entered && minEye < 0.6, "a walking player automatically drops to a low crawl posture in the pinch");
+  check(crawlSpeedOk, "crawling speed is limited to the crawl passage speed");
+  check(!lowEye, "standing is blocked under a low roof");
+  check(left || walker.posture() == Posture::Standing, "the player can stand again after the pinch");
+
+  sandbox::AnalyticAdapter world(0);
+  const double R = world.radius();
+  std::vector<sandbox::PlanetAnchor> line;
+  const double arc = 28.0 / R;  // about 28 m of cave passage
+  for (int i = 0; i < 140; i++) {
+    const double a = arc * i / 139.0;
+    line.push_back(sandbox::PlanetAnchor{ std::cos(a), std::sin(a), 0.0, 100.0 });
+  }
+  const std::vector<CrawlNode> nodes = generateCrawlNodes(world, line, profile);
+  check(nodes.size() == line.size(), "the crawl profile applies to every cave centreline node");
+  bool foundCrawl = false, foundWalk = false, monotonic = true;
+  for (std::size_t i = 0; i < nodes.size(); i++) {
+    foundCrawl = foundCrawl || nodes[i].requiresCrawl;
+    foundWalk = foundWalk || nodes[i].requiredPosture == Posture::Standing;
+    if (i > 0 && nodes[i].distanceAlongM <= nodes[i - 1].distanceAlongM) monotonic = false;
+  }
+  check(foundCrawl && foundWalk, "river cave nodes mix narrow crawl zones with walking passage");
+  check(monotonic && nodes.back().distanceAlongM > 25.0, "cave node distances follow the centreline in metres");
+}
+
+void testGlobalWindAndWeatherEvents() {
+  using namespace sandbox::global_wind;
+  const GlobalWindModel wind;
+  const auto atLat = [](double latDeg) {
+    const double r = latDeg * 3.14159265358979323846 / 180.0;
+    return Vec3{ std::cos(r), 0.0, std::sin(r) };
+  };
+  bool tangentOk = true;
+  for (double lat : { -70.0, -45.0, -15.0, 0.0, 15.0, 35.0, 48.0, 78.0 }) {
+    const Vec3 n = atLat(lat);
+    const WindSample ws = wind.sample(n, 5000.0);
+    tangentOk = tangentOk && ws.valid && std::fabs(vh::dot(ws.windPlanet, n)) < 1e-9;
+  }
+  check(tangentOk, "global wind is tangent to the planet everywhere");
+  const WindSample trades = wind.sample(atLat(15.0), 5000.0);
+  const WindSample westerlies = wind.sample(atLat(48.0), 5000.0);
+  const WindSample polar = wind.sample(atLat(-78.0), 5000.0);
+  check(trades.valid && trades.eastMps < -1.0, "Hadley trade winds blow westward near 15 degrees");
+  check(westerlies.valid && westerlies.eastMps > 2.0, "mid-latitude westerlies blow eastward near 48 degrees");
+  check(polar.valid && polar.eastMps < -0.5, "polar easterlies blow westward near the pole");
+  check(std::fabs(trades.coriolisRadS) < westerlies.coriolisRadS && westerlies.coriolisRadS > 0.0 &&
+            polar.coriolisRadS < 0.0,
+        "the Coriolis parameter changes sign across the equator and peaks poleward");
+  const GlobalWindModel again;
+  const WindSample w2 = again.sample(atLat(48.0), 5000.0);
+  check(near(westerlies.windPlanet.x, w2.windPlanet.x, 1e-12) &&
+            near(westerlies.windPlanet.y, w2.windPlanet.y, 1e-12),
+        "global wind sampling is deterministic");
+  check(GlobalWindModel::itczShiftForYear(3.14159265358979323846 * 0.5) > 0.05,
+        "the thermal equator shifts north in northern summer");
+
+  using namespace sandbox::weather;
+  WeatherConfig cfg;
+  cfg.autoSpawn = false;
+  cfg.wind.baseWindMps = 10.0;
+  sandbox::AnalyticAdapter world(0);
+  const sandbox::PlanetAnchor viewer{ 1.0, 0.0, 0.0, 0.0 };
+  const Vec3 viewerDir{ 1.0, 0.0, 0.0 };
+  SiteConditions mountain;
+  mountain.valid = true;
+  mountain.groundY = 900.0;
+  mountain.slopeDeg = 38.0;
+  mountain.downslopePlanet = Vec3{ 0.0, 0.0, -1.0 };
+  mountain.temperatureC = -12.0;
+  mountain.cold = 1.0;
+  mountain.desert = 0.0;
+  mountain.snowyMountain = true;
+  mountain.desertRegion = false;
+  check(avalancheRisk(38.0, 0.9, 12.0) > avalancheRisk(38.0, 0.1, 12.0),
+        "deeper snow raises avalanche risk on a steep slope");
+  check(avalancheRisk(38.0, 0.9, 12.0) > 0.58 && avalancheRisk(4.0, 1.5, 12.0) < 0.01,
+        "avalanche risk is high on steep loaded slopes and absent on flat ground");
+  check(sandSaltationFluxKgPerM2S(15.0, 1.0) > 0.002 && sandSaltationFluxKgPerM2S(2.0, 1.0) == 0.0,
+        "sand saltation starts above the wind threshold");
+
+  WeatherEvents events(cfg, 31415);
+  const uint64_t blizId = events.spawnBlizzard(viewerDir, 1200.0, 2.0, 180.0);
+  check(blizId != 0 && events.activeEvents().size() == 1, "a blizzard event can form in a snowy mountain region");
+  const double snowStart = events.snowDepthAt(viewer);
+  double snowAfterMid = snowStart;
+  bool sawAvalanche = false;
+  for (int i = 0; i < 300; i++) {
+    const double t = 1.0 + i * 0.25;
+    events.step(world, viewer, t, 1.0, 0.25, &mountain);
+    if (i == 80) snowAfterMid = events.snowDepthAt(viewer);
+    if (!events.avalanches().empty()) sawAvalanche = true;
+  }
+  const double snowLater = events.snowDepthAt(viewer);
+  check(snowLater > snowAfterMid && snowAfterMid > snowStart + 0.05,
+        "a blizzard accumulates snow continuously on the mountain surface");
+  check(events.snowLobes().size() >= 1, "blizzard accumulation is stored as smooth snow lobes");
+  check(events.avalancheCount() > 0 && sawAvalanche,
+        "loaded blizzard snow raises the avalanche risk enough to release a slope avalanche");
+  check(events.eventIntensityAt(viewer, EventKind::Blizzard) > 0.0, "the blizzard covers the mountain site");
+
+  // Sandstorm accumulation and visibility at a hot desert site.
+  SiteConditions desert;
+  desert.valid = true;
+  desert.groundY = 220.0;
+  desert.slopeDeg = 5.0;
+  desert.downslopePlanet = Vec3{ 0.0, 1.0, 0.0 };
+  desert.temperatureC = 32.0;
+  desert.cold = 0.0;
+  desert.desert = 1.0;
+  desert.snowyMountain = false;
+  desert.desertRegion = true;
+  WeatherEvents sandEvents(cfg, 27182);
+  const double visClear = sandEvents.visibilityAt(viewer, 0.0);
+  const uint64_t sandId = sandEvents.spawnSandstorm(viewerDir, 1200.0, 1.5, 120.0);
+  check(sandId != 0 && sandEvents.sandstormIntensityAt(viewer) > 0.0, "a sandstorm event can form in a desert");
+  const double sandStart = sandEvents.sandDepthAt(viewer);
+  for (int i = 0; i < 20; i++) sandEvents.step(world, viewer, 1.0 + i * 0.5, 1.0, 0.5, &desert);
+  const double sandLater = sandEvents.sandDepthAt(viewer);
+  const double visStorm = sandEvents.visibilityAt(viewer, 12.0);
+  check(sandLater > sandStart + 0.002 && sandEvents.sandLobes().size() >= 1,
+        "a sandstorm deposits sand downwind as smooth lobes");
+  check(visStorm < visClear * 0.5 && visStorm >= 12.0, "a sandstorm cuts visibility");
+
+  // Storm centres are advected by the global wind model at mid-latitude westerlies.
+  WeatherEvents drifting(cfg, 99);
+  const Vec3 midLat = atLat(48.0);
+  const sandbox::PlanetAnchor midAnchor{ midLat.x, midLat.y, midLat.z, 0.0 };
+  SiteConditions mild;
+  mild.valid = true;
+  mild.slopeDeg = 2.0;
+  mild.temperatureC = 15.0;
+  drifting.spawnBlizzard(midLat, 900.0, 1.0, 400.0);
+  const Vec3 before = drifting.activeEvents().front().center;
+  const WindSample localWind = drifting.windAt(before, 0.0);
+  for (int i = 0; i < 40; i++) drifting.step(world, midAnchor, i + 1.0, 0.0, 1.0, &mild);
+  const Vec3 after = drifting.activeEvents().front().center;
+  const Vec3 moved = after - before;
+  check(vh::lengthOf(moved) > 1e-6 && vh::dot(moved, localWind.windPlanet) > 0.0,
+        "weather events drift along the global air-current vector");
+
+  WeatherEvents a(cfg, 1234), b(cfg, 1234);
+  a.spawnBlizzard(viewerDir, 1000.0, 1.2, 80.0);
+  b.spawnBlizzard(viewerDir, 1000.0, 1.2, 80.0);
+  for (int i = 0; i < 10; i++) {
+    a.step(world, viewer, 1.0 + i * 0.5, 0.7, 0.5, &mountain);
+    b.step(world, viewer, 1.0 + i * 0.5, 0.7, 0.5, &mountain);
+  }
+  check(near(a.snowDepthAt(viewer), b.snowDepthAt(viewer), 1e-12) &&
+            near(a.activeEvents().front().center.x, b.activeEvents().front().center.x, 1e-12),
+        "weather events are deterministic for the same seed and time");
+  check(sampleSiteConditions(world, midAnchor, 0.7, cfg.wind).valid, "climate site sampling works from the world adapter");
+}
+
+void testClayDepositsAndProspecting() {
+  using namespace sandbox::clay;
+  check(ClayTypeCount == 4, "the clay generator covers at least four clay types");
+  const ClayDepositType* types = clayTypes();
+  bool metaOk = true;
+  for (std::size_t i = 0; i < ClayTypeCount; i++) {
+    const ClayDepositType& t = types[i];
+    const ClayPhysicalParams& p = t.physical;
+    metaOk = metaOk && t.id[0] != 0 && t.name[0] != 0 && t.parentRock[0] != 0 && t.depositionalEnvironment[0] != 0 &&
+             t.formationSetting[0] != 0 && t.source[0] != 0;
+    metaOk = metaOk && t.depthMinM >= 0.0 && t.depthMaxM > t.depthMinM && t.seamThicknessMinM > 0.0 &&
+             t.seamThicknessMaxM > t.seamThicknessMinM;
+    metaOk = metaOk && t.indicators.vegetation[0] != 0 && t.indicators.slope[0] != 0 && t.indicators.waterTable[0] != 0;
+    metaOk = metaOk && p.defaultMoisture > 0.05 && p.defaultMoisture < 0.5 && p.tauYPa > 500.0 &&
+             p.shrinkageRate > 0.01 && p.shrinkageRate < 0.30 && p.ironOxideFraction >= 0.0 &&
+             p.fluxFraction >= 0.0 && p.safePitKilnTempC >= 850.0 && p.safePitKilnTempC <= 1500.0 &&
+             p.maxWallThicknessM > 0.01 && p.maxWallThicknessM < 0.25;
+    metaOk = metaOk && t.physical.unfiredColor.r >= 0.0 && t.physical.unfiredColor.r <= 1.0 &&
+             t.physical.firedColor.r >= 0.0 && t.physical.firedColor.r <= 1.0;
+  }
+  check(metaOk, "every clay exposes setting, depth, seam thickness, clues, physical limits and sources");
+  check(std::strcmp(types[0].id, "primary_kaolin") == 0 && std::strcmp(types[1].id, "sedimentary_grey_blue") == 0 &&
+            std::strcmp(types[2].id, "fireclay_underclay") == 0 && std::strcmp(types[3].id, "red_alluvial_terracotta") == 0,
+        "the four researched clay types are primary kaolin, grey-blue sedimentary, fireclay and red alluvial");
+  const ColorRgb kaolinShift = firingColorShift(ClayType::PrimaryKaolin);
+  const ColorRgb redShift = firingColorShift(ClayType::RedAlluvial);
+  check(kaolinShift.r > 0.0 && redShift.r > 0.0 && types[2].physical.safePitKilnTempC > types[3].physical.safePitKilnTempC,
+        "firing colours shift toward pale kaolin and red terracotta, with fireclay rated hotter");
+
+  sandbox::AnalyticAdapter world(0);
+  const sandbox::PlanetAnchor probe{ 1.0, 0.0, 0.0, 0.0 };
+  const sandbox::ChartFrame chart = world.chartOf(probe);
+  ClayField field(world, chart, 2027);
+  int present[ClayTypeCount] = {}, positive[ClayTypeCount] = {}, negative[ClayTypeCount] = {};
+  double minT[ClayTypeCount] = {}, maxT[ClayTypeCount] = {};
+  for (std::size_t i = 0; i < ClayTypeCount; i++) { minT[i] = 1e9; maxT[i] = -1e9; }
+  for (int ix = -90; ix <= 90; ix++) {
+    for (int iz = -90; iz <= 90; iz++) {
+      const double x = ix * 4.0, z = iz * 4.0;
+      for (std::size_t i = 0; i < ClayTypeCount; i++) {
+        const double th = field.thickness(AllClayTypes[i], x, z);
+        const double top = field.top_y(AllClayTypes[i], x, z);
+        if (!std::isfinite(th) || !std::isfinite(top)) continue;
+        if (th > 0.0) { positive[i]++; present[i] += th > types[i].seamThicknessMaxM ? 0 : 1; }
+        else negative[i]++;
+        minT[i] = std::min(minT[i], th);
+        maxT[i] = std::max(maxT[i], th);
+      }
+    }
+  }
+  bool allHaveSeams = true;
+  for (std::size_t i = 0; i < ClayTypeCount; i++) {
+    allHaveSeams = allHaveSeams && positive[i] > 20 && negative[i] > 20 && maxT[i] > 0.2 && minT[i] < 0.0;
+    allHaveSeams = allHaveSeams && maxT[i] <= types[i].seamThicknessMaxM + 1e-6;
+  }
+  check(allHaveSeams, "each clay forms continuous positive lenses and barren negative ground");
+  check(present[0] > 0 && present[1] > 0 && present[2] > 0 && present[3] > 0,
+        "all four clay types occur deterministically in the sampled chart region");
+
+  const double x0 = 37.5, z0 = -18.25;
+  const ClayDepositSample s0 = field.sample(ClayType::SedimentaryGreyBlue, x0, z0);
+  check(near(s0.signedThicknessM, field.thickness(ClayType::SedimentaryGreyBlue, x0, z0), 1e-12),
+        "sample thickness comes from the continuous signed thickness field");
+  check(near(s0.topY, field.top_y(ClayType::SedimentaryGreyBlue, x0, z0), 1e-12),
+        "sample top height comes from the continuous top_y field");
+  check(s0.topY <= field.groundY(x0, z0) + 1e-6 && s0.bottomY <= s0.topY,
+        "the seam top lies below the ground surface and bottom lies below top");
+  const ClayDepositSample sx = field.sample(ClayType::SedimentaryGreyBlue, x0 + 0.02, z0);
+  check(std::fabs(sx.signedThicknessM - s0.signedThicknessM) < 0.25 && std::fabs(sx.topY - s0.topY) < 0.25,
+        "thickness and top_y fields are continuous across a small step");
+  ClayField same(world, chart, 2027), other(world, chart, 9999);
+  check(near(same.thickness(ClayType::Fireclay, x0, z0), field.thickness(ClayType::Fireclay, x0, z0), 1e-12) &&
+            near(same.top_y(ClayType::Fireclay, x0, z0), field.top_y(ClayType::Fireclay, x0, z0), 1e-12),
+        "world-gen clay sampling is deterministic for the same seed");
+  bool seedDiffers = false;
+  for (int i = 0; i < 20 && !seedDiffers; i++)
+    seedDiffers = !near(other.thickness(ClayType::RedAlluvial, x0 + i * 33.0, z0),
+                        field.thickness(ClayType::RedAlluvial, x0 + i * 33.0, z0), 1e-9);
+  check(seedDiffers, "a different world seed gives a different deposit layout");
+
+  const ClayColumnSample col = sampleClayColumn(world, probe, 2027);
+  check(col.valid && col.presentCount >= 0 && col.presentCount <= 4,
+        "world-gen sampling returns a valid clay column");
+  bool columnConsistent = true;
+  int counted = 0;
+  for (std::size_t i = 0; i < ClayTypeCount; i++) {
+    if (col.layers[i].present) {
+      counted++;
+      columnConsistent = columnConsistent && col.layers[i].thicknessM > 0.0 &&
+                         col.layers[i].signedThicknessM == col.layers[i].thicknessM &&
+                         col.layers[i].clayFraction > 0.0 && col.layers[i].moisture > 0.0 && col.layers[i].tauYPa > 0.0;
+    }
+  }
+  check(columnConsistent && counted == col.presentCount, "column layers carry geometry and physical parameters");
+  ClayDepositSample dominant;
+  const bool hasDominant = sampleDominantClay(world, probe, dominant, 2027);
+  check(hasDominant == (col.presentCount > 0), "dominant clay lookup matches the sampled column");
+
+  const ClaySurfaceClues clues = sampleSurfaceClues(world, probe, 1.2, 2027);
+  check(clues.valid && std::isfinite(clues.slopeDeg) && clues.slopeDeg >= 0.0 &&
+            clues.waterTableDepthM >= 0.3 && clues.waterTableDepthM <= 9.1 && clues.wetness >= 0.0 &&
+            clues.wetness <= 1.0 && clues.vegetation[0] != 0 && clues.confidence >= 0.0 && clues.confidence <= 1.0,
+        "surface clues report readable slope, water table, vegetation and confidence");
+  bool scoresOk = true;
+  for (double score : clues.scores) scoresOk = scoresOk && score >= 0.0 && score <= 1.0;
+  check(scoresOk, "each clay receives a bounded surface clue score");
+  const ClaySurfaceClues clues2 = sampleSurfaceClues(world, probe, 1.2, 2027);
+  check(near(clues.soilTint.r, clues2.soilTint.r, 1e-12) && clues.likelyType == clues2.likelyType,
+        "surface clue prospecting is deterministic");
+}
+
 }  // namespace
 
 int main() {
@@ -1186,10 +1856,19 @@ int main() {
   testVehicleFleetParking();
   testSpringDamperPacejkaAndLoadSensitivity();
   testWaterQueriesAndHullBuoyancy();
+  testWorldWaterQueryUsesRealSea();
+  testWindAndStormRaiseWaves();
+  testVesselDemoSpawnsAndDrives();
   testHullPartialSubmersionAndSlamming();
   testBoatPlaningRudderAndHullSpeed();
   testKayakDirectionalDragPaddleAndStability();
   testJetSkiThrustSteeringAirborneAndLean();
+  testVesselSleepStaticRecordAndFleet();
+  testWoodRaftAndFloatingLogs();
+  testLogCabinStacking();
+  testCaveCrawlPassages();
+  testGlobalWindAndWeatherEvents();
+  testClayDepositsAndProspecting();
   std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

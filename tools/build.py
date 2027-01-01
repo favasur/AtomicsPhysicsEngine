@@ -15,7 +15,7 @@ NATIVE = os.path.normpath(os.path.join(HERE, '..', 'native'))
 SHADERS = os.path.join('engine', 'shaders')
 # what draws the world, once more for shader packs: without light (engine/shaders/pack.glsl)
 PACK = 'surface surffar body tree prop gear gear_build gear_metal gear_beast gear_home block blockfar'.split()
-SANDBOX = 'adapter atmosphere cave_gen crafting edit_store ephemeris geology interaction interior inventory landslides liquefaction material_physics power_grid prospect raycast recipes sandbox_file solar_system star_system surface_lod swimming tectonics trees tunnel tunnel_mesh universe vehicle volcanoes vortex_rings'.split()
+SANDBOX = 'adapter atmosphere cave_crawl cave_gen clay_forming crafting edit_store enso ephemeris geology global_wind interaction interior inventory landslides liquefaction log_cabin material_physics power_grid prospect raycast recipes sandbox_file seasons sinkhole solar_system star_system surface_lod swimming tectonics trees tunnel tunnel_mesh universe vehicle volcanoes vortex_rings weather_events wood_raft'.split()
 PARTS = 8  # of the C++ that holds the shaders
 WARN = ['/W3', '/DNDEBUG', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS']
 LOW = subprocess.BELOW_NORMAL_PRIORITY_CLASS
