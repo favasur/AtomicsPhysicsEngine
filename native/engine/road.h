@@ -58,6 +58,39 @@ struct Lane {
   int dir = 1;
 };
 
+// per-incoming-lane turn permissions: a bitmask of allowed movements at the approach node. Rules drive both the
+// procedural lane arrows drawn on the asphalt and the future lane connectors; 0 means automatic.
+enum TurnAction : uint32_t {
+  kTurnLeft = 1u << 0,
+  kTurnStraight = 1u << 1,
+  kTurnRight = 1u << 2,
+  kTurnUturn = 1u << 3,
+  kTurnAll = kTurnLeft | kTurnStraight | kTurnRight | kTurnUturn,
+  kTurnNonUturn = kTurnLeft | kTurnStraight | kTurnRight,
+};
+
+// per-node U-turn policy: auto keeps U-turns only at terminal nodes (or where only U-turn geometry exists),
+// allow adds U-turns wherever the opposite lane is available, ban forbids them even when a lane rule asks for one.
+enum UturnPolicy : uint8_t { kUturnAuto = 0, kUturnAllow = 1, kUturnBan = 2 };
+
+// one explicit lane rule, keyed by an incoming lane (the lane whose arrival node is node)
+struct LaneRule {
+  int node = -1, seg = -1, lane = -1;
+  uint32_t turns = 0;  // TurnAction bits; 0 is never stored (it means automatic)
+};
+
+inline uint32_t classifyTurn(V2 tin, V2 tout) {
+  const double dp = dot2(tin, tout), cr = cross2(tin, tout);
+  if (dp < -0.7) return kTurnUturn;    // sharper than about 135 degrees
+  if (dp > 0.7) return kTurnStraight;  // within about 45 degrees of straight ahead
+  return cr > 0 ? kTurnLeft : kTurnRight;  // +left normal in the (x, z) chart plane
+}
+
+// lane arrow geometry in the (s, w) frame: length, approach offset from the segment end and minimum segment length
+inline constexpr double kLaneArrowLen = 3.2;
+inline constexpr double kLaneArrowEnd = 5.2;
+inline constexpr double kLaneArrowMinSeg = 8.0;
+
 // a road type is a lane layout: overall carriageway width plus how many lanes run each way. Asymmetric and one-way layouts
 // have zero lanes in one direction or unequal counts. The offsets are spread evenly across the carriageway.
 struct RoadType {
@@ -206,6 +239,7 @@ struct RoadNode {
   std::vector<V2> patch;  // convex junction patch at h, in chart-local metres
   uint32_t marks = kMarkAll;  // per-node marking rule (Marking bits); 0 draws none
   double laneOffset = 0;       // +-w lane offset for guide arcs; 0 uses half the road half width
+  UturnPolicy uturn = kUturnAuto;  // U-turn policy for lanes arriving at this node
 };
 
 // one cubic Bezier P0..P3 with its own half-width, sample array and the node IDs its two ends are pinned to
@@ -631,14 +665,17 @@ struct RoadNetwork {
   std::vector<MarkCrosswalk> markCrosswalks;
   std::vector<MarkFiller> markFillers;
   std::vector<MarkTemplate> templates;
+  std::vector<LaneRule> laneRules;
   double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
 
-  int addNode(V2 p, double h = 1e300, uint32_t marks = kMarkAll, double laneOffset = 0) {
+  int addNode(V2 p, double h = 1e300, uint32_t marks = kMarkAll, double laneOffset = 0,
+              UturnPolicy uturn = kUturnAuto) {
     RoadNode nd;
     nd.p = p;
     nd.h = h > 1e200 ? planet::height(chart.dir(p.x, p.z)) : h;
     nd.marks = marks;
     nd.laneOffset = laneOffset;
+    nd.uturn = uturn;
     nodes.push_back(nd);
     return int(nodes.size()) - 1;
   }
@@ -694,6 +731,155 @@ struct RoadNetwork {
     if (node < 0 || node >= int(nodes.size())) return;
     nodes[size_t(node)].marks = marks;
     nodes[size_t(node)].laneOffset = std::max(0.0, laneOffset);
+  }
+
+  // ---- lane turn rules: per incoming lane masks and per node U-turn policy ----
+
+  // a lane of seg arrives at node (its directional end) or leaves it (its directional start)
+  bool laneArrivesAt(int seg, int lane, int node) const {
+    if (seg < 0 || seg >= int(segs.size()) || node < 0 || node >= int(nodes.size())) return false;
+    const RoadSegment& sg = segs[size_t(seg)];
+    if (lane < 0 || lane >= int(sg.lanes.size())) return false;
+    return (sg.lanes[size_t(lane)].dir > 0 ? sg.node1 : sg.node0) == node;
+  }
+
+  bool laneLeavesAt(int seg, int lane, int node) const {
+    if (seg < 0 || seg >= int(segs.size()) || node < 0 || node >= int(nodes.size())) return false;
+    const RoadSegment& sg = segs[size_t(seg)];
+    if (lane < 0 || lane >= int(sg.lanes.size())) return false;
+    return (sg.lanes[size_t(lane)].dir > 0 ? sg.node0 : sg.node1) == node;
+  }
+
+  // explicit mask stored for this incoming lane, or 0 when the lane is automatic
+  uint32_t laneRuleMask(int node, int seg, int lane) const {
+    for (const LaneRule& r : laneRules)
+      if (r.node == node && r.seg == seg && r.lane == lane) return r.turns & kTurnAll;
+    return 0;
+  }
+
+  // set or clear (turns = 0) the explicit turn mask of an incoming lane; false for an unknown or non-arriving lane
+  bool setLaneRule(int node, int seg, int lane, uint32_t turns) {
+    if (!laneArrivesAt(seg, lane, node)) return false;
+    turns &= kTurnAll;
+    for (auto it = laneRules.begin(); it != laneRules.end(); ++it) {
+      if (it->node != node || it->seg != seg || it->lane != lane) continue;
+      if (turns == 0) {
+        laneRules.erase(it);
+        return true;
+      }
+      it->turns = turns;
+      return true;
+    }
+    if (turns != 0) laneRules.push_back({ node, seg, lane, turns });
+    return true;
+  }
+
+  void clearLaneRule(int node, int seg, int lane) { setLaneRule(node, seg, lane, 0); }
+
+  void clearLaneRules() { laneRules.clear(); }
+
+  UturnPolicy nodeUturn(int node) const {
+    return node >= 0 && node < int(nodes.size()) ? nodes[size_t(node)].uturn : kUturnAuto;
+  }
+
+  bool setNodeUturn(int node, UturnPolicy policy) {
+    if (node < 0 || node >= int(nodes.size())) return false;
+    nodes[size_t(node)].uturn = policy;
+    return true;
+  }
+
+  // drop rules whose node, segment, lane or travel direction no longer exists
+  void pruneLaneRules() {
+    laneRules.erase(std::remove_if(laneRules.begin(), laneRules.end(),
+                                   [&](const LaneRule& r) {
+                                     return (r.turns & kTurnAll) == 0 || !laneArrivesAt(r.seg, r.lane, r.node);
+                                   }),
+                    laneRules.end());
+  }
+
+  // travel tangent of a lane at its directional arrival node (arriving = true) or departure node (false)
+  bool laneTravelDir(int seg, int lane, bool arriving, V2& out) const {
+    if (seg < 0 || seg >= int(segs.size())) return false;
+    const RoadSegment& sg = segs[size_t(seg)];
+    const int n = int(sg.sample.size());
+    if (n < 2 || lane < 0 || lane >= int(sg.lanes.size())) return false;
+    const int dir = sg.lanes[size_t(lane)].dir;
+    V2 d;
+    if (arriving)
+      d = dir > 0 ? V2{ sg.sample[size_t(n - 1)].x - sg.sample[size_t(n - 2)].x,
+                        sg.sample[size_t(n - 1)].z - sg.sample[size_t(n - 2)].z }
+                  : V2{ sg.sample[0].x - sg.sample[1].x, sg.sample[0].z - sg.sample[1].z };
+    else
+      d = dir > 0 ? V2{ sg.sample[1].x - sg.sample[0].x, sg.sample[1].z - sg.sample[0].z }
+                  : V2{ sg.sample[size_t(n - 2)].x - sg.sample[size_t(n - 1)].x,
+                        sg.sample[size_t(n - 2)].z - sg.sample[size_t(n - 1)].z };
+    const double l = len2(d);
+    if (!(l > 1e-12)) return false;
+    out = d * (1 / l);
+    return true;
+  }
+
+  // every turn action physically available to this incoming lane at node, including U-turns when the opposite
+  // lane exists on the same segment or another arm bends back
+  uint32_t feasibleTurns(int node, int seg, int lane) const {
+    if (!laneArrivesAt(seg, lane, node)) return 0;
+    V2 tin;
+    if (!laneTravelDir(seg, lane, true, tin)) return 0;
+    uint32_t mask = 0;
+    for (size_t si = 0; si < segs.size(); si++) {
+      if (int(si) == seg) continue;
+      const RoadSegment& sg = segs[si];
+      for (int lb = 0; lb < int(sg.lanes.size()); lb++) {
+        if (!laneLeavesAt(int(si), lb, node)) continue;
+        V2 tout;
+        if (!laneTravelDir(int(si), lb, false, tout)) continue;
+        mask |= classifyTurn(tin, tout);
+      }
+    }
+    for (int lb = 0; lb < int(segs[size_t(seg)].lanes.size()); lb++) {
+      if (lb == lane || !laneLeavesAt(seg, lb, node)) continue;
+      V2 tout;
+      if (laneTravelDir(seg, lb, false, tout) && dot2(tin, tout) < 0) mask |= kTurnUturn;
+    }
+    return mask;
+  }
+
+  // effective turn mask for an incoming lane: explicit rules intersect the available geometry (and U-turn ban);
+  // automatic lanes follow the node U-turn policy and keep the existing dead-end U-turn gate
+  uint32_t laneTurns(int node, int seg, int lane) const {
+    const uint32_t feasible = feasibleTurns(node, seg, lane);
+    if (feasible == 0) return 0;
+    const uint32_t stored = laneRuleMask(node, seg, lane);
+    const UturnPolicy policy = nodeUturn(node);
+    if (stored != 0) {
+      uint32_t mask = stored & feasible;
+      if (policy == kUturnBan) mask &= ~kTurnUturn;
+      return mask;
+    }
+    const uint32_t nonU = feasible & kTurnNonUturn;
+    if (policy == kUturnAllow) return feasible;
+    if (policy == kUturnBan) return nonU;
+    return nonU != 0 ? nonU : (feasible & kTurnUturn);
+  }
+
+  // plan point at the centre of an incoming lane's arrow anchor (or the segment midpoint on short segments)
+  bool laneArrowPoint(int node, int seg, int lane, V2& out) const {
+    if (!laneArrivesAt(seg, lane, node)) return false;
+    const RoadSegment& sg = segs[size_t(seg)];
+    if (sg.sample.size() < 2) return false;
+    const Lane& ln = sg.lanes[size_t(lane)];
+    double s = ln.dir > 0 ? sg.length - kLaneArrowEnd : kLaneArrowEnd;
+    if (sg.length < kLaneArrowMinSeg) s = sg.length * 0.5;
+    const double fi = std::clamp(s / sg.ds, 0.0, double(sg.sample.size() - 1));
+    const int i = std::min(int(fi), int(sg.sample.size()) - 2);
+    const double f = fi - i;
+    const Sample& a = sg.sample[size_t(i)];
+    const Sample& b = sg.sample[size_t(i + 1)];
+    double nx = a.nx + (b.nx - a.nx) * f, nz = a.nz + (b.nz - a.nz) * f;
+    const double nl = std::hypot(nx, nz);
+    if (nl > 1e-12) { nx /= nl; nz /= nl; }
+    out = { a.x + (b.x - a.x) * f + nx * ln.w, a.z + (b.z - a.z) * f + nz * ln.w };
+    return true;
   }
 
   // pad arms of a node in the same order as the GPU arm records (pads keep their arms; a straight node derives them)
@@ -911,6 +1097,10 @@ struct RoadNetwork {
     segs[size_t(segIndex)] = left;
     segs.push_back(right);
     const int rightId = int(segs.size()) - 1;
+    // rules for lanes arriving at the old far node now approach on the new right half; near-node rules stay left
+    for (LaneRule& r : laneRules) {
+      if (r.seg == segIndex && r.node == orig.node1) r.seg = rightId;
+    }
     const double leftLen = at.inside ? at.s : orig.length * t;
     auto moveAnchor = [&](MarkPoint& mp) {
       if (!mp.segment || mp.target != segIndex) return;
@@ -1280,6 +1470,19 @@ struct RoadNetwork {
     markFillers.erase(std::remove_if(markFillers.begin(), markFillers.end(),
                                      [](const MarkFiller& f) { return f.outline.size() < 3; }),
                       markFillers.end());
+    std::vector<LaneRule> keptRules;
+    keptRules.reserve(laneRules.size());
+    for (const LaneRule& r : laneRules) {
+      if (r.seg == segIndex) continue;
+      LaneRule nr = r;
+      if (nr.seg > segIndex) nr.seg--;
+      if (nr.node >= 0 && nr.node < int(oldNodeCount)) {
+        nr.node = remap[size_t(nr.node)];
+        if (nr.node < 0) continue;
+      }
+      keptRules.push_back(nr);
+    }
+    laneRules.swap(keptRules);
     build();
     return true;
   }
@@ -1323,6 +1526,7 @@ struct RoadNetwork {
   // points of every segment that enters a node, then build every segment profile (pinned to the shared node heights and
   // held flat across its junction patch), and finally the junction pads
   void build() {
+    pruneLaneRules();
     for (RoadSegment& s : segs) s.flatten();
     for (RoadNode& nd : nodes) {
       nd.patch.clear();
@@ -1667,7 +1871,8 @@ struct RoadNetwork {
 
   // custom marking records for ROADG, appended after the terrain samples. All coordinates are relative to the pad centre,
   // like the vRoad pad coordinates in road.frag. Codes: -10 line A, -11 line B, -12 crosswalk A, -13 crosswalk B,
-  // -14 filler header, -15 filler vertex. padIndex sits in the record so only the owning pad draws it.
+  // -14 filler header, -15 filler vertex, -16 lane arrow header, -17 lane arrow terminator. The owner sits in the record
+  // so only the owning pad or segment draws it.
   std::vector<GpuSample> gpuMarks(const planet::Chart& view, double datum) const {
     (void)datum;
     std::vector<GpuSample> out;
@@ -1780,7 +1985,9 @@ struct RoadNetwork {
   }
 
   // append asphalt marking-tool records in (s, w) segment coordinates, owned by 100000 + segment index. Lane
-  // boundaries from the road type plus any F8 segment-anchored lines, crosswalks and fillers reuse the pad renderer.
+  // boundaries from the road type plus any F8 segment-anchored lines, crosswalks, fillers and procedural lane-turn
+  // arrows reuse the pad renderer. Each arrow is a -16/-17 pair: A = (s, w, dir, turn mask), B = (half length, lane width,
+  // 0, -16), followed by the owner in the terminator A.w and -17 in B.code.
   void appendLaneMarkRecords(std::vector<GpuSample>& out) const {
     auto emitLine = [&](int seg, double s0, double w0, double s1, double w1, int style, uint32_t c1, uint32_t c2,
                         float width, float dash, float gap) {
@@ -1846,6 +2053,26 @@ struct RoadNetwork {
           out.push_back(vg);
         }
       }
+      // procedural lane-turn arrows: one glyph set per arriving lane, driven by the same rule mask as laneTurns()
+      if (sg.length >= kLaneArrowMinSeg && !sg.lanes.empty()) {
+        const double laneWidth = 2.0 * sg.halfWidth / double(sg.lanes.size());
+        for (int li = 0; li < int(sg.lanes.size()); li++) {
+          const Lane& ln = sg.lanes[size_t(li)];
+          const int node = ln.dir > 0 ? sg.node1 : sg.node0;
+          if (node < 0 || node >= int(nodes.size())) continue;
+          const uint32_t turns = laneTurns(node, int(si), li);
+          if (turns == 0) continue;
+          const double s = ln.dir > 0 ? sg.length - kLaneArrowEnd : kLaneArrowEnd;
+          GpuSample h;
+          h.x = float(s); h.y = float(ln.w); h.z = float(ln.dir > 0 ? 1 : -1); h.w = float(turns & kTurnAll);
+          h.h = float(kLaneArrowLen * 0.5); h.W = float(laneWidth); h.repose = 0.f; h.code = -16.f;
+          out.push_back(h);
+          GpuSample e;
+          e.x = e.y = e.z = 0.f; e.w = float(owner);
+          e.h = e.W = e.repose = 0.f; e.code = -17.f;
+          out.push_back(e);
+        }
+      }
     }
   }
 };
@@ -1854,8 +2081,12 @@ struct RoadNetwork {
 inline uint64_t laneLayoutSignature(const RoadNetwork& net) {
   uint64_t h = 1469598103934665603ull;
   auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+  mix(net.nodes.size());
+  for (const RoadNode& nd : net.nodes) mix(uint64_t(nd.uturn));
   mix(net.segs.size());
   for (const RoadSegment& sg : net.segs) {
+    mix(uint64_t(sg.node0 + 7));
+    mix(uint64_t(sg.node1 + 7));
     mix(uint64_t(sg.type + 7));
     mix(uint64_t(std::llround(sg.halfWidth * 1000.0)));
     mix(sg.lanes.size());
@@ -1863,6 +2094,22 @@ inline uint64_t laneLayoutSignature(const RoadNetwork& net) {
       mix(uint64_t(l.dir + 3));
       mix(uint64_t(std::llround(l.w * 1000.0)));
     }
+  }
+  std::vector<const LaneRule*> rules;
+  rules.reserve(net.laneRules.size());
+  for (const LaneRule& r : net.laneRules) rules.push_back(&r);
+  std::sort(rules.begin(), rules.end(), [](const LaneRule* a, const LaneRule* b) {
+    if (a->node != b->node) return a->node < b->node;
+    if (a->seg != b->seg) return a->seg < b->seg;
+    if (a->lane != b->lane) return a->lane < b->lane;
+    return a->turns < b->turns;
+  });
+  mix(rules.size());
+  for (const LaneRule* r : rules) {
+    mix(uint64_t(r->node + 7));
+    mix(uint64_t(r->seg + 7));
+    mix(uint64_t(r->lane + 7));
+    mix(uint64_t(r->turns));
   }
   return h;
 }

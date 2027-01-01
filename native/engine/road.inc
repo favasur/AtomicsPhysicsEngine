@@ -6,7 +6,9 @@ namespace {
 struct RoadEditState {
   bool on = false, prevL = false, prevR = false, prevWheelDown = false;
   bool segMode = false, hasPending = false, dragging = false, changed = false;
+  bool ruleMode = false;
   int node = -1, selectedMark = -1, dragEndpoint = 0;
+  int ruleNode = -1, ruleSeg = -1, ruleLane = -1;
   road::MarkPoint pending;
   std::vector<road::MarkPoint> fillerPts;
   int lineStyle = 0, crossStyle = 0, fillStyle = 1;
@@ -147,6 +149,50 @@ bool nearestNodeTo(const road::RoadNetwork& net, road::V2 p, int& node, double l
   return found;
 }
 
+const char* uturnPolicyName(road::UturnPolicy p) {
+  return p == road::kUturnAllow ? "allow" : p == road::kUturnBan ? "ban" : "auto";
+}
+
+std::string turnMaskName(uint32_t mask) {
+  if (!mask) return "none";
+  std::string s;
+  auto add = [&](uint32_t bit, const char* name) {
+    if ((mask & bit) == 0) return;
+    if (!s.empty()) s += "+";
+    s += name;
+  };
+  add(road::kTurnLeft, "left");
+  add(road::kTurnStraight, "straight");
+  add(road::kTurnRight, "right");
+  add(road::kTurnUturn, "U-turn");
+  return s;
+}
+
+// nearest incoming-lane arrow anchor to p across the whole network, so clicking another junction switches selection
+bool pickRuleLane(const road::RoadNetwork& net, road::V2 p, int& node, int& seg, int& lane, double limit = 3.0) {
+  double best = limit;
+  bool found = false;
+  for (size_t si = 0; si < net.segs.size(); si++) {
+    const road::RoadSegment& sg = net.segs[si];
+    if (sg.sample.size() < 2) continue;
+    for (size_t li = 0; li < sg.lanes.size(); li++) {
+      const int nd = sg.lanes[li].dir > 0 ? sg.node1 : sg.node0;
+      if (nd < 0 || nd >= int(net.nodes.size())) continue;
+      road::V2 ap;
+      if (!net.laneArrowPoint(nd, int(si), int(li), ap)) continue;
+      const double d = road::len2(p - ap);
+      if (d < best) {
+        best = d;
+        found = true;
+        node = nd;
+        seg = int(si);
+        lane = int(li);
+      }
+    }
+  }
+  return found;
+}
+
 const char* lineStyleName(int s) {
   static const char* names[] = { "solid", "dashed", "double solid", "double dashed" };
   return names[((s % 4) + 4) % 4];
@@ -204,27 +250,42 @@ void Game::updateRoadMesh() {
   road::RoadNetwork& net = road::network();
   std::vector<road::Vertex> v;
   road::buildMesh(W.chart, W.datum, v);
-  // marking editor anchor dots on the selected pad or segment
+  // marking editor anchor dots on the selected pad or segment; lane-rule mode shows cyan approach lanes and the
+  // selected lane in green (vertex kinds 6, 10 and 12)
   if (gRoadEdit.on) {
-    auto dot = [&](double x, double z) {
+    auto dot = [&](double x, double z, float kind, double hs) {
       double y = net.finalLocal(x, z, true);
       double vx = x, vz = z;
       if (net.chart.id != W.chart.id) W.chart.at(net.chart.dir(x, z), vx, vz);
-      const float fy = float(y - W.datum + 0.08), hs = 0.16f;
+      const float fy = float(y - W.datum + 0.08), fhs = float(hs);
       road::Vertex a, b, c, d;
-      a.kind = b.kind = c.kind = d.kind = 6.f;
+      a.kind = b.kind = c.kind = d.kind = kind;
       a.nx = b.nx = c.nx = d.nx = 0.f;
       a.ny = b.ny = c.ny = d.ny = 1.f;
       a.nz = b.nz = c.nz = d.nz = 0.f;
       a.edgeDist = b.edgeDist = c.edgeDist = d.edgeDist = -1.f;
-      a.x = float(vx) - hs; a.y = fy; a.z = float(vz) - hs;
-      b.x = float(vx) + hs; b.y = fy; b.z = float(vz) - hs;
-      c.x = float(vx) - hs; c.y = fy; c.z = float(vz) + hs;
-      d.x = float(vx) + hs; d.y = fy; d.z = float(vz) + hs;
+      a.x = float(vx) - fhs; a.y = fy; a.z = float(vz) - fhs;
+      b.x = float(vx) + fhs; b.y = fy; b.z = float(vz) - fhs;
+      c.x = float(vx) - fhs; c.y = fy; c.z = float(vz) + fhs;
+      d.x = float(vx) + fhs; d.y = fy; d.z = float(vz) + fhs;
       v.push_back(a); v.push_back(b); v.push_back(c);
       v.push_back(b); v.push_back(d); v.push_back(c);
     };
-    if (gRoadEdit.segMode) {
+    if (gRoadEdit.ruleMode) {
+      for (size_t si = 0; si < net.segs.size(); si++) {
+        const road::RoadSegment& sg = net.segs[si];
+        if (sg.sample.size() < 2) continue;
+        for (size_t li = 0; li < sg.lanes.size(); li++) {
+          const int nd = sg.lanes[li].dir > 0 ? sg.node1 : sg.node0;
+          if (nd < 0 || nd >= int(net.nodes.size())) continue;
+          road::V2 p;
+          if (!net.laneArrowPoint(nd, int(si), int(li), p)) continue;
+          const bool selected = nd == gRoadEdit.ruleNode && int(si) == gRoadEdit.ruleSeg &&
+                                int(li) == gRoadEdit.ruleLane;
+          dot(p.x, p.z, selected ? 12.f : 10.f, selected ? 0.32 : 0.20);
+        }
+      }
+    } else if (gRoadEdit.segMode) {
       for (size_t si = 0; si < net.segs.size(); si++) {
         const road::RoadSegment& sg = net.segs[si];
         for (int k = 0; k <= 4; k++) {
@@ -233,7 +294,7 @@ void Game::updateRoadMesh() {
             road::V2 p;
             road::MarkPoint mp;
             mp.target = int(si); mp.segment = true; mp.splitShift = s; mp.lateralW = side * sg.halfWidth * 0.85;
-            if (net.resolveAnchor(mp, p)) dot(p.x, p.z);
+            if (net.resolveAnchor(mp, p)) dot(p.x, p.z, 6.f, 0.16);
           }
         }
       }
@@ -244,7 +305,7 @@ void Game::updateRoadMesh() {
           road::V2 p;
           road::MarkPoint mp;
           mp.target = gRoadEdit.node; mp.approach = int(ai); mp.lateralW = k * arms[ai].halfWidth;
-          if (net.resolveAnchor(mp, p)) dot(p.x, p.z);
+          if (net.resolveAnchor(mp, p)) dot(p.x, p.z, 6.f, 0.16);
         }
       }
     }
@@ -691,6 +752,8 @@ void Game::roadTool(float dt) {
     if (plays() || editing || menuOpen || planet::body != 0 || planet::columnWorld() || planet::foreign || !beach.live()) {
       roadToolOn = false;
       gRoadEdit.on = false;
+      gRoadEdit.ruleMode = false;
+      gRoadEdit.ruleNode = gRoadEdit.ruleSeg = gRoadEdit.ruleLane = -1;
       gRoadBuild.clicks = 0;
       gRoadPreview.active = false;
       gRoadPreview.lines.clear();
@@ -703,6 +766,8 @@ void Game::roadTool(float dt) {
       roadToolOn = !roadToolOn;
       roadHasStart = false;
       gRoadEdit.on = false;
+      gRoadEdit.ruleMode = false;
+      gRoadEdit.ruleNode = gRoadEdit.ruleSeg = gRoadEdit.ruleLane = -1;
       gRoadBuild.clicks = 0;
       gRoadBuild.mode = road::kPlaceFreeform;
       gRoadBuild.roadType = 0;
@@ -746,6 +811,8 @@ void Game::roadTool(float dt) {
       gRoadEdit.prevL = in.left;
       gRoadEdit.prevR = in.right;
       gRoadEdit.segMode = false;
+      gRoadEdit.ruleMode = false;
+      gRoadEdit.ruleNode = gRoadEdit.ruleSeg = gRoadEdit.ruleLane = -1;
       if (gRoadEdit.on) {
         double x = 0, z = 0;
         road::RoadNetwork& net = road::network();
@@ -756,7 +823,7 @@ void Game::roadTool(float dt) {
         } else if (!net.nodes.empty()) {
           gRoadEdit.node = 0;
         }
-        tell("Marking editor: LMB line, Shift+LMB crosswalk, Alt+LMB filler (Alt+RMB closes), Ctrl+drag anchor, Ctrl+L segment mode, Ctrl+Space overlap, wheel style, Ctrl+Alt+LMB template, RMB cancel, F8 exits.",
+        tell("Marking editor: LMB line, Shift+LMB crosswalk, Alt+LMB filler, Ctrl+L segment, wheel style, R lane rules, RMB cancel, F8 exits.",
              5.f);
       } else {
         tell("Marking editor off.", 2.5f);
@@ -1094,6 +1161,119 @@ void Game::roadTool(float dt) {
   double mx = 0, mz = 0;
   const bool aimed = roadRaycast(mx, mz);
   const road::V2 mp{ mx, mz };
+
+  // R toggles lane-rule mode; rule edits are visual/rule-only and never touch the traffic simulation
+  if (in.hit['R']) {
+    in.hit['R'] = false;
+    gRoadEdit.ruleMode = !gRoadEdit.ruleMode;
+    gRoadEdit.hasPending = false;
+    gRoadEdit.dragging = false;
+    gRoadEdit.fillerPts.clear();
+    if (gRoadEdit.ruleMode) {
+      tell("Lane rules: LMB select approach lane; 1 left, 2 straight, 3 right, 4 U-turn, 0 auto, U node U-turn, R exits.", 5.f);
+    } else {
+      gRoadEdit.ruleNode = gRoadEdit.ruleSeg = gRoadEdit.ruleLane = -1;
+      tell("Marking editor: lane rules off.", 2.5f);
+    }
+    updateRoadMesh();
+  }
+  if (gRoadEdit.ruleMode) {
+    const bool ruleValid = net.laneArrivesAt(gRoadEdit.ruleSeg, gRoadEdit.ruleLane, gRoadEdit.ruleNode);
+    if (in.hit['U']) {
+      in.hit['U'] = false;
+      if (!ruleValid) {
+        tell("Lane rules: select an approach lane first (LMB).", 2.5f);
+      } else {
+        const road::UturnPolicy cur = net.nodeUturn(gRoadEdit.ruleNode);
+        const road::UturnPolicy next = cur == road::kUturnAuto ? road::kUturnAllow
+                                       : cur == road::kUturnAllow ? road::kUturnBan : road::kUturnAuto;
+        net.setNodeUturn(gRoadEdit.ruleNode, next);
+        updateRoadMesh();
+        char t[140];
+        snprintf(t, sizeof t, "Node %d U-turn policy: %s.", gRoadEdit.ruleNode, uturnPolicyName(next));
+        tell(t, 3.f);
+      }
+    }
+    static const uint32_t keyTurns[4] = { road::kTurnLeft, road::kTurnStraight, road::kTurnRight, road::kTurnUturn };
+    for (int k = 0; k < 4; k++) {
+      const char ch = char('1' + k);
+      if (!in.hit[ch]) continue;
+      in.hit[ch] = false;
+      if (!ruleValid) {
+        tell("Lane rules: select an approach lane first (LMB).", 2.5f);
+        continue;
+      }
+      const int node = gRoadEdit.ruleNode, seg = gRoadEdit.ruleSeg, lane = gRoadEdit.ruleLane;
+      const uint32_t feasible = net.feasibleTurns(node, seg, lane);
+      const uint32_t stored = net.laneRuleMask(node, seg, lane);
+      const uint32_t current = net.laneTurns(node, seg, lane);
+      const uint32_t bit = keyTurns[k];
+      const uint32_t next = (current & bit) ? (current & ~bit) : (current | bit);
+      if (next == 0) {
+        tell("Lane rule rejected: lane needs at least one turn (0 resets to auto).", 3.f);
+        continue;
+      }
+      if (net.nodeUturn(node) == road::kUturnBan && (next & road::kTurnUturn) != 0 && (current & road::kTurnUturn) == 0) {
+        tell("Lane rule rejected: U-turns are banned at this node (U cycles policy).", 3.f);
+        continue;
+      }
+      if ((next & ~feasible) != 0) {
+        tell("Lane rule rejected: that turn is not possible from this approach.", 3.f);
+        continue;
+      }
+      net.setLaneRule(node, seg, lane, next);
+      updateRoadMesh();
+      char t[140];
+      if (next == stored)
+        snprintf(t, sizeof t, "Lane %d/%d node %d: %s.", seg, lane, node, turnMaskName(next).c_str());
+      else
+        snprintf(t, sizeof t, "Lane %d/%d node %d turns: %s.", seg, lane, node, turnMaskName(net.laneTurns(node, seg, lane)).c_str());
+      tell(t, 2.5f);
+    }
+    if (in.hit['0']) {
+      in.hit['0'] = false;
+      if (!ruleValid) {
+        tell("Lane rules: select an approach lane first (LMB).", 2.5f);
+      } else {
+        net.clearLaneRule(gRoadEdit.ruleNode, gRoadEdit.ruleSeg, gRoadEdit.ruleLane);
+        updateRoadMesh();
+        char t[140];
+        snprintf(t, sizeof t, "Lane %d/%d node %d: auto (%s).", gRoadEdit.ruleSeg, gRoadEdit.ruleLane, gRoadEdit.ruleNode,
+                 turnMaskName(net.laneTurns(gRoadEdit.ruleNode, gRoadEdit.ruleSeg, gRoadEdit.ruleLane)).c_str());
+        tell(t, 2.5f);
+      }
+    }
+    if (pressL) {
+      if (!aimed) {
+        tell("Lane rules: aim at a lane anchor on the road.", 2.5f);
+      } else {
+        int node = -1, seg = -1, lane = -1;
+        if (!pickRuleLane(net, mp, node, seg, lane)) {
+          tell("Lane rules: click a highlighted approach lane anchor.", 2.5f);
+        } else {
+          gRoadEdit.ruleNode = node;
+          gRoadEdit.ruleSeg = seg;
+          gRoadEdit.ruleLane = lane;
+          gRoadEdit.node = node;
+          updateRoadMesh();
+          const uint32_t stored = net.laneRuleMask(node, seg, lane);
+          const uint32_t eff = net.laneTurns(node, seg, lane);
+          const road::UturnPolicy pol = net.nodeUturn(node);
+          char t[140];
+          if (stored != 0)
+            snprintf(t, sizeof t, "Lane %d/%d node %d: %s -> %s | U-turn %s.", seg, lane, node,
+                     turnMaskName(stored).c_str(), turnMaskName(eff).c_str(), uturnPolicyName(pol));
+          else
+            snprintf(t, sizeof t, "Lane %d/%d node %d: auto (%s) | U-turn %s.", seg, lane, node,
+                     turnMaskName(eff).c_str(), uturnPolicyName(pol));
+          tell(t, 3.5f);
+        }
+      }
+    }
+    in.left = in.right = false;  // lane-rule mode consumes its clicks and wheel
+    in.wheel = 0;
+    return;
+  }
 
   if (ctrl && in.hit['L']) {
     in.hit['L'] = false;

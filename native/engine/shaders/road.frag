@@ -2,8 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 // Roads and their embankments: asphalt on the level roadbed, packed earth or grass on the banks, lit like the rest of the
 // land. Lane markings are worked out per pixel from the (s, w) vertex attributes, with no extra geometry: solid edge
-// lines, dashed centreline and crosswalk bars at each junction approach. Junction pads carry their per-node marking rule
-// (turn guide arcs, stop bars and a hatched box) in the ROADG pad record, drawn here per pixel as well.
+// lines, dashed centreline, lane-turn arrows from the road rules and crosswalk bars at each junction approach. Junction
+// pads carry their per-node marking rule (turn guide arcs, stop bars and a hatched box) in the ROADG pad record, drawn
+// here per pixel as well.
 #define LAND(p)
 #include "shade.glsl"
 layout(location = 0) in vec3 vP;
@@ -13,8 +14,74 @@ layout(location = 3) in vec4 vRoad;
 layout(location = 4) in float vSeg;
 layout(location = 0) out vec4 o;
 
-// Shared marking-tool renderer for records -10/-11 (lines), -12/-13 (crosswalks) and -14/-15 (fillers). Junction pads pass
-// pad-local coordinates and the pad index as owner; asphalt passes (s, w) segment coordinates and 100000 + segment index.
+// lane arrow glyphs in the (s, w) frame: p is (along travel, left of travel) from the glyph centre
+float arrowLine(vec2 p, vec2 a, vec2 b, float halfW, float aa) {
+  const vec2 e = b - a;
+  const float l2 = max(dot(e, e), 1e-8);
+  const float h = clamp(dot(p - a, e) / l2, 0.0, 1.0);
+  return 1.0 - smoothstep(halfW - aa, halfW + aa, length(p - (a + e * h)));
+}
+
+float arrowTriangle(vec2 p, vec2 a, vec2 b, vec2 c, float aa) {
+  const float d0 = ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / max(length(b - a), 1e-5);
+  const float d1 = ((c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x)) / max(length(c - b), 1e-5);
+  const float d2 = ((a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x)) / max(length(a - c), 1e-5);
+  return smoothstep(-aa, aa, min(d0, min(d1, d2)));
+}
+
+float arrowHead(vec2 p, vec2 base, vec2 dir, float halfWid, float len, float aa) {
+  const vec2 side = vec2(-dir.y, dir.x);
+  return arrowTriangle(p, base + side * halfWid, base - side * halfWid, base + dir * len, aa);
+}
+
+// action: 0 left, 1 straight, 2 right, 3 U-turn
+float arrowGlyph(vec2 p, float halfLen, float halfH, int action, float aa) {
+  const float sw = clamp(halfH * 0.14, 0.035, 0.085);
+  const float headHalf = halfH * 0.48;
+  const float headLen = clamp(halfH * 0.78, 0.40, 0.78);
+  if (action == 1) {  // straight
+    const vec2 base = vec2(halfLen - headLen, 0.0);
+    float a = arrowLine(p, vec2(-halfLen + 0.08, 0.0), base + vec2(0.04, 0.0), sw, aa);
+    return max(a, arrowHead(p, base, vec2(1.0, 0.0), headHalf, headLen, aa));
+  }
+  if (action == 0 || action == 2) {  // left (+y) or mirrored right (-y)
+    const vec2 q = vec2(p.x, action == 0 ? p.y : -p.y);
+    const float tipY = halfH * 0.92;
+    const float baseY = tipY - headLen;
+    const float stemY = -halfH * 0.55;
+    const float uB = halfLen - headHalf - 0.10;
+    const float uA = max(-halfLen + 0.30, uB - clamp(halfLen * 0.45, 0.35, 0.72));
+    const vec2 base = vec2(uB, baseY);
+    const vec2 A = vec2(uA, stemY), C = vec2(uB, stemY);
+    float a = arrowLine(q, vec2(-halfLen + 0.08, stemY), A, sw, aa);
+    vec2 prev = A;
+    for (int i = 1; i <= 8; i++) {
+      const float t = float(i) / 8.0, u = 1.0 - t;
+      const vec2 pt = u * u * A + 2.0 * u * t * C + t * t * base;
+      a = max(a, arrowLine(q, prev, pt, sw, aa));
+      prev = pt;
+    }
+    return max(a, arrowHead(q, base, vec2(0.0, 1.0), headHalf, headLen, aa));
+  }
+  // U-turn: loop around the right side and come back with the head pointing backwards
+  const float r = halfH * 0.42;
+  const float uC = halfLen - r - 0.18;
+  const float uBase = uC - 0.35;
+  float a = arrowLine(p, vec2(-halfLen + 0.08, -r), vec2(uC, -r), sw, aa);
+  vec2 prev = vec2(uC, -r);
+  for (int i = 1; i <= 12; i++) {
+    const float th = -0.5 * PI + PI * float(i) / 12.0;
+    const vec2 pt = vec2(uC + r * cos(th), r * sin(th));
+    a = max(a, arrowLine(p, prev, pt, sw, aa));
+    prev = pt;
+  }
+  a = max(a, arrowLine(p, vec2(uC, r), vec2(uBase, r), sw, aa));
+  return max(a, arrowHead(p, vec2(uBase, r), vec2(-1.0, 0.0), headHalf, headLen, aa));
+}
+
+// Shared marking-tool renderer for records -10/-11 (lines), -12/-13 (crosswalks), -14/-15 (fillers) and -16/-17 (lane
+// arrows). Junction pads pass pad-local coordinates and the pad index as owner; asphalt passes (s, w) segment coordinates
+// and 100000 + segment index.
 void paintMarkingRecords(vec2 q, int owner, float fade, float grain, inout vec3 paint, inout float paintA) {
   const int ms = int(pc.g.ROADG.d[1].y + 0.5), mc = int(pc.g.ROADG.d[1].z + 0.5);
   for (int k = ms; k < ms + mc;) {
@@ -103,6 +170,34 @@ void paintMarkingRecords(vec2 q, int owner, float fade, float grain, inout vec3 
         }
       }
       k += 1 + max(cnt, 0);
+    } else if (code == -16) {  // lane arrow header (A, B) followed by terminator (-17, C); owner in C.w
+      const vec4 C = pc.g.ROADG.d[2 + 2 * (k + 1)];
+      const vec4 D = pc.g.ROADG.d[3 + 2 * (k + 1)];
+      if (int(C.w + 0.5) == owner && int(D.w - 0.5) == -17) {
+        const int mask = int(A.w + 0.5);
+        const int dir = A.z >= 0.0 ? 1 : -1;
+        const vec2 d = q - A.xy;
+        const vec2 p = vec2(d.x * float(dir), d.y * float(dir));
+        const float halfLen = B.x, laneW = B.y;
+        int n = 0;
+        for (int a = 0; a < 4; a++) if ((mask & (1 << a)) != 0) n++;
+        if (n > 0) {
+          const float slotW = laneW / float(n);
+          const float halfH = min(0.95, slotW * 0.42);
+          const float aa = max(px * 0.75, 0.006);
+          float alpha = 0.0;
+          int slot = 0;
+          for (int a = 0; a < 4; a++) {
+            if ((mask & (1 << a)) == 0) continue;
+            const float cy = (0.5 * float(n - 1) - float(slot)) * slotW;
+            alpha = max(alpha, arrowGlyph(vec2(p.x, p.y - cy), halfLen, halfH, a, aa));
+            slot++;
+          }
+          alpha *= fade;
+          if (alpha > paintA) { paint = vec3(0.78, 0.78, 0.74); paintA = alpha; }
+        }
+      }
+      k += 2;
     } else {
       k++;
     }

@@ -14,6 +14,9 @@ static constexpr News NEWS[] = {
   { "Road building tools",
     "Place straight, curved and grid roads, raise and lower them with PageUp and PageDown, snap to grid, angle and "
     "guidelines, see a live preview and snap label before each click, and upgrade or delete existing roads." },
+  { "Lane rules and road arrows",
+    "Assign per-lane left, straight, right and U-turn movements at junctions from the F8 lane-rule mode, with per-node "
+    "U-turn policies. Procedural arrows on the asphalt are generated from the same lane-rule data." },
   { "Headless vehicle physics",
     "A planet-anchored double-precision vehicle core simulates chassis, suspension, tyres, drivetrain, brakes, reverse, "
     "anti-roll and sleeping. Low-speed tyre relaxation holds static friction below 1.5 m/s, and a curved-planet lane "

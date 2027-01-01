@@ -45,6 +45,13 @@
 #include "volcanoes.h"
 #include "vortex_rings.h"
 #include "../../engine/sandbox_sink.h"
+#include "../../engine/road.h"
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 
 namespace {
 
@@ -9328,6 +9335,224 @@ void testStarSystemsAndVacuum() {
   }
 }
 
+void testRoadLaneRules() {
+  const planet::Chart chart = planet::Chart::of(planet::D3{ 0, 1, 0 });
+  auto addStraight = [](road::RoadNetwork& net, int a, int b) {
+    const road::V2 p0 = net.nodes[size_t(a)].p, p1 = net.nodes[size_t(b)].p;
+    return net.addSegment(a, b, p0 + (p1 - p0) * (1.0 / 3.0), p0 + (p1 - p0) * (2.0 / 3.0), 3.5, 0.10, 1.5, -1);
+  };
+
+  // turn classification and mask bits
+  check(road::classifyTurn({ 1, 0 }, { 1, 0 }) == road::kTurnStraight, "turn classification: straight");
+  check(road::classifyTurn({ 1, 0 }, { 0, 1 }) == road::kTurnLeft, "turn classification: left");
+  check(road::classifyTurn({ 1, 0 }, { 0, -1 }) == road::kTurnRight, "turn classification: right");
+  check(road::classifyTurn({ 1, 0 }, { -1, 0 }) == road::kTurnUturn, "turn classification: U-turn");
+
+  // T junction: auto masks follow the available arms and keep U-turns off at non-terminal nodes
+  road::RoadNetwork t;
+  t.chart = chart;
+  const int west = t.addNode({ -20, 0 }, 0.0);
+  const int mid = t.addNode({ 0, 0 }, 0.0);
+  const int east = t.addNode({ 20, 0 }, 0.0);
+  const int north = t.addNode({ 0, 20 }, 0.0);
+  const int segW = addStraight(t, west, mid);
+  const int segE = addStraight(t, mid, east);
+  const int segN = addStraight(t, mid, north);
+  t.build();
+  check(t.segs[size_t(segW)].lanes.size() == 2 && t.segs[size_t(segW)].lanes[0].dir == 1 &&
+            t.segs[size_t(segW)].lanes[1].dir == -1 &&
+            near(t.segs[size_t(segW)].lanes[0].w, -1.75) && near(t.segs[size_t(segW)].lanes[1].w, 1.75),
+        "existing two-lane layout and offsets are preserved");
+  check(t.laneTurns(mid, segW, 0) == (road::kTurnLeft | road::kTurnStraight),
+        "T junction west approach auto allows left and straight, not U-turn");
+  check(t.laneTurns(mid, segE, 1) == (road::kTurnStraight | road::kTurnRight),
+        "T junction east approach auto allows straight and right");
+  check(t.laneTurns(mid, segN, 1) == (road::kTurnLeft | road::kTurnRight),
+        "T junction north approach auto allows left and right");
+  check(t.feasibleTurns(mid, segW, 0) == (road::kTurnLeft | road::kTurnStraight | road::kTurnUturn),
+        "feasible turns include the available U-turn geometry");
+
+  // explicit lane rules intersect feasible geometry and respect the node U-turn policy
+  check(t.setLaneRule(mid, segW, 0, road::kTurnLeft | road::kTurnRight), "explicit lane rule accepted");
+  check(t.laneRuleMask(mid, segW, 0) == (road::kTurnLeft | road::kTurnRight), "explicit rule mask stored");
+  check(t.laneTurns(mid, segW, 0) == road::kTurnLeft, "explicit rule intersects the feasible turns");
+  check(!t.setLaneRule(mid, segW, 1, road::kTurnLeft), "lane rule rejects a lane that leaves the node");
+  t.setLaneRule(mid, segW, 0, road::kTurnUturn);
+  check(t.laneTurns(mid, segW, 0) == road::kTurnUturn, "explicit U-turn rule works on an auto node");
+  t.setNodeUturn(mid, road::kUturnBan);
+  check(t.laneTurns(mid, segW, 0) == 0, "Uturn ban filters an explicit U-turn rule");
+  t.setNodeUturn(mid, road::kUturnAuto);
+  check(t.laneTurns(mid, segW, 0) == road::kTurnUturn, "explicit U-turn returns when the ban is lifted");
+  t.clearLaneRule(mid, segW, 0);
+  check(t.laneRuleMask(mid, segW, 0) == 0, "clearing a lane rule restores automatic mode");
+  t.setNodeUturn(mid, road::kUturnAllow);
+  check(t.laneTurns(mid, segW, 0) == (road::kTurnLeft | road::kTurnStraight | road::kTurnUturn),
+        "Uturn allow adds U-turn to an automatic lane");
+  t.setNodeUturn(mid, road::kUturnBan);
+  check(t.laneTurns(mid, segW, 0) == (road::kTurnLeft | road::kTurnStraight),
+        "Uturn ban removes U-turn from an automatic lane");
+  t.setNodeUturn(mid, road::kUturnAuto);
+
+  // terminal lanes keep the dead-end U-turn under auto, and arrows follow the same masks
+  road::RoadNetwork dead;
+  dead.chart = chart;
+  const int da = dead.addNode({ 0, 0 }, 0.0);
+  const int db = dead.addNode({ 20, 0 }, 0.0);
+  const int deadSeg = addStraight(dead, da, db);
+  dead.build();
+  check(dead.feasibleTurns(db, deadSeg, 0) == road::kTurnUturn, "terminal node has only U-turn geometry");
+  check(dead.laneTurns(db, deadSeg, 0) == road::kTurnUturn, "terminal lane keeps U-turn under auto");
+  dead.setNodeUturn(db, road::kUturnBan);
+  check(dead.laneTurns(db, deadSeg, 0) == 0, "terminal lane has no turns when U-turns are banned");
+  std::vector<road::GpuSample> bannedArrows;
+  dead.appendLaneMarkRecords(bannedArrows);
+  int bannedArrowCount = 0;
+  for (size_t i = 0; i < bannedArrows.size(); i++)
+    if (std::lround(bannedArrows[i].code) == -16) bannedArrowCount++;
+  check(bannedArrowCount == 1, "a lane with zero allowed turns emits no arrow");
+  dead.setNodeUturn(db, road::kUturnAuto);
+
+  // procedural arrow records: pair layout, owner, placement, direction, mask and width
+  std::vector<road::GpuSample> recs;
+  t.appendLaneMarkRecords(recs);
+  int arrows = 0, filterArrows = 0;
+  bool arrowTerminatorsOK = true, arrowOwnersOK = true, foundForward = false, foundBackward = false;
+  for (size_t i = 0; i + 1 < recs.size(); i++) {
+    if (std::lround(recs[i].code) != -16) continue;
+    const road::GpuSample& h = recs[i];
+    const road::GpuSample& e = recs[i + 1];
+    if (std::lround(e.code) != -17) arrowTerminatorsOK = false;
+    arrows++;
+    const int owner = int(std::llround(e.w));
+    if (owner < 100000 || owner >= 100000 + int(t.segs.size())) arrowOwnersOK = false;
+    if (owner == 100000 + segW) {
+      filterArrows++;
+      if (h.z > 0.5f && std::fabs(h.y - (-1.75f)) < 1e-3f) {
+        foundForward = true;
+        check(near(h.x, t.segs[size_t(segW)].length - road::kLaneArrowEnd, 1e-3),
+              "forward lane arrow sits near the arrival node");
+        check(near(h.h, road::kLaneArrowLen * 0.5, 1e-6), "arrow half length recorded");
+        check(std::llround(h.w) == (road::kTurnLeft | road::kTurnStraight), "arrow mask matches the lane rule");
+        check(near(h.W, 3.5, 1e-6), "arrow lane width is road width over lane count");
+      }
+      if (h.z < -0.5f && std::fabs(h.y - 1.75f) < 1e-3f) {
+        foundBackward = true;
+        check(near(h.x, road::kLaneArrowEnd, 1e-3), "backward lane arrow sits near the other end");
+        check(std::llround(h.w) == road::kTurnUturn, "terminal lane arrow shows its automatic U-turn");
+      }
+    }
+  }
+  check(arrowTerminatorsOK && arrowOwnersOK, "arrow records are valid -16/-17 pairs with segment owners");
+  check(arrows == 6, "T junction emits one arrow per incoming lane");
+  check(filterArrows == 2 && foundForward && foundBackward, "segment arrows carry their direction and placement");
+
+  road::RoadNetwork shortNet;
+  shortNet.chart = chart;
+  const int sa = shortNet.addNode({ 0, 0 }, 0.0);
+  const int sb = shortNet.addNode({ 6, 0 }, 0.0);
+  (void)addStraight(shortNet, sa, sb);
+  shortNet.build();
+  std::vector<road::GpuSample> shortRecs;
+  shortNet.appendLaneMarkRecords(shortRecs);
+  bool anyShortArrow = false;
+  for (const road::GpuSample& r : shortRecs)
+    if (std::lround(r.code) == -16) anyShortArrow = true;
+  check(!anyShortArrow, "short segments skip lane arrows");
+
+  // split remaps far-node rules to the new right half while near-node rules stay on the left half
+  road::RoadNetwork sp;
+  sp.chart = chart;
+  const int spa = sp.addNode({ 0, 0 }, 0.0);
+  const int spb = sp.addNode({ 20, 0 }, 0.0);
+  const int sps = addStraight(sp, spa, spb);
+  sp.build();
+  check(sp.setLaneRule(spb, sps, 0, road::kTurnUturn), "set far-node lane rule");
+  check(sp.setLaneRule(spa, sps, 1, road::kTurnUturn), "set near-node lane rule");
+  const int spm = sp.splitSegment(sps, 0.5);
+  check(spm >= 0 && sp.segs.size() == 2, "split creates the right half");
+  sp.build();
+  check(sp.laneRuleMask(spb, sps + 1, 0) == road::kTurnUturn, "split moves the far-node rule to the right half");
+  check(sp.laneRuleMask(spa, sps, 1) == road::kTurnUturn, "split keeps the near-node rule on the left half");
+  check(sp.laneTurns(spb, sps + 1, 0) == road::kTurnUturn && sp.laneTurns(spa, sps, 1) == road::kTurnUturn,
+        "rules remain effective after a split");
+
+  // reversing mirrors lanes and keeps rules because physical travel and the arrival node stay the same
+  road::RoadNetwork rv;
+  rv.chart = chart;
+  const int rva = rv.addNode({ 0, 0 }, 0.0);
+  const int rvb = rv.addNode({ 20, 0 }, 0.0);
+  const int rvs = addStraight(rv, rva, rvb);
+  rv.build();
+  check(rv.setLaneRule(rvb, rvs, 0, road::kTurnUturn), "set rule before reverse");
+  check(rv.reverseSegment(rvs), "reverse segment succeeds");
+  check(rv.laneArrivesAt(rvs, 0, rvb) && rv.laneRuleMask(rvb, rvs, 0) == road::kTurnUturn &&
+            rv.laneTurns(rvb, rvs, 0) == road::kTurnUturn,
+        "reversing a segment preserves its lane rule");
+  check(near(rv.segs[size_t(rvs)].lanes[0].w, 1.75) && rv.segs[size_t(rvs)].lanes[0].dir == -1 &&
+            near(rv.segs[size_t(rvs)].lanes[1].w, -1.75) && rv.segs[size_t(rvs)].lanes[1].dir == 1,
+        "reversing mirrors lane offsets and directions");
+
+  // delete drops rules on the deleted segment and remaps surviving segments and nodes
+  road::RoadNetwork dl;
+  dl.chart = chart;
+  const int dla = dl.addNode({ 0, 0 }, 0.0);
+  const int dlb = dl.addNode({ 20, 0 }, 0.0);
+  const int dlc = dl.addNode({ 40, 0 }, 0.0);
+  const int dls0 = addStraight(dl, dla, dlb);
+  const int dls1 = addStraight(dl, dlb, dlc);
+  dl.build();
+  check(dl.setLaneRule(dlb, dls0, 0, road::kTurnStraight), "set rule on the segment to be deleted");
+  check(dl.setLaneRule(dlb, dls1, 1, road::kTurnUturn), "set rule on the surviving segment near node");
+  check(dl.setLaneRule(dlc, dls1, 0, road::kTurnUturn), "set rule on the surviving segment far node");
+  dl.build();
+  check(dl.laneRules.size() == 3, "all three lane rules are retained");
+  check(dl.deleteSegment(dls0), "delete first segment succeeds");
+  check(dl.segs.size() == 1 && dl.nodes.size() == 2, "delete cleans up the orphan node");
+  check(dl.laneRules.size() == 2, "delete drops the removed segment's rule");
+  check(dl.laneRuleMask(0, 0, 1) == road::kTurnUturn && dl.laneRuleMask(1, 0, 0) == road::kTurnUturn,
+        "surviving rules are remapped to the new segment and node ids");
+  check(dl.laneTurns(0, 0, 1) == road::kTurnUturn && dl.laneTurns(1, 0, 0) == road::kTurnUturn,
+        "remapped rules remain effective");
+
+  // changing road type to a layout where the rule's lane no longer arrives at its node prunes the rule
+  road::RoadNetwork pr;
+  pr.chart = chart;
+  const int pra = pr.addNode({ 0, 0 }, 0.0);
+  const int prb = pr.addNode({ 20, 0 }, 0.0);
+  const int prs = addStraight(pr, pra, prb);
+  pr.build();
+  check(pr.setLaneRule(pra, prs, 1, road::kTurnUturn), "set rule on a backward lane");
+  check(pr.setSegmentType(prs, 1), "change segment to a one-way layout");
+  check(pr.laneRules.empty() && pr.laneRuleMask(pra, prs, 1) == 0, "build prunes rules whose lane no longer arrives at the node");
+
+  // layout signature covers node policy, topology and sorted rule entries
+  road::RoadNetwork sig = t;
+  sig.clearLaneRules();
+  sig.setNodeUturn(mid, road::kUturnAuto);
+  const uint64_t sigBase = road::laneLayoutSignature(sig);
+  sig.setNodeUturn(mid, road::kUturnAllow);
+  const uint64_t sigPolicy = road::laneLayoutSignature(sig);
+  check(sigPolicy != sigBase, "lane signature includes node U-turn policy");
+  sig.setNodeUturn(mid, road::kUturnAuto);
+  check(road::laneLayoutSignature(sig) == sigBase, "restoring node U-turn policy restores the signature");
+  sig.setLaneRule(mid, segW, 0, road::kTurnLeft);
+  const uint64_t sigRule = road::laneLayoutSignature(sig);
+  check(sigRule != sigBase, "lane signature includes explicit lane rules");
+  sig.clearLaneRule(mid, segW, 0);
+  check(road::laneLayoutSignature(sig) == sigBase, "clearing a lane rule restores the signature");
+  sig.addNode({ 40, 0 }, 0.0);
+  check(road::laneLayoutSignature(sig) != sigBase, "lane signature includes node topology");
+  road::RoadNetwork o1 = t, o2 = t;
+  o1.clearLaneRules();
+  o2.clearLaneRules();
+  o1.setLaneRule(mid, segW, 0, road::kTurnLeft);
+  o1.setLaneRule(mid, segE, 1, road::kTurnStraight);
+  o2.setLaneRule(mid, segE, 1, road::kTurnStraight);
+  o2.setLaneRule(mid, segW, 0, road::kTurnLeft);
+  check(road::laneLayoutSignature(o1) == road::laneLayoutSignature(o2),
+        "lane signature is independent of rule insertion order");
+}
+
 int main() {
   testMaterials();
   testAdapterPlanet();
@@ -9403,6 +9628,7 @@ int main() {
   testLiquefaction();
   testEarthScalePlanet();
   testSwimming();
+  testRoadLaneRules();
   testStarSystemsAndVacuum();
   std::printf("sandbox tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
