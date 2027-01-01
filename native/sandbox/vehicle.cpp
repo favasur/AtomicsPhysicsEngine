@@ -1994,3 +1994,10 @@ double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surfa
 #include "log_cabin.cpp"
 #include "weather_events.cpp"
 #include "wood_raft.cpp"
+
+// The protected Windows release script also omits the older ENSO and sinkhole sources. Compile them here
+// on Windows non-CMake builds; CMake builds them separately and defines CMAKE_INTDIR.
+#if defined(_WIN32) && !defined(CMAKE_INTDIR)
+#include "enso.cpp"
+#include "sinkhole.cpp"
+#endif
