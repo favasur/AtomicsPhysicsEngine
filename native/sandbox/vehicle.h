@@ -494,6 +494,34 @@ class WaveWaterQuery final : public WaterQuery {
   double gravityMps2 = StandardGravityMps2;
 };
 
+// Water query backed by the sandbox world. The sea covers the low ground of WorldAdapter::groundHeight, planet radius and
+// local gravity come from the world, and wave trains use that gravity for deep-water dispersion and fade over shallows.
+// Set waveHeightFactor to zero for a level sea that still follows the world's coastline and gravity.
+class WorldWaterQuery final : public WaterQuery {
+ public:
+  explicit WorldWaterQuery(const WorldAdapter& world, double waveHeightFactor = 1.0,
+                          double meanHeightMeters = 0.0, double gravityDepth = 0.0);
+  double planetRadius() const override;
+  bool sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const override;
+  double localGravityMps2(const PlanetAnchor& anchor) const override;
+
+  double waveHeightFactor = 1.0;  // 0 level sea, 1 normal swell
+  double meanHeightMeters = 0.0;  // sea level over the adapter's zero height
+  double gravityDepth = 0.0;      // 0 = adapter surface gravity; >0 = interior depth
+  // Wind and nearby storm fields. Wind speed raises wave height and steepness with a fetch-limited
+  // Beaufort-like curve; a nearby storm (hurricane/typhoon/tornado) adds a local raised sea and chop.
+  void setWindMps(double windMps);
+  void setStorm(const Vec3& centerPlanet, double radiusMeters, double strength);
+  void clearStorm();
+  double windMps = 0.0;
+  double stormStrength = 0.0;
+  Vec3 stormCenterPlanet{};
+  double stormRadiusMeters = 0.0;
+
+ private:
+  const WorldAdapter& world_;
+};
+
 enum class VesselType : uint8_t { Boat = 0, Kayak = 1, JetSki = 2 };
 
 struct HullTriangle {
@@ -518,6 +546,9 @@ struct HullSpec {
   double sideDragCdA = 0.0;                         // extra directional drag sideways, m^2
   double linearWaterDamping = 100.0;                // N*s/m at full submersion
   double angularWaterDamping = 180.0;               // N*m*s/rad at full submersion
+  double sleepDelay = 1.0;                          // s settled before a floating vessel becomes a static record
+  double sleepSpeed = 0.05;                         // m/s
+  double sleepAngularSpeed = 0.05;                  // rad/s
 };
 
 struct BoatSpec {
@@ -593,6 +624,15 @@ struct VesselForces {
   double rightingArmM = 0.0;
 };
 
+// Static record kept while a floating, settled vessel sleeps: it uses no live physics slot.
+struct VesselStaticRecord {
+  uint64_t id = 0;
+  uint8_t body = 0;
+  PlanetAnchor anchor;
+  Quat orientation;
+  bool valid = false;
+};
+
 class Vessel {
  public:
   Vessel() = default;
@@ -618,8 +658,17 @@ class Vessel {
   bool jetIntakeSubmerged() const { return jetIntakeSubmerged_; }
   uint64_t id() const { return id_; }
   int body() const { return body_; }
+  bool asleep() const { return asleep_; }
+  bool wake();
+  // Player entry wakes a parked vessel and clears its static record.
+  bool enter() { return wake(); }
+  // External bump or player entry: wakes the vessel and applies a planet-space impulse at a planet-space offset
+  // from the centre of mass.
+  void bump(const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
+  const VesselStaticRecord& parkedRecord() const { return parkedRecord_; }
 
  private:
+  bool inputActive(const VesselControlInput& control) const;
   void rebuildHullData();
   void updateRiderLean(double steer, double dt);
   VesselForces integrate(double dt);
@@ -638,8 +687,73 @@ class Vessel {
   double paddlePhase_ = 1.5707963267948966;
   double engineRpm_ = 1200.0;
   bool jetIntakeSubmerged_ = false;
+  bool asleep_ = false;
+  double sleepTimer_ = 0.0;
   uint64_t id_ = 0;
   int body_ = 0;
+  VesselStaticRecord parkedRecord_;
+};
+
+// Keeps active vessels in the 224 live slots and parked, asleep vessels in compact static records.
+// A parked vessel uses no live slot; entering or bumping it takes a free slot before it simulates again.
+class VesselFleet {
+ public:
+  static constexpr size_t MaxLiveSlots = 224;
+
+  bool add(Vessel& vessel);
+  bool remove(uint64_t id);
+  size_t sync();
+  Vessel* enter(uint64_t id);
+  Vessel* bump(uint64_t id, const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet = {});
+  Vessel* find(uint64_t id) const;
+  const std::vector<Vessel*>& liveVessels() const { return live_; }
+  const std::vector<VesselStaticRecord>& parkedRecords() const { return parked_; }
+  size_t liveSlotCount() const { return live_.size(); }
+  size_t parkedCount() const { return parked_.size(); }
+
+ private:
+  bool hasLive(const Vessel* vessel) const;
+  void removeLive(const Vessel* vessel);
+  void updateRecord(const Vessel& vessel);
+
+  std::vector<Vessel*> vessels_;
+  std::vector<Vessel*> live_;
+  std::vector<VesselStaticRecord> parked_;
+};
+
+// Small playable demo: one boat, one kayak and one jet ski near open water. The active vessel takes the input,
+// the others float idle, and the fleet keeps live slots in sync with vessel sleep.
+// Finds the nearest open-water surface within the search radius of `near` and returns its planet direction.
+bool findOpenWater(const WorldAdapter& world, const WaterQuery& water, const PlanetAnchor& near, PlanetAnchor& out,
+                   double timeSeconds = 0.0);
+
+class VesselDemo {
+ public:
+  static constexpr int Count = 3;
+
+  VesselDemo();
+  const VesselSpec& spec(int index) const;
+  Vessel& vessel(int index);
+  const Vessel& vessel(int index) const;
+  int activeIndex() const { return active_; }
+  void select(int index);
+  Vessel& activeVessel();
+  const Vessel& activeVessel() const;
+  VesselFleet& fleet() { return fleet_; }
+  const VesselFleet& fleet() const { return fleet_; }
+  // Finds adjacent deep water near the supplied anchor, resets all three vessels there in a loose row, and clears
+  // the fleet. Returns false when no open water is found within the search radius.
+  bool spawnNear(const WorldAdapter& world, const WaterQuery& water, const PlanetAnchor& near,
+                 double timeSeconds = 0.0);
+  // Steps the active vessel with input and the other two with idle controls, then syncs the fleet.
+  void step(const VesselControlInput& input, const WaterQuery& water, double dt);
+
+ private:
+  VesselSpec specs_[Count];
+  Vessel vessels_[Count];
+  VesselFleet fleet_;
+  int active_ = 0;
+  uint64_t nextId_ = 1;
 };
 
 // Advances a Tier 1 vehicle along a lane centerline at speedMps for dt seconds. Updates sMeters and the vehicle's
@@ -648,3 +762,7 @@ double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surfa
                               double dt, LanePoseFn sampleLane, void* userData);
 
 }  // namespace sandbox::vehicle
+
+// Engine bridge headers: app.cpp includes vehicle.h at global scope, so the weather-event declarations are
+// available inside the engine include namespace without changing the protected app.cpp include list.
+#include "weather_events.h"

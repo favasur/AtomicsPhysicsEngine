@@ -225,6 +225,36 @@ void main() {
   vec3 V = normalize(pc.g.cam - vP), N = normalize(vN);
   if (dot(N, V) < 0.0) N = -N;
   float grain = n3(vP * 2.7), fine = n3(vP * 23.0);
+  if (vKind > 21.5) {
+    // vehicle spawner window drawn in the road pass: 22 panel, 23 border, 24 tile, 25 selected tile,
+    // 26 icon light, 27 icon dark, 28 idle accent
+    vec3 col = vKind < 22.5 ? vec3(0.035, 0.075, 0.095)
+             : vKind < 23.5 ? vec3(0.20, 0.44, 0.50)
+             : vKind < 24.5 ? vec3(0.10, 0.22, 0.27)
+             : vKind < 25.5 ? vec3(0.957, 0.757, 0.404)
+             : vKind < 26.5 ? vec3(0.93, 0.96, 0.94)
+             : vKind < 27.5 ? vec3(0.03, 0.06, 0.07)
+             : vec3(0.40, 0.58, 0.63);
+    o = vec4(col, 1.0);
+    return;
+  }
+  if (vKind > 12.5) {
+    // spawn models: 13 boat hull, 14 kayak hull, 15 jet ski hull, 16 dark trim/riders/wheels, 17 wood/paddle, 18 cabin,
+    // 19 car paint, 20 truck body, 21 bicycle frame
+    vec3 col = vKind < 13.5 ? vec3(0.80, 0.82, 0.85)
+             : vKind < 14.5 ? vec3(0.95, 0.47, 0.08)
+             : vKind < 15.5 ? vec3(0.08, 0.56, 0.78)
+             : vKind < 16.5 ? vec3(0.10, 0.12, 0.15)
+             : vKind < 17.5 ? vec3(0.60, 0.39, 0.18)
+             : vKind < 18.5 ? vec3(0.88, 0.84, 0.72)
+             : vKind < 19.5 ? vec3(0.72, 0.11, 0.09)
+             : vKind < 20.5 ? vec3(0.16, 0.32, 0.58)
+             : vKind < 21.5 ? vec3(0.86, 0.58, 0.10)
+             : vec3(0.66, 0.49, 0.34);
+    packLit(N, 1.0);
+    o = vec4(finish(col, vP), 1.0);
+    return;
+  }
   if (vKind > 8.5) {
     // live road tool preview: 9 pending geometry (amber), 10 snap marker (cyan), 11 delete target (red), 12 upgrade target (green)
     vec3 col = vKind < 9.5 ? vec3(1.0, 0.72, 0.12)

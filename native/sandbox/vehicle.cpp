@@ -154,6 +154,148 @@ bool WaveWaterQuery::sampleWater(const PlanetAnchor& point, double timeSeconds, 
   return true;
 }
 
+namespace {
+
+constexpr double TwoPi = 6.28318530717958647692;
+constexpr double DeepWavePeriods[6] = { 7.1, 5.6, 4.4, 3.5, 2.8, 2.2 };
+constexpr double DeepWaveAmplitudes[6] = { 0.17, 0.13, 0.09, 0.055, 0.035, 0.022 };
+constexpr double CoastalWavePeriods[4] = { 7.1, 5.6, 4.4, 3.1 };
+constexpr double CoastalWaveAmplitudes[4] = { 0.15, 0.105, 0.070, 0.040 };
+constexpr double WavePhases[6] = { 0.0, 1.3, 2.7, 4.1, 5.2, 0.7 };
+constexpr double WaveDirections[6][3] = {
+  { 0.91, 0.32, 0.25 }, { -0.35, 0.88, 0.31 }, { 0.28, -0.42, 0.86 },
+  { -0.72, -0.38, 0.58 }, { 0.42, 0.76, -0.50 }, { -0.24, 0.55, -0.80 },
+};
+
+double smoothStep(double edge0, double edge1, double x) {
+  const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+Vec3 waveDirection(int i) {
+  const double* d = WaveDirections[i % 6];
+  return normalized(Vec3{ d[0], d[1], d[2] });
+}
+
+// One wave train on the sphere. The wave vector is tangent to the planet so the gradient lies in the local sea surface.
+void addWaveTrain(const Vec3& dir, const Vec3& direction, double k, double omega, double amplitude, double shapeE2,
+                  double phase, Vec3& gradient, Vec3& velocity, double& height) {
+  const double along = dot(direction, dir);
+  const Vec3 tangent = direction - dir * along;
+  if (lengthOf(tangent) < 1e-12) return;
+  const double s = std::sin(phase), c = std::cos(phase);
+  height += amplitude * (s - shapeE2 * std::cos(2.0 * phase));
+  gradient += tangent * (amplitude * k * (c + 2.0 * shapeE2 * std::sin(2.0 * phase)));
+  velocity += tangent * (amplitude * omega * c) + dir * (amplitude * omega * s);
+}
+
+}  // namespace
+
+WorldWaterQuery::WorldWaterQuery(const WorldAdapter& world, double waveHeightFactor_, double meanHeightMeters_,
+                                 double gravityDepth_)
+    : waveHeightFactor(waveHeightFactor_),
+      meanHeightMeters(meanHeightMeters_),
+      gravityDepth(gravityDepth_),
+      world_(world) {}
+
+void WorldWaterQuery::setWindMps(double value) {
+  windMps = std::isfinite(value) ? std::clamp(value, 0.0, 120.0) : 0.0;
+}
+
+void WorldWaterQuery::setStorm(const Vec3& centerPlanet, double radiusMeters, double strength) {
+  const double l = lengthOf(centerPlanet);
+  stormCenterPlanet = l > 1e-12 ? centerPlanet / l : Vec3{};
+  stormRadiusMeters = std::isfinite(radiusMeters) ? std::max(0.0, radiusMeters) : 0.0;
+  stormStrength = std::isfinite(strength) ? std::clamp(strength, 0.0, 4.0) : 0.0;
+}
+
+void WorldWaterQuery::clearStorm() {
+  stormStrength = 0.0;
+  stormRadiusMeters = 0.0;
+  stormCenterPlanet = Vec3{};
+}
+
+double WorldWaterQuery::planetRadius() const { return world_.radius(); }
+
+double WorldWaterQuery::localGravityMps2(const PlanetAnchor& anchor) const {
+  return gravityAt(world_, anchor, gravityDepth);
+}
+
+bool WorldWaterQuery::sampleWater(const PlanetAnchor& point, double timeSeconds, WaterSample& sample) const {
+  sample = WaterSample{};
+  if (!std::isfinite(timeSeconds)) return false;
+  const double radius = world_.radius();
+  if (!(radius > 0.0) || !std::isfinite(radius)) return false;
+  const Vec3 dir = anchorDirection(point);
+  const double ground = world_.groundHeight(PlanetAnchor{ dir.x, dir.y, dir.z, 0.0 });
+  if (!std::isfinite(ground)) return false;
+  const double mean = meanHeightMeters;
+  const double meanDepth = mean - ground;
+  if (!(meanDepth > 0.0)) return false;
+  const double g = localGravityMps2(PlanetAnchor{ dir.x, dir.y, dir.z, ground });
+  const double factor = std::isfinite(waveHeightFactor) ? std::max(0.0, waveHeightFactor) : 0.0;
+  // Wind raises the significant wave height along a fetch-limited curve: H ~ 0.005 * V^2 to a cap.
+  // At 10 m/s this gives about 1.6x the calm swell; at 20 m/s about 3.2x; at 32 m/s about 5.5x.
+  const double wind = std::max(0.0, std::isfinite(windMps) ? windMps : 0.0);
+  const double windFactor = wind > 0.5 ? 1.0 + 0.030 * wind + 0.0045 * wind * wind : 1.0;
+  double stormFactor = 1.0;
+  if (stormStrength > 0.0 && stormRadiusMeters > 0.0 && lengthOf(stormCenterPlanet) > 0.5) {
+    // Great-circle distance from this sample to the storm eye, in metres.
+    const double ang = std::acos(std::clamp(dot(dir, stormCenterPlanet), -1.0, 1.0));
+    const double d = ang * radius;
+    const double q = d / stormRadiusMeters;
+    const double eye = 0.45 + 0.55 * smoothStep(0.04, 0.28, q);  // calm eye, violent wall
+    const double fall = 1.0 - smoothStep(0.30, 1.0, q);
+    stormFactor = 1.0 + stormStrength * eye * fall;
+  }
+  const double seaState = factor * windFactor * stormFactor;
+  const double open = smoothStep(2.0, 6.5, meanDepth);
+  Vec3 gradient{}, velocity{};
+  double elevation = 0.0;
+  if (seaState > 0.0) {
+    if (open > 0.0) {
+      // Stronger winds also stretch the dominant wave train toward longer period and wavelength,
+      // so rough seas become both taller and steeper rather than just scaled copies of a calm swell.
+      const double windStretch = 1.0 + 0.010 * wind + 0.15 * stormStrength;
+      for (int i = 0; i < 6; i++) {
+        const double period = DeepWavePeriods[i] * windStretch;
+        const double wavelength = std::max(0.1, g * period * period / TwoPi);
+        const double k = TwoPi / wavelength;
+        const double omega = TwoPi / period;
+        const Vec3 direction = waveDirection(i);
+        const double phase = WavePhases[i] + k * radius * dot(direction, dir) - omega * timeSeconds;
+        const double sets = 0.92 + 0.24 * std::sin(0.135 * timeSeconds + 0.6 * i);
+        const double amplitude = DeepWaveAmplitudes[i] * seaState * open * sets;
+        const double steep = 0.18 + 0.05 * std::min(1.0, wind / 20.0) + 0.10 * std::min(1.0, stormStrength * 0.5);
+        addWaveTrain(dir, direction, k, omega, amplitude, steep, phase, gradient, velocity, elevation);
+      }
+    }
+    if (open < 1.0) {
+      const double shoal = std::min(1.35, 1.15 * std::max(0.0, meanDepth) * (1.0 + 0.12 * stormStrength));
+      const double speed = std::sqrt(g * std::max(0.05, meanDepth));
+      const double tau = 20.0 * std::sqrt(std::max(0.0, meanDepth) / g);
+      for (int i = 0; i < 4; i++) {
+        const double period = CoastalWavePeriods[i];
+        const double wavelength = std::max(0.1, period * speed);
+        const double k = TwoPi / wavelength;
+        const double omega = TwoPi / period;
+        const Vec3 direction = waveDirection(i);
+        const double phase = WavePhases[i] + k * radius * dot(direction, dir) + omega * (timeSeconds + tau);
+        const double sets = 0.92 + 0.24 * std::sin(0.135 * (timeSeconds + tau) + 0.6 * i);
+        const double amplitude = CoastalWaveAmplitudes[i] * seaState * (1.0 - open) * shoal * sets;
+        addWaveTrain(dir, direction, k, omega, amplitude, -0.25, phase, gradient, velocity, elevation);
+      }
+    }
+  }
+  const double surface = mean + elevation;
+  if (!(surface > ground)) return false;
+  sample.valid = true;
+  sample.height = surface;
+  sample.normalPlanet = normalized(dir - gradient);
+  sample.velocityPlanet = velocity;
+  return true;
+}
+
 WorldSurfaceQuery::WorldSurfaceQuery(const WorldAdapter& world, const EditStore* store,
                                      const std::vector<ExcavationRecord>* extraTunnels)
     : world_(world), store_(store), extraTunnels_(extraTunnels) {}
@@ -1145,8 +1287,36 @@ void Vessel::reset(const PlanetAnchor& anchor, const Quat& orientation, uint64_t
   paddlePhase_ = 1.5707963267948966;
   engineRpm_ = spec_.type == VesselType::JetSki ? std::max(1.0, spec_.jetSki.idleRpm) : 0.0;
   jetIntakeSubmerged_ = false;
+  asleep_ = false;
+  sleepTimer_ = 0.0;
+  parkedRecord_ = VesselStaticRecord{};
   id_ = id;
   body_ = body;
+}
+
+bool Vessel::inputActive(const VesselControlInput& control) const {
+  return std::fabs(control.throttle) > 0.02 || std::fabs(control.brake) > 0.02 ||
+         std::fabs(control.steer) > 0.02 || control.strokeActive;
+}
+
+bool Vessel::wake() {
+  const bool wasAsleep = asleep_;
+  asleep_ = false;
+  sleepTimer_ = 0.0;
+  parkedRecord_.valid = false;
+  return wasAsleep;
+}
+
+void Vessel::bump(const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet) {
+  wake();
+  const double mass = std::max(0.1, spec_.hull.massKg);
+  const Quat q = normalized(state_.orientation);
+  state_.velocityLocal += rotate(conjugate(q), impulsePlanet / mass);
+  const Vec3 angularImpulsePlanet = cross(pointOffsetPlanet, impulsePlanet);
+  const Vec3 angularImpulseBody = rotate(conjugate(q), angularImpulsePlanet);
+  state_.angularVelocityLocal.x += angularImpulseBody.x / std::max(1e-6, spec_.hull.Ixx);
+  state_.angularVelocityLocal.y += angularImpulseBody.y / std::max(1e-6, spec_.hull.Iyy);
+  state_.angularVelocityLocal.z += angularImpulseBody.z / std::max(1e-6, spec_.hull.Izz);
 }
 
 void Vessel::setFixedStep(double seconds) {
@@ -1169,6 +1339,11 @@ void Vessel::updateRiderLean(double steer, double dt) {
 
 VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& water, double frameDt) {
   if (!(frameDt > 0.0) || !std::isfinite(frameDt)) return lastForces_;
+  if (inputActive(control)) wake();
+  if (asleep_) {
+    accumulator_ = 0.0;
+    return VesselForces{};
+  }
   accumulator_ += std::min(frameDt, 0.25);
   bool ran = false;
   VesselForces forces = lastForces_;
@@ -1177,6 +1352,7 @@ VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& w
     forces = substep(control, water, water.localGravityMps2(state_.anchor), fixedStep_);
     accumulator_ -= fixedStep_;
     ran = true;
+    if (asleep_) { accumulator_ = 0.0; break; }
   }
   if (ran) lastForces_ = forces;
   return lastForces_;
@@ -1185,6 +1361,11 @@ VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& w
 VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& water, double gravityMps2,
                           double frameDt) {
   if (!(frameDt > 0.0) || !std::isfinite(frameDt)) return lastForces_;
+  if (inputActive(control)) wake();
+  if (asleep_) {
+    accumulator_ = 0.0;
+    return VesselForces{};
+  }
   accumulator_ += std::min(frameDt, 0.25);
   bool ran = false;
   VesselForces forces = lastForces_;
@@ -1193,6 +1374,7 @@ VesselForces Vessel::step(const VesselControlInput& control, const WaterQuery& w
     forces = substep(control, water, gravityMps2, fixedStep_);
     accumulator_ -= fixedStep_;
     ran = true;
+    if (asleep_) { accumulator_ = 0.0; break; }
   }
   if (ran) lastForces_ = forces;
   return lastForces_;
@@ -1205,6 +1387,8 @@ VesselForces Vessel::substep(const VesselControlInput& control, const WaterQuery
 VesselForces Vessel::substep(const VesselControlInput& control, const WaterQuery& water, double gravityMps2,
                              double dt) {
   if (!(dt > 0.0) || !std::isfinite(dt)) return VesselForces{};
+  if (inputActive(control)) wake();
+  if (asleep_) return VesselForces{};
   const double radius = water.planetRadius();
   if (!(radius > 0.0) || !std::isfinite(radius)) return VesselForces{};
   if (spec_.hull.verticesLocal.empty() || spec_.hull.triangles.empty()) return VesselForces{};
@@ -1507,8 +1691,252 @@ VesselForces Vessel::substep(const VesselControlInput& control, const WaterQuery
   out.torquePlanet = totalTorque;
   out.forceLocal = Vec3{ dot(totalForce, frame.forward), dot(totalForce, frame.right), dot(totalForce, frame.up) };
   out.torqueLocal = Vec3{ dot(totalTorque, frame.forward), dot(totalTorque, frame.right), dot(totalTorque, frame.up) };
+
+  // Parked, settled floating vessels sleep and leave the live physics slots until input or a bump wakes them.
+  const bool quiet = !inputActive(in) && totalSubmergedArea > 0.0 &&
+                     lengthOf(state_.velocityLocal) < spec_.hull.sleepSpeed &&
+                     lengthOf(state_.angularVelocityLocal) < spec_.hull.sleepAngularSpeed;
+  if (quiet) sleepTimer_ += dt;
+  else sleepTimer_ = 0.0;
+  const double delay = spec_.hull.sleepDelay > 0.0 ? spec_.hull.sleepDelay : 1.0;
+  if (quiet && sleepTimer_ >= delay) {
+    asleep_ = true;
+    state_.velocityLocal = Vec3{};
+    state_.angularVelocityLocal = Vec3{};
+    riderLeanLocal_ = Vec3{};
+    dynamicComLocal_ = spec_.hull.comLocal;
+    engineRpm_ = spec_.type == VesselType::JetSki ? std::max(1.0, spec_.jetSki.idleRpm) : 0.0;
+    jetIntakeSubmerged_ = false;
+    parkedRecord_ = VesselStaticRecord{ id_, uint8_t(std::clamp(body_, 0, 255)), state_.anchor, state_.orientation, true };
+    lastForces_ = VesselForces{};
+    return lastForces_;
+  }
   lastForces_ = out;
   return lastForces_;
+}
+
+bool VesselFleet::hasLive(const Vessel* vessel) const {
+  return std::find(live_.begin(), live_.end(), vessel) != live_.end();
+}
+
+void VesselFleet::removeLive(const Vessel* vessel) {
+  live_.erase(std::remove(live_.begin(), live_.end(), vessel), live_.end());
+}
+
+void VesselFleet::updateRecord(const Vessel& vessel) {
+  const VesselStaticRecord& record = vessel.parkedRecord();
+  for (VesselStaticRecord& existing : parked_) {
+    if (existing.id == record.id) { existing = record; return; }
+  }
+  parked_.push_back(record);
+}
+
+bool VesselFleet::add(Vessel& vessel) {
+  for (Vessel* existing : vessels_) {
+    if (existing == &vessel) return true;
+    if (vessel.id() != 0 && existing->id() == vessel.id()) return false;
+  }
+  if (!vessel.asleep() && live_.size() >= MaxLiveSlots) return false;
+  vessels_.push_back(&vessel);
+  if (vessel.asleep()) {
+    if (vessel.parkedRecord().valid) updateRecord(vessel);
+  } else {
+    live_.push_back(&vessel);
+  }
+  return true;
+}
+
+bool VesselFleet::remove(uint64_t id) {
+  for (auto it = vessels_.begin(); it != vessels_.end(); ++it) {
+    if ((*it)->id() != id) continue;
+    Vessel* vessel = *it;
+    removeLive(vessel);
+    parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                                 [id](const VesselStaticRecord& r) { return r.id == id; }),
+                  parked_.end());
+    vessels_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+size_t VesselFleet::sync() {
+  for (Vessel* vessel : vessels_) {
+    if (vessel->asleep()) {
+      removeLive(vessel);
+      if (vessel->parkedRecord().valid) updateRecord(*vessel);
+    } else if (!hasLive(vessel) && live_.size() < MaxLiveSlots) {
+      live_.push_back(vessel);
+    }
+  }
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [this](const VesselStaticRecord& r) {
+                                 for (Vessel* vessel : vessels_) {
+                                   if (vessel->id() == r.id && vessel->asleep() && vessel->parkedRecord().valid)
+                                     return false;
+                                 }
+                                 return true;
+                               }),
+                parked_.end());
+  return live_.size();
+}
+
+Vessel* VesselFleet::find(uint64_t id) const {
+  for (Vessel* vessel : vessels_) if (vessel->id() == id) return vessel;
+  return nullptr;
+}
+
+Vessel* VesselFleet::enter(uint64_t id) {
+  Vessel* vessel = find(id);
+  if (vessel == nullptr) return nullptr;
+  if (!vessel->asleep()) {
+    if (hasLive(vessel)) return vessel;
+    if (live_.size() >= MaxLiveSlots) return nullptr;
+    live_.push_back(vessel);
+    return vessel;
+  }
+  if (live_.size() >= MaxLiveSlots) return nullptr;
+  vessel->enter();
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [id](const VesselStaticRecord& r) { return r.id == id; }),
+                parked_.end());
+  live_.push_back(vessel);
+  return vessel;
+}
+
+Vessel* VesselFleet::bump(uint64_t id, const Vec3& impulsePlanet, const Vec3& pointOffsetPlanet) {
+  Vessel* vessel = find(id);
+  if (vessel == nullptr) return nullptr;
+  if (!hasLive(vessel) && live_.size() >= MaxLiveSlots) return nullptr;
+  vessel->bump(impulsePlanet, pointOffsetPlanet);
+  parked_.erase(std::remove_if(parked_.begin(), parked_.end(),
+                               [id](const VesselStaticRecord& r) { return r.id == id; }),
+                parked_.end());
+  if (!hasLive(vessel)) live_.push_back(vessel);
+  return vessel;
+}
+
+VesselDemo::VesselDemo() {
+  specs_[0] = makeBoatSpec();
+  specs_[1] = makeKayakSpec();
+  specs_[2] = makeJetSkiSpec();
+  for (int i = 0; i < Count; i++) vessels_[i].setSpec(specs_[i]);
+}
+
+const VesselSpec& VesselDemo::spec(int index) const {
+  return specs_[std::clamp(index, 0, Count - 1)];
+}
+
+Vessel& VesselDemo::vessel(int index) { return vessels_[std::clamp(index, 0, Count - 1)]; }
+
+const Vessel& VesselDemo::vessel(int index) const { return vessels_[std::clamp(index, 0, Count - 1)]; }
+
+void VesselDemo::select(int index) { active_ = std::clamp(index, 0, Count - 1); }
+
+bool findOpenWater(const WorldAdapter& world, const WaterQuery& water, const PlanetAnchor& near, PlanetAnchor& out,
+                   double timeSeconds) {
+  const double radius = world.radius();
+  if (!(radius > 0.0) || !std::isfinite(radius)) return false;
+  const Vec3 nearDir = anchorDirection(near);
+  if (!(lengthOf(nearDir) > 0.5)) return false;
+  double cxA[3] = {}, czA[3] = {};
+  world.axesAt(near, cxA, czA);
+  const Vec3 ax{ cxA[0], cxA[1], cxA[2] }, az{ czA[0], czA[1], czA[2] };
+  auto tryDir = [&](const Vec3& dir) {
+    const PlanetAnchor flat{ dir.x, dir.y, dir.z, 0.0 };
+    const double ground = world.groundHeight(flat);
+    if (!std::isfinite(ground) || ground > -1.6) return false;
+    WaterSample ws;
+    if (!water.sampleWater(flat, timeSeconds, ws) || !ws.valid) return false;
+    out = PlanetAnchor{ dir.x, dir.y, dir.z, 0.0 };
+    return true;
+  };
+  if (tryDir(nearDir)) return true;
+  for (int ring = 1; ring <= 40; ring++) {
+    const double r = double(ring) * 12.0;
+    for (int k = 0; k < 12; k++) {
+      const double a = TwoPi * (double(k) + 0.5) / 12.0;
+      const Vec3 tangent = ax * (std::cos(a) * r / radius) + az * (std::sin(a) * r / radius);
+      const Vec3 dir = normalized(nearDir + tangent);
+      if (tryDir(dir)) return true;
+    }
+  }
+  return false;
+}
+
+Vessel& VesselDemo::activeVessel() { return vessels_[active_]; }
+
+const Vessel& VesselDemo::activeVessel() const { return vessels_[active_]; }
+
+bool VesselDemo::spawnNear(const WorldAdapter& world, const WaterQuery& water, const PlanetAnchor& near,
+                           double timeSeconds) {
+  const double radius = world.radius();
+  if (!(radius > 0.0) || !std::isfinite(radius)) return false;
+  const Vec3 nearDir = anchorDirection(near);
+  if (!(lengthOf(nearDir) > 0.5)) return false;
+  double cxA[3] = {}, czA[3] = {};
+  world.axesAt(near, cxA, czA);
+  const Vec3 ax{ cxA[0], cxA[1], cxA[2] }, az{ czA[0], czA[1], czA[2] };
+
+  Vec3 centerDir{};
+  bool found = false;
+  auto tryDir = [&](const Vec3& dir) {
+    const PlanetAnchor flat{ dir.x, dir.y, dir.z, 0.0 };
+    const double ground = world.groundHeight(flat);
+    if (!std::isfinite(ground) || ground > -1.6) return false;
+    WaterSample ws;
+    if (!water.sampleWater(flat, timeSeconds, ws) || !ws.valid) return false;
+    centerDir = dir;
+    return true;
+  };
+  if (tryDir(nearDir)) found = true;
+  for (int ring = 1; ring <= 40 && !found; ring++) {
+    const double r = double(ring) * 12.0;
+    for (int k = 0; k < 12 && !found; k++) {
+      const double a = TwoPi * (double(k) + 0.5) / 12.0;
+      const Vec3 tangent = ax * (std::cos(a) * r / radius) + az * (std::sin(a) * r / radius);
+      const Vec3 dir = normalized(nearDir + tangent);
+      if (tryDir(dir)) found = true;
+    }
+  }
+  if (!found) return false;
+
+  const PlanetAnchor centerFlat{ centerDir.x, centerDir.y, centerDir.z, 0.0 };
+  double cxC[3] = {}, czC[3] = {};
+  world.axesAt(centerFlat, cxC, czC);
+  const Vec3 forward{ cxC[0], cxC[1], cxC[2] }, side{ czC[0], czC[1], czC[2] };
+  const double fwdOffset[Count] = { 0.0, -1.5, 1.5 };
+  const double sideOffset[Count] = { 0.0, 3.6, -3.6 };
+  const int body = world.body();
+  fleet_ = VesselFleet{};
+  for (int i = 0; i < Count; i++) {
+    Vec3 dir = normalized(centerDir + (forward * fwdOffset[i] + side * sideOffset[i]) / radius);
+    PlanetAnchor flat{ dir.x, dir.y, dir.z, 0.0 };
+    WaterSample ws;
+    double surface = 0.0;
+    if (!(water.sampleWater(flat, timeSeconds, ws) && ws.valid)) {
+      dir = centerDir;
+      flat = centerFlat;
+      if (water.sampleWater(flat, timeSeconds, ws) && ws.valid) surface = ws.height;
+    } else {
+      surface = ws.height;
+    }
+    const double hullOriginHeight = specs_[i].type == VesselType::JetSki ? 0.05 : 0.0;
+    const double anchorHeight = surface + hullOriginHeight + specs_[i].hull.comLocal.z;
+    const Quat q = orientationFromUpForward(dir, forward);
+    vessels_[i].setSpec(specs_[i]);
+    vessels_[i].reset({ dir.x, dir.y, dir.z, anchorHeight }, q, nextId_++, body);
+    fleet_.add(vessels_[i]);
+  }
+  return fleet_.liveSlotCount() == size_t(Count);
+}
+
+void VesselDemo::step(const VesselControlInput& input, const WaterQuery& water, double dt) {
+  for (int i = 0; i < Count; i++) {
+    const VesselControlInput& in = i == active_ ? input : VesselControlInput{};
+    vessels_[i].step(in, water, dt);
+  }
+  fleet_.sync();
 }
 
 double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surface, double& sMeters, double speedMps,
