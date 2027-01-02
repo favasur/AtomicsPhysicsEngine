@@ -263,10 +263,23 @@ void Game::control(float dt) {
     float g0 = !(beach.live() && beach.liveFrames > 4) ? float(std::max(terrainAt(under()), -1.4) - W.datum)
                                                        : std::max(gr[0], gr[1] - 1.48f);
     float roadH;
-    if (beach.live() && beach.liveFrames > 4 && roadGround(eye.x, eye.z, roadH)) g0 = roadH;
+    const float feet = eye.y - 1.60f;
+    if (beach.live() && beach.liveFrames > 4 && roadGround(eye.x, eye.z, feet, roadH)) g0 = roadH;
     float floor_ = std::max(g0, surv ? standing(eye.x, eye.z, eye.y - 1.6f) : -1e9f) + 1.6f;
     jump -= grav() * dt;
     eye.y += jump * dt;
+    // underside ceiling: a rising body stops at deckH - slabThickness under a bridge deck
+    if (jump > 0 && beach.live() && beach.liveFrames > 4) {
+      const planet::D3 un = under();
+      const double ceilH = road::ceilingHeight(un, planet::height(un), double(feet) + W.datum);
+      if (ceilH < 1e299) {
+        const double maxFeet = ceilH - 1.80;
+        if (double(eye.y) - 1.60 + W.datum > maxFeet) {
+          eye.y = float(maxFeet - W.datum + 1.60);
+          jump = 0;
+        }
+      }
+    }
     if (inDeepWater() && eye.y < waterTop() + 0.15f) {
       // a dive into deep water: no fall hurt, you come up floating and swim on
       eye.y = waterTop() + 0.12f;
@@ -285,15 +298,18 @@ void Game::control(float dt) {
   } else if (!deepWater(dt)) {
     const float on = surv && !fly ? standing(eye.x, eye.z, eye.y - 1.6f) : -1e9f;
     float ground = std::max(gr[0], on), roadH;
-    if (roadGround(eye.x, eye.z, roadH)) ground = std::max(on, roadH);  // the road is level from curb to curb
+    bool roadTunnel = false;
+    const float feet = eye.y - (low ? 0.60f : 1.60f);
+    if (roadGround(eye.x, eye.z, feet, roadH, 0.7f, &roadTunnel)) ground = std::max(on, roadH);  // level from curb to curb
+    const float waterLift = roadTunnel ? -1e9f : gr[1] + 0.12f;
     if (on > gr[0] && on < eye.y - 2.3f ||
         !fly && surv && on < gr[0] && gr[0] < eye.y - 2.5f && standingOn > gr[0]) {  // off the edge of a floor
       airborne = true;
       jump = 0;
     }
-    if (!fly && seat < 0 && eye.y - std::max(ground + 1.60f, gr[1] + 0.12f) > LEDGE) airborne = true, jump = 0;
+    if (!fly && seat < 0 && eye.y - std::max(ground + 1.60f, waterLift) > LEDGE) airborne = true, jump = 0;
     standingOn = on;
-    float target = fly ? gr[0] + 0.15f : low ? ground + 0.60f : std::max(ground + 1.60f, gr[1] + 0.12f);
+    float target = fly ? gr[0] + 0.15f : low ? ground + 0.60f : std::max(ground + 1.60f, waterLift);
     if (fly) eye.y = std::max(eye.y, target);
     else if (seat < 0) eye.y += (target - eye.y) * (1.0f - std::exp(-dt * (low ? 12.0f : 9.0f)));
   }
@@ -369,9 +385,26 @@ void Game::planetMove(float dt, float f, float r, float sp) {
   // In water the stroke surge pulses the forward pull and water drag slows every change of velocity.
   const bool swimDeep = inDeepWater();
   if (swimDeep) sp *= std::clamp(swimSurge, 0.2f, 1.3f);
+  // snow: deep powder drags and sinks, a compacted track carries you faster
+  const bool snowy = !fly && !airborne && footing() == synth::Steps::SNOW && snowDepthHere > 0.01f;
+  if (snowy) {
+    const Vec3 rr = right();
+    const float force = sandbox::snow::kRiderWeightN;
+    const float area = crouching() ? sandbox::snow::kFootAreaM2 * 1.25f : sandbox::snow::kFootAreaM2;
+    const float rho = sandbox::snow::snow_density_kg_m3(windy(), 3.f);
+    const auto cl = gSnowTracks.sample_contact({ eye.x + rr.x * 0.11f, eye.z + rr.z * 0.11f }, snowDepthHere, force, area, rho);
+    const auto cr = gSnowTracks.sample_contact({ eye.x - rr.x * 0.11f, eye.z - rr.z * 0.11f }, snowDepthHere, force, area, rho);
+    snowDragNow = 0.5f * (cl.drag_factor + cr.drag_factor);
+    snowSpeedNow = 0.5f * (cl.speed_scale + cr.speed_scale);
+    sp *= snowSpeedNow;
+  } else {
+    snowDragNow = 0.f;
+    snowSpeedNow = 1.f;
+  }
   // a trunk is in the way
   // your weight has to be set going by your feet, and in the air there is nothing to push against
-  const float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : swimDeep ? 1 - std::exp(-dt * 2.6f) : 1 - std::exp(-dt * (airborne ? 1.4f : 13.f));
+  float k = fly ? 1 - std::exp(-dt * 3.5f) : ice ? 1 - std::exp(-dt * 2.0f) : swimDeep ? 1 - std::exp(-dt * 2.6f) : 1 - std::exp(-dt * (airborne ? 1.4f : 13.f));
+  if (snowy && snowDragNow > 0.f) k *= 1.0f - 0.35f * std::clamp(snowDragNow, 0.f, 1.f);  // deep powder is sluggish to start
   if (!fly && !swimDeep && beach.live() && beach.liveFrames > 4) sp = wading(sp, beach.stateAt(1)[1] - std::max(beach.stateAt(1)[0], eye.y - 1.6f));
   vel = { vel.x + (want.x * sp - vel.x) * k, vel.y + (want.y * sp - vel.y) * k, vel.z + (want.z * sp - vel.z) * k };
   const float over = float(planet::R / (planet::R + std::max(0.0, eye.y + W.datum)));
@@ -386,8 +419,47 @@ void Game::planetMove(float dt, float f, float r, float sp) {
     if (ax != 0 && wall(eye.x + ax + rx, eye.z)) vel.x = 0;
     if (az != 0 && wall(eye.x + (vel.x != 0 ? ax : 0), eye.z + az + rz)) vel.z = 0;
   }
-  eye.x += vel.x * over * dt;
-  eye.z += vel.z * over * dt;
+  float nextX = eye.x + vel.x * over * dt, nextZ = eye.z + vel.z * over * dt;
+  if (!fly && beach.live() && beach.liveFrames > 4) {
+    const float feet = eye.y - (crouching() ? 0.60f : 1.60f);
+    const planet::D3 cand = W.chart.dir(nextX, nextZ);
+    planet::D3 clamped;
+    if (road::clampToParapet(cand, double(feet) + W.datum, 0.7, 0.35, clamped)) {
+      double cx = 0, cz = 0;
+      W.chart.at(clamped, cx, cz);
+      nextX = float(cx);
+      nextZ = float(cz);
+      vel.x *= 0.25f;
+      vel.z *= 0.25f;
+    }
+    // concrete bridge piers and portal columns push the player radially outward and cancel inward velocity
+    planet::D3 bodyDir = W.chart.dir(nextX, nextZ), pushedDir, pillarN;
+    double pushDist = 0;
+    if (road::resolvePillarSphere(bodyDir, double(feet) + W.datum, double(feet) + 1.8 + W.datum, 0.35,
+                                  pushedDir, pillarN, pushDist)) {
+      double cx = 0, cz = 0;
+      W.chart.at(pushedDir, cx, cz);
+      nextX = float(cx);
+      nextZ = float(cz);
+      const float lx = float(planet::dot(pillarN, W.chart.X)), lz = float(planet::dot(pillarN, W.chart.Z));
+      const float inward = vel.x * lx + vel.z * lz;
+      if (inward < 0) { vel.x -= lx * inward; vel.z -= lz * inward; }
+    }
+    // subway bore walls and crown push the walking player radially inward and cancel outward velocity
+    double feetLocal = double(feet) + W.datum;
+    planet::D3 subDir = W.chart.dir(nextX, nextZ), subOut;
+    if (road::clampToSubwayBorePlanet(subDir, feetLocal, 0.35, 1.75, subOut)) {
+      double cx = 0, cz = 0;
+      W.chart.at(subOut, cx, cz);
+      nextX = float(cx);
+      nextZ = float(cz);
+      eye.y = float(feetLocal - W.datum + (crouching() ? 0.60 : 1.60));
+      vel.x *= 0.35f;
+      vel.z *= 0.35f;
+    }
+  }
+  eye.x = nextX;
+  eye.z = nextZ;
   if (surv && !fly) bump();
   if (fly) eye.y += vel.y * dt;
   else vel.y = 0;

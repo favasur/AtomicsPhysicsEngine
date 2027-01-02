@@ -256,6 +256,23 @@ void Game::wrecksOn(float dt) {
         o.q = { o.q.x * l, o.q.y * l, o.q.z * l, o.q.w * l };
       }
       const Vec3 X = o.q.turn({ 1, 0, 0 }), Y = o.q.turn({ 0, 1, 0 }), Z = o.q.turn({ 0, 0, 1 });
+      // concrete pillars: push the rigid body radially outward and cancel its inward velocity component
+      {
+        const float hr = std::max(o.h.x, o.h.z), hy = std::max({ o.h.x, o.h.y, o.h.z });
+        const planet::D3 dirW = W.chart.dir(o.p.x, o.p.z);
+        planet::D3 outW, nrmW;
+        double pushD = 0;
+        if (road::resolvePillarSphere(dirW, double(o.p.y) + W.datum - hy, double(o.p.y) + W.datum + hy, hr,
+                                      outW, nrmW, pushD) && pushD > 0) {
+          double nx = 0, nz = 0;
+          W.chart.at(outW, nx, nz);
+          o.p.x = float(nx);
+          o.p.z = float(nz);
+          const float lx = float(planet::dot(nrmW, W.chart.X)), lz = float(planet::dot(nrmW, W.chart.Z));
+          const float vin = o.v.x * lx + o.v.z * lz;
+          if (vin < 0) { o.v.x -= lx * vin; o.v.z -= lz * vin; }
+        }
+      }
       Vec3 r{};
       float deep = 0, sum = 0;
       Vec3 n{ 0, 1, 0 };

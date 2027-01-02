@@ -30,6 +30,11 @@ inline void Beach::record(VkCommandBuffer v, Globals g, double dt) {
     vk::barrier(c, { vk::TRANSFER, vk::COPY_WRITE }, { vk::ALL_STAGES, vk::SHADER_READ });
     roadCopied = roadRevision;
   }
+  if (snowRevision != snowCopied) {
+    vk::copy(c, SNOWstage[now.slot], SNOW[now.slot]);
+    vk::barrier(c, { vk::TRANSFER, vk::COPY_WRITE }, { vk::ALL_STAGES, vk::SHADER_READ });
+    snowCopied = snowRevision;
+  }
   if (now.newWood) copyWood(c, now, WOOD);
   moveWindow(c, now);
   watchSky(c, now);
@@ -245,6 +250,26 @@ inline void Beach::setAddresses(Globals& g) const {
   g.PORTAL = PORTAL.at;
   g.ROADV = ROADV.at;
   g.ROADG = ROADG.at;
+  g.SNOW = SNOW[slot()].at;
+}
+
+inline void Beach::setSnow(const sandbox::snow::SnowTrackPatch& patch, float snowDepth, bool active) {
+  const int sl = slot();
+  if (!SNOWstage[sl].b) return;
+  float* h = (float*)SNOWstage[sl].map;
+  h[0] = (float)patch.origin_ix;
+  h[1] = (float)patch.origin_iz;
+  h[2] = patch.cell_size;
+  h[3] = active ? snowDepth : 0.f;
+  h[4] = active ? 1.f : 0.f;
+  h[5] = (float)sandbox::snow::SnowTrackPatch::kRes;
+  h[6] = h[7] = 0.f;
+  float* d = h + 8;
+  for (std::size_t i = 0; i < patch.cells.size(); ++i) {
+    d[2 * i] = std::clamp(patch.cells[i].delta_h, -1.f, 1.f);
+    d[2 * i + 1] = std::clamp(patch.cells[i].compaction, 0.f, 1.f);
+  }
+  snowRevision++;
 }
 
 // ---- the simulation

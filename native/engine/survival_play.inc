@@ -849,6 +849,18 @@ void Game::chartOn() {
       for (auto& f : s.fish) over(f.p, 0), over(f.goal, 0);
       for (auto& o : s.shots) over(o.p, 0);
       for (auto& o : s.wrecks) over(o.p, 0), o.gx = 1e9f;
+      for (auto& p : gSurvClay.piles)
+        if (p.chart == s.chart) {
+          over(p.pos, 0);
+          p.chart = W.chart.id;
+        }
+      for (auto& sb : gSurvClay.bricks)
+        if (sb.chart == s.chart) {
+          over(sb.pos, 0);
+          sb.chart = W.chart.id;
+        }
+      gSurvClay.lime.clear();
+      gSurvClay.limeChart = 0;
     }
     s.cast = false;
     s.on = W.chart;
@@ -956,16 +968,23 @@ void Game::survive(float dt, const Input& mine) {
   homeTick(dt);
   curioTick(dt);
   buildTick(dt);
+  curioClimateTick(*this, dt);
   craftTick(dt);
   if (menuOpen || editing) return;
+
+  // Q places the chosen item on the floor; R chooses it (curioClayControls)
+  curioClayControls(*this, dt, mine);
 
   // ---- choosing: number keys, or the wheel through what you own
   int own[Sv::ITEMS], n = 0;
   for (int i = 0; i < Sv::ITEMS; i++)
     if (Sv::held(i) && s.have[i] > 0) own[n++] = i;
   const int was = s.hand;
-  if (s.making < 0) buildKeys(mine);
-  if ((mine.hit['Q'] || mine.hit['0']) && s.building < 0) s.hand = -1;
+  if (s.making < 0) {
+    // B combines a ground pile into a brick; when it does, it does not also open the build menu
+    if (!(s.building < 0 && mine.hit['B'] && curioCombinePiles(*this))) buildKeys(mine);
+  }
+  if ((mine.hit['Q'] || mine.hit['0']) && s.building < 0 && !curioClayTookQ()) s.hand = -1;
   for (int k = 0; k < n && k < 9; k++)
     if (mine.hit['1' + k] && s.building < 0) s.hand = s.hand == own[k] ? -1 : own[k];
   if (n && std::fabs(mine.wheel) > 0.5f && !clickHold && s.building < 0) {
@@ -1120,6 +1139,8 @@ void Game::survive(float dt, const Input& mine) {
   if (mine.hit['E']) eWaits = true;
   prompt.clear();
   const bool there = reachFor(false, prompt);
+  curioClayPrompt(*this, prompt);
+  curioClimatePrompt(*this, prompt);
   if (eWaits && (s.hand != Sv::HAMMER || !mine.key['E'])) {
     eWaits = false;
     std::string w;
@@ -1246,6 +1267,30 @@ void Game::stage(Globals& g) {
         put_(f.p, upright(f.dead ? Vec3{ 1, 0.1f, 0 } : Vec3{ 0, 1, 0 }, { std::sin(f.yaw), 0, std::cos(f.yaw) }), f.shape, 1,
              f.seed, f.dead ? 0.f : 0.6f * std::sin(f.beat));
     if (s.cast) put_(s.bob, upright({ 0, 0, 1 }, { 0, 1, 0 }), Sv::S_FEATHER, 1.2f, 3);
+    for (const SurvPile& pile : gSurvClay.piles) {
+      if (pile.chart != W.chart.id || pile.seed != planet::worldSeed) continue;
+      int n = pile.water;
+      for (int k = 0; k < kSurvRawCount; k++) n += pile.count[k];
+      if (n <= 0) continue;
+      const float size = std::clamp(0.36f + 0.06f * float(std::min(n, 8)), 0.4f, 0.95f);
+      const Vec3 p{ pile.pos.x, pile.pos.y + 0.035f, pile.pos.z };
+      if (leng(add(p, e, -1)) < 16.f && seen(p, 0.22f))
+        put_(p, Quat{ 0, 0, 0, 1 }, Sv::M_CLAY, size, float((pile.id * 37u) % 997u), 0, 0);
+    }
+    for (const SurvLimestone& rock : gSurvClay.lime) {
+      if (rock.chart != W.chart.id || rock.seed != planet::worldSeed) continue;
+      const Vec3 p{ rock.pos.x, rock.pos.y + 0.18f * rock.size, rock.pos.z };
+      if (leng(add(p, e, -1)) < 70.f && seen(p, 0.4f * rock.size))
+        put_(p, Quat{ 0, 0, 0, 1 }, Sv::S_ROCK, rock.size, float((rock.key * 11u) % 997u), 0, 0);
+    }
+    for (const SurvBrick& sb : gSurvClay.bricks) {
+      if (sb.chart != W.chart.id || sb.seed != planet::worldSeed) continue;
+      const sandbox::homestead::Brick& b = sb.brick;
+      const float size = std::clamp(std::max(b.length_m, b.width_m) / 0.12f, 0.8f, 4.0f);
+      const Vec3 p{ sb.pos.x, sb.pos.y + b.height_m * 0.5f, sb.pos.z };
+      if (leng(add(p, e, -1)) < 16.f && seen(p, std::max(0.2f, b.length_m * 0.5f)))
+        put_(p, Quat{ 0, 0, 0, 1 }, Sv::M_CLAY, size, float((sb.id * 53u) % 997u), 0, 0);
+    }
     const std::vector<Shown> built = buildShown();
     for (const Shown& o : built)
       if (leng(add(o.p, e, -1)) < (planet::wild ? 160 : 320) && seen(add(o.p, { 0, 1, 0 }), 2.4f)) {

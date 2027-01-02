@@ -7,19 +7,29 @@ float iceClear = 0.0;  // how much of this pixel is bare ice: what it mirrors (s
 vec3 snowCol(vec3 alb, vec3 N, vec3 V, vec3 S, vec2 p, vec3 sunC, float vis, vec3 amb) {
   // vis: how much sun reaches it, 0 to 1. amb: daylight times how open it is
   float d = dot(N, S), wrap = max((d + 0.22) / 1.22, 0.0);
-  vec3 c = alb / PI *
-           (sunC * vis * mix(max(d, 0.0), wrap, 0.6) + amb * vec3(0.90, 0.99, 1.10) * (0.60 + 0.40 * N.y) +
+  float comp = clamp(snowCompaction(p), 0.0, 1.0);
+  vec3 c = alb / PI * mix(1.0, 0.86, comp) *
+           (sunC * vis * mix(max(d, 0.0), wrap, mix(0.6, 0.35, comp)) +
+            amb * mix(vec3(0.90, 0.99, 1.10), vec3(0.78, 0.90, 1.08), comp) * (0.60 + 0.40 * N.y) +
             sunC * max(S.y, 0.0) * vec3(0.030, 0.050, 0.085) * (1.0 - vis));
   if (px < 0.02 && vis > 0.02) {
     vec3 H = normalize(S + V);
-    float g = max(0.0016, exp2(ceil(log2(px * 1.3))));
-    for (int k = 0; k < 2; k++) {
-      vec3 h = hash3(ivec2(floor(p / g)) + k * 77, 971), e = hash3(ivec2(floor(p / g)) + k * 77, 972);
-      if (e.x > 0.16) continue;
-      vec3 n = normalize(N + (h - 0.5) * 1.5);
-      c += sunC * vis * 2.6 * raised(max(dot(n, H), 0.0), 500.0) * (0.3 + e.y) * smoothstep(0.02, 0.006, px);
-      g *= 2.0;
+    float glint = 0.16 * (1.0 - 0.72 * comp);
+    if (glint > 0.0) {
+      float g = max(0.0016, exp2(ceil(log2(px * 1.3))));
+      for (int k = 0; k < 2; k++) {
+        vec3 h = hash3(ivec2(floor(p / g)) + k * 77, 971), e = hash3(ivec2(floor(p / g)) + k * 77, 972);
+        if (e.x > glint) continue;
+        vec3 n = normalize(N + (h - 0.5) * 1.5);
+        c += sunC * vis * 2.6 * raised(max(dot(n, H), 0.0), 500.0) * (0.3 + e.y) * (1.0 - 0.55 * comp) *
+             smoothstep(0.02, 0.006, px);
+        g *= 2.0;
+      }
     }
+  }
+  if (comp > 0.0) {  // packed tracks have a tighter, subtle sheen
+    vec3 H = normalize(S + V);
+    c += sunC * vis * comp * 0.04 * raised(max(dot(N, H), 0.0), 80.0);
   }
   return c;
 }

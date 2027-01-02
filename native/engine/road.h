@@ -50,6 +50,49 @@ enum Marking : uint32_t {
 // leaves the hillside surface intact and adds an inward arch shell
 enum SurfaceMode : uint8_t { kSurfaceFill = 0, kSurfaceBridge = 1, kSurfaceTunnel = 2 };
 
+// span classification shared by roads and railways
+enum class SpanKind : uint8_t { Ground = kSurfaceFill, Fill = kSurfaceFill, Bridge = kSurfaceBridge, Tunnel = kSurfaceTunnel };
+
+// corridor type stored on nodes and segments. Road and rail graphs stay separate at nodes unless a crossing node is built.
+enum class CorridorKind : uint8_t { Road = 0, Rail = 1 };
+
+// automatic grade separation, rail geometry and tunnel constants
+inline constexpr double kMinClearance = 5.3;         // metres, road headroom over another corridor
+inline constexpr double kRailClearance = 6.0;        // metres, headroom over an electrified railway
+inline constexpr double kClearanceMargin = 4.0;      // metres, corridor overlap margin for crossing tests
+inline constexpr double kSpanPad = 3.0;              // metres, bridge interval pad past the crossing
+inline constexpr double kSlabThickness = 1.1;        // metres, box-girder deck depth
+inline constexpr double kParapetHeight = 0.95;       // metres above the bridge deck
+inline constexpr double kPierShoulderMargin = 1.25;  // metres beside the lower corridor edge
+inline constexpr double kPierColumnHalf = 0.55;      // metres, portal column half width
+inline constexpr double kPierBeamDepth = 0.55;       // metres, portal crossbeam depth
+inline constexpr double kShallowMergeDeg = 20.0;     // degrees, skip the wide pad and paint a gore
+inline constexpr double kRailMaxGrade = 0.03;        // 3.0 percent maximum longitudinal rail grade
+inline constexpr double kRailMinRadius = 180.0;      // metres minimum horizontal rail curve radius
+inline constexpr double kRailTunnelDepth = 6.5;      // metres overburden for a double-track rail tunnel
+inline constexpr double kTunnelHysteresis = 1.5;     // metres hysteresis band between cut and tunnel
+inline constexpr double kRoadTunnelClearance = 5.3;  // metres vault clearance for road tunnels
+inline constexpr double kRailGauge = 1.435;          // metres standard gauge
+inline constexpr double kRailHalfGauge = 0.7175;     // metres from track centre to rail head
+inline constexpr double kTrackSpacing = 3.8;         // metres between double-track centres
+inline constexpr double kSleeperSpacing = 0.65;      // metres between transverse sleepers
+
+// subway profile: the same 1.435 m gauge as mainline rail, but tighter curves, steeper portal ramps and a bored tube or
+// cut-and-cover box bore below the terrain instead of a surface ballast bed
+enum class RailProfile : uint8_t { Mainline = 0, Subway = 1 };
+inline constexpr double kSubwayMinRadius = 80.0;      // metres minimum horizontal curve radius for metro rolling stock
+inline constexpr double kSubwayMaxGrade = 0.045;      // 4.5 percent maximum grade on subway portal ramps
+inline constexpr double kSubwayPortalDepth = 5.0;     // metres overburden where a subway line enters its bore (above bore crown)
+inline constexpr double kSubwayBoreRadius = 2.55;     // metres inner radius of a single-track bored tube
+inline constexpr double kSubwayBoreCenter = 1.15;     // metres bore centre above rail head h(s)
+inline constexpr double kSubwayBoreHeight = 4.4;      // metres crown height of a double-track or station box bore
+inline constexpr double kSubwayPlatformWidth = 3.4;  // metres platform width each side of the track bed
+inline constexpr double kSubwayPlatformHeight = 1.05; // metres platform deck above rail head h(s)
+inline constexpr double kSubwayPlatformLength = 80.0; // metres straight platform cavern at a station node
+inline constexpr double kSubwayRingSpacing = 0.8;     // metres between cast-iron/concrete bore ring joints
+inline constexpr double kSubwayLightSpacing = 14.0;   // metres between emissive tunnel strip lights
+inline constexpr double kSubwayShaftHalfWidth = 1.5;  // metres stair/escalator shaft half width
+
 // one traffic lane of a road segment: signed lateral offset (+left of node0 -> node1) and travel direction
 // (+1 travels node0 -> node1, -1 travels node1 -> node0). Forward lanes keep right (negative w), backward lanes keep right
 // on the opposite side (positive w), so a two-lane road is {-1.75, +1} and {+1.75, -1}.
@@ -219,6 +262,7 @@ struct Sample {
   uint8_t mode = kSurfaceFill;
   uint8_t wall = 0;        // cut deep enough for a retaining wall
   uint8_t rail = 0;        // high fill or bridge with a guardrail
+  uint8_t damaged = 0;     // a cut bridge or missing track triggers train derailment
 };
 
 // a query point in the road's local plane: arc length, signed lateral offset (+ is left) and profile height
@@ -240,6 +284,12 @@ struct RoadNode {
   uint32_t marks = kMarkAll;  // per-node marking rule (Marking bits); 0 draws none
   double laneOffset = 0;       // +-w lane offset for guide arcs; 0 uses half the road half width
   UturnPolicy uturn = kUturnAuto;  // U-turn policy for lanes arriving at this node
+  bool shallowMerge = false;   // shallow slip merge: no wide pad, painted triangular gore instead
+  CorridorKind kind = CorridorKind::Road;
+  bool crossingNode = false;   // level crossing: both road and rail may join and share this node height
+  double elevationOffset = 0.0;  // metres relative to H_terrain; negative values sit below the terrain (subway depth)
+  RailProfile railProfile = RailProfile::Mainline;
+  bool stationNode = false;      // subway StationNode: promoted to a flat cavern with platforms when underground
 };
 
 // one cubic Bezier P0..P3 with its own half-width, sample array and the node IDs its two ends are pinned to
@@ -249,7 +299,7 @@ struct RoadSegment {
   static constexpr int kMinSeg = 2, kMaxSeg = 1024;
   static constexpr double kSmooth = 12.0;  // metres, half width of the moving average over raw terrain
   static constexpr double kMaxToe = 80.0;  // metres, longest embankment toe that is followed
-  static constexpr double kBridgeRise = 8.0;    // fill higher than this over raw terrain becomes a bridge
+  static constexpr double kBridgeRise = 6.0;    // fill higher than this over raw terrain becomes a bridge
   static constexpr double kBridgeWater = 2.0;   // clearance over below-sea-level terrain
   static constexpr double kTunnelDepth = 6.0;   // overburden deeper than this becomes a tunnel
   static constexpr double kWallCut = 1.0;       // cut deeper than this gets a retaining wall
@@ -258,6 +308,14 @@ struct RoadSegment {
   static constexpr double kPierSpacing = 20.0;
   static constexpr double kLotSpacing = 18.0, kLotDepth = 6.0, kLotHalf = 5.0, kShoulder = 1.5;
 
+  CorridorKind kind = CorridorKind::Road;
+  RailProfile railProfile = RailProfile::Mainline;  // mainline surface rail or subway rail
+  bool forcedUnderground = false;  // keep every sample kSurfaceTunnel regardless of overburden
+  bool subwayStation = false;      // underground station platform cavern zone on this segment
+  double platformS0 = 0, platformS1 = 0;  // platform cavern arc-length range
+  double platformHalfWidth = 0;           // expanded cavern half width (track half width + platform width)
+  int trackCount = 1;      // 1 = single track, 2 = double track for Rail
+  bool manualElevated = false;  // manually toggled estacade
   V2 ctrl[4];  // P0, P1, P2, P3 in the chart's local plane
   int node0 = -1, node1 = -1;
   int type = 0;            // index into roadTypes(), -1 for a custom width/layout
@@ -269,11 +327,30 @@ struct RoadSegment {
   double flatStart = 0, flatEnd = 0;  // metres of flat approach at each shared node
   std::vector<double> lut;  // cumulative arc length at kLut + 1 values of t
   std::vector<Sample> sample;
-  struct BridgePier { V2 p; double top = 0, bottom = 0; };
+  struct SpanInterval { double s0 = 0, s1 = 0; };
+  struct BridgePier {
+    V2 p;                  // column base centre, or gantry centre for a portal
+    double top = 0, bottom = 0;
+    bool portal = false;   // two columns joined by a crossbeam over a lower road or pad
+    V2 axis{ 1, 0 };       // unit vector from the gantry centre to the second column
+    double halfSpan = 0;   // centre to column centre for a portal
+    double bottom2 = 0;    // second column base for a portal
+    double beamBottom = 0; // crossbeam underside; top is the deck underside
+  };
   struct Lot { V2 c; double yaw = 0, halfLen = 5, halfWid = 3, h = 0; int side = 1; };
+  std::vector<SpanInterval> bridgeSpans;  // merged arc-length intervals on bridge
   std::vector<BridgePier> piers;
   std::vector<Lot> lots;
   double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
+
+  bool isSubway() const { return kind == CorridorKind::Rail && railProfile == RailProfile::Subway; }
+  bool inPlatform(double s) const { return subwayStation && s >= platformS0 - 1e-6 && s <= platformS1 + 1e-6; }
+  double tunnelHalfWidthAt(double s) const { return inPlatform(s) ? std::max(platformHalfWidth, halfWidth) : halfWidth; }
+  bool circularBoreAt(double s) const { return isSubway() && trackCount <= 1 && !inPlatform(s); }
+  double tunnelClearanceAt(double s) const {
+    if (isSubway()) return circularBoreAt(s) ? kSubwayBoreCenter + kSubwayBoreRadius : kSubwayBoreHeight;
+    return kind == CorridorKind::Rail ? kRailClearance : kRoadTunnelClearance;
+  }
 
   V2 at(double t) const {
     const double u = 1 - t;
@@ -326,10 +403,58 @@ struct RoadSegment {
     }
   }
 
+  // lock the plan curve straight across a subway platform cavern: samples in the platform zone follow the chord from the
+  // station node to the platform boundary, then recompute the frame normals so the tangent is constant there
+  void lockPlatformStraight() {
+    const int n = int(sample.size()) - 1;
+    if (!subwayStation || n < 3 || !(ds > 1e-9)) return;
+    auto rebuildNormals = [&]() {
+      auto pos = [&](int k) { return V2{ sample[size_t(k)].x, sample[size_t(k)].z }; };
+      for (int i = 0; i <= n; i++) {
+        const V2 d = i == 0 ? pos(1) - pos(0) : i == n ? pos(n) - pos(n - 1) : pos(i + 1) - pos(i - 1);
+        const double l = len2(d);
+        const double tx = l > 1e-12 ? d.x / l : 1, tz = l > 1e-12 ? d.z / l : 0;
+        sample[size_t(i)].nx = -tz;
+        sample[size_t(i)].nz = tx;
+      }
+    };
+    const bool lockStart = platformS0 <= 1e-6 && platformS1 > ds;
+    const bool lockEnd = platformS1 >= length - 1e-6 && platformS0 < length - ds;
+    if (lockStart && lockEnd) {
+      const V2 a{ sample[0].x, sample[0].z }, b{ sample[size_t(n)].x, sample[size_t(n)].z };
+      for (int i = 1; i < n; i++) {
+        const double f = double(i) / double(n);
+        sample[size_t(i)].x = a.x + (b.x - a.x) * f;
+        sample[size_t(i)].z = a.z + (b.z - a.z) * f;
+      }
+    } else {
+      if (lockStart) {
+        const int k = std::clamp(int(std::llround(platformS1 / ds)), 1, n - 1);
+        const V2 a{ sample[0].x, sample[0].z }, b{ sample[size_t(k)].x, sample[size_t(k)].z };
+        for (int i = 1; i < k; i++) {
+          const double f = double(i) / double(k);
+          sample[size_t(i)].x = a.x + (b.x - a.x) * f;
+          sample[size_t(i)].z = a.z + (b.z - a.z) * f;
+        }
+      }
+      if (lockEnd) {
+        const int k = std::clamp(int(std::llround(platformS0 / ds)), 1, n - 1);
+        const V2 a{ sample[size_t(n)].x, sample[size_t(n)].z }, b{ sample[size_t(k)].x, sample[size_t(k)].z };
+        for (int i = k + 1; i < n; i++) {
+          const double f = double(n - i) / double(n - k);
+          sample[size_t(i)].x = a.x + (b.x - a.x) * f;
+          sample[size_t(i)].z = a.z + (b.z - a.z) * f;
+        }
+      }
+    }
+    rebuildNormals();
+  }
+
   // build h(s): raw terrain, moving average, endpoints pinned to the shared node heights, the forward/backward
   // |dh/ds| <= maxGrade clamp (with smoothing passes so grade crests are not sharp kinks), and flat junction approaches
-  void buildProfile(const planet::Chart& chart, double hStart, double hEnd, double flat0, double flat1) {
-    flatten();
+  void buildProfile(const planet::Chart& chart, double hStart, double hEnd, double flat0, double flat1,
+                    bool doFlatten = true) {
+    if (doFlatten) flatten();
     const int n = int(sample.size()) - 1;
     if (n < kMinSeg) return;
     // raw terrain under each sample, then a moving average
@@ -358,7 +483,7 @@ struct RoadSegment {
     // clamp the longitudinal grade |dh/ds| <= maxGrade, with both endpoints pinned to their shared node elevation. A
     // steeper natural rise is cut into the hill; a steeper fall stays raised as an embankment over the gully. A short
     // smoothing pass between clamps rounds the grade crests without letting any slope pass the limit.
-    double g = maxGrade;
+    double g = kind == CorridorKind::Rail ? std::min(maxGrade, isSubway() ? kSubwayMaxGrade : kRailMaxGrade) : maxGrade;
     g = std::max(g, (std::fabs(hEnd - hStart) / length) * 1.0001 + 1e-12);
     const double step = g * ds;
     auto clampPass = [&]() {
@@ -382,24 +507,70 @@ struct RoadSegment {
     for (int i = 0; i <= j0; i++) h[size_t(i)] = hStart;
     for (int i = n - j1; i <= n; i++) h[size_t(i)] = hEnd;
     clampPass();
-    // classify fill, bridge and tunnel from the profile height against the raw terrain, and mark retaining walls and rails
+    // subway platform cavern: keep the rail profile flat across the platform zone (straight tangent is locked in flatten)
+    if (subwayStation) {
+      if (platformS0 <= 1e-6 && platformS1 > 0.0) {
+        const int k = std::clamp(int(std::ceil((platformS1 - 1e-9) / ds)), 0, n);
+        for (int i = 0; i <= k; i++) h[size_t(i)] = hStart;
+      }
+      if (platformS1 >= length - 1e-6 && platformS0 < length) {
+        const int k = std::clamp(int(std::floor((platformS0 + 1e-9) / ds)), 0, n);
+        for (int i = k; i <= n; i++) h[size_t(i)] = hEnd;
+      }
+    }
+    // classify the terrain/water bridge, tunnel and fill spans from the profile height; crossing-based bridge spans are
+    // added by RoadNetwork::build after every segment has a profile
+    bridgeSpans.clear();
+    const double tunnelDepth = isSubway() ? kSubwayPortalDepth
+                              : (kind == CorridorKind::Rail && trackCount >= 2 ? kRailTunnelDepth : kTunnelDepth);
+    bool inTunnel = false;
     for (int i = 0; i <= n; i++) {
       Sample& q = sample[size_t(i)];
       q.h = h[size_t(i)];
       const double d = q.h - q.terrain;
-      if (d > kBridgeRise || (q.terrain < -0.5 && q.h > q.terrain + kBridgeWater))
-        q.mode = kSurfaceBridge;
-      else if (-d > kTunnelDepth)
+      const bool terrainBridge = d > kBridgeRise || (q.terrain < -0.5 && q.h > q.terrain + kBridgeWater);
+      if (forcedUnderground) {
         q.mode = kSurfaceTunnel;
-      else
-        q.mode = kSurfaceFill;
+        inTunnel = true;
+      } else if (manualElevated) {
+        q.mode = kSurfaceBridge;
+        inTunnel = false;
+      } else if (terrainBridge && !isSubway()) {
+        q.mode = kSurfaceBridge;
+        inTunnel = false;
+      } else {
+        // hysteresis: once inside a tunnel keep it until the overburden drops below threshold - 1.5 m
+        const double need = inTunnel ? tunnelDepth - kTunnelHysteresis : tunnelDepth;
+        if (-d >= need) {
+          q.mode = kSurfaceTunnel;
+          inTunnel = true;
+        } else {
+          q.mode = kSurfaceFill;
+          inTunnel = false;
+        }
+      }
       q.wall = q.mode == kSurfaceFill && -d > kWallCut;
       q.rail = q.mode == kSurfaceBridge || (q.mode == kSurfaceFill && d > kFillRail);
     }
-    // approximate embankment toe widths for bounds and mesh columns: E = m * |h(s) - H_terrain| at the toe. Bridges and
-    // tunnels do not disturb the terrain, and a retaining wall holds the cut inside a narrow strip.
+    for (int i = 0; i <= n; i++) {
+      const Sample& q = sample[size_t(i)];
+      if (q.mode != kSurfaceBridge) continue;
+      if (bridgeSpans.empty() || q.s - bridgeSpans.back().s1 > ds * 0.5) bridgeSpans.push_back({ q.s, q.s });
+      bridgeSpans.back().s1 = q.s;
+    }
+    finalizeDerived(chart);
+  }
+
+  // rebuild the parts that depend on the final span modes: walls, rails, bank toes, roadside lots and bounds. Piers are
+  // generated by RoadNetwork::build after every segment knows about crossing decks and lower roads.
+  void finalizeDerived(const planet::Chart& chart) {
+    const int n = int(sample.size()) - 1;
+    if (n < kMinSeg) return;
     for (int i = 0; i <= n; i++) {
       Sample& q = sample[size_t(i)];
+      const double d = q.h - q.terrain;
+      q.wall = q.mode == kSurfaceFill && -d > kWallCut;
+      q.rail = q.mode == kSurfaceBridge || (q.mode == kSurfaceFill && d > kFillRail);
       if (q.mode != kSurfaceFill) {
         q.el = q.er = 0;
         continue;
@@ -417,17 +588,12 @@ struct RoadSegment {
         (side > 0 ? q.el : q.er) = E;
       }
     }
-    // bridge piers every kPierSpacing, and flat roadside lot pads every kLotSpacing outside the shoulder
+    // flat roadside lot pads every kLotSpacing outside the shoulder of fill spans
     piers.clear();
     lots.clear();
-    double nextPier = std::min(kPierSpacing * 0.5, length * 0.5);
     double nextLot = 6.0;
     for (int i = 0; i <= n; i++) {
       const Sample& q = sample[size_t(i)];
-      if (q.mode == kSurfaceBridge && q.s >= nextPier && q.s > 4.0 && q.s < length - 4.0) {
-        if (q.terrain < q.h - 0.2) piers.push_back({ { q.x, q.z }, q.h, q.terrain });
-        while (nextPier <= q.s) nextPier += kPierSpacing;
-      }
       if (q.mode == kSurfaceFill && q.s >= nextLot && q.s > 6.0 && q.s <= length - 6.0) {
         const double tx = q.nz, tz = -q.nx, yaw = std::atan2(tz, tx);
         for (int side = -1; side <= 1; side += 2) {
@@ -458,6 +624,42 @@ struct RoadSegment {
     maxX += pad;
     minZ -= pad;
     maxZ += pad;
+  }
+
+  // normal at an arc-length position (linear interpolation between samples)
+  void frameAt(double s, double& nx, double& nz) const {
+    const int n = int(sample.size());
+    if (n < 2) { nx = 0; nz = 1; return; }
+    const double fi = std::clamp(s / std::max(ds, 1e-12), 0.0, double(n - 1));
+    const int i = std::min(int(fi), n - 2);
+    const double f = fi - i;
+    const Sample& a = sample[size_t(i)], &b = sample[size_t(i + 1)];
+    nx = a.nx + (b.nx - a.nx) * f;
+    nz = a.nz + (b.nz - a.nz) * f;
+    const double l = std::hypot(nx, nz);
+    if (l > 1e-12) { nx /= l; nz /= l; } else { nx = a.nx; nz = a.nz; }
+  }
+
+  // merge bridge intervals and promote every sample inside one to SpanKind::Bridge (tunnel spans keep their hillside)
+  void applyBridgeSpans() {
+    if (bridgeSpans.empty()) return;
+    std::sort(bridgeSpans.begin(), bridgeSpans.end(), [](const SpanInterval& a, const SpanInterval& b) {
+      return a.s0 < b.s0 || (a.s0 == b.s0 && a.s1 < b.s1);
+    });
+    std::vector<SpanInterval> merged;
+    for (const SpanInterval& iv : bridgeSpans) {
+      const double a = std::clamp(std::min(iv.s0, iv.s1), 0.0, std::max(0.0, length));
+      const double b = std::clamp(std::max(iv.s0, iv.s1), 0.0, std::max(0.0, length));
+      if (b - a < 1e-9) continue;
+      if (!merged.empty() && a <= merged.back().s1 + 1e-6) merged.back().s1 = std::max(merged.back().s1, b);
+      else merged.push_back({ a, b });
+    }
+    bridgeSpans.swap(merged);
+    for (Sample& q : sample) {
+      if (q.mode == kSurfaceTunnel) continue;
+      for (const SpanInterval& iv : bridgeSpans)
+        if (q.s >= iv.s0 - 1e-6 && q.s <= iv.s1 + 1e-6) { q.mode = kSurfaceBridge; break; }
+    }
   }
 
   // closest point on the arc-length polyline: arc length s and signed lateral offset w
@@ -586,6 +788,61 @@ struct Pad {  // flat junction patch polygon at height h, banks outside
   std::vector<PadArm> arms;  // the segments that meet here
 };
 
+// a concrete bridge or gantry column for rigid-body and player contact tests
+struct Pillar {
+  double cx = 0, cz = 0;
+  double radius = 0.8;
+  double yBottom = 0, yTop = 0;
+  uint8_t material = 0;  // 0 = concrete
+};
+
+// a tunnel portal cutout around the arch mouth: centre, road/track normal, mouth width and vault height
+struct PortalCutout {
+  V2 c;
+  double nx = 0, nz = 1;
+  double halfWidth = 0;
+  double height = 0;
+  double deckH = 0;
+  double halfLength = 0.75;  // half extent along the tangent; station stair shafts use a longer opening
+  bool shaft = false;        // angled station stair/escalator shaft mouth
+};
+
+// a recent derailed flange scrape passed to the ballast shader
+struct ScrapeMark {
+  int seg = -1;
+  double s = 0, w = 0;
+  double strength = 0;
+};
+
+// stored turn-link between two rail segments meeting at a node
+struct RailLink {
+  int fromSeg = -1, node = -1;
+  bool fromAtEnd = false;
+  int toSeg = -1;
+  bool toAtStart = false;
+  double align = -1;  // dot of arriving travel direction and departing travel direction
+};
+
+// a generated triangular gore at a shallow slip merge: no wide convex pad, only a painted chevron island
+struct GoreZone {
+  int seg = -1;                 // owning segment for the filler renderer and (s, w) frame
+  double h = 0;                 // deck height at the shared merge node
+  V2 pts[3];                    // apex, arm A end, arm B end in chart-local metres
+  double sw[3][2] = {};         // the same three points in the owning segment's (s, w) coordinates
+};
+
+// layered deck query result: the selected support at or below bodyY + stepUp and the lowest overhead underside
+struct SupportInfo {
+  double h = 0;
+  bool onRoad = false;
+  bool onBridge = false;
+  bool onTunnel = false;
+  int deckSeg = -1;
+  double deckS = 0, deckW = 0, deckHalfWidth = 0;
+  bool hasCeiling = false;
+  double ceiling = 0;
+};
+
 // one strip vertex, three vec4 for the shader: local chart x, height - datum, local chart z, kind (0 road, 1 bank);
 // normal xyz, lateral distance from the centreline; arc length s, signed lateral offset w (+ left), half width, distance
 // to the nearest segment end (negative on banks and junction patches, where no lane markings are drawn)
@@ -664,36 +921,102 @@ struct RoadNetwork {
   std::vector<MarkLine> markLines;
   std::vector<MarkCrosswalk> markCrosswalks;
   std::vector<MarkFiller> markFillers;
+  std::vector<GoreZone> gores;
+  std::vector<Pillar> pillars;       // concrete bridge piers and portal columns for rigid-body contact
+  std::vector<PortalCutout> portalCutouts;  // arch mouth masks at Ground <-> Tunnel transitions
+  std::vector<RailLink> railLinks;   // stored rail turn links at nodes
   std::vector<MarkTemplate> templates;
   std::vector<LaneRule> laneRules;
   double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
 
   int addNode(V2 p, double h = 1e300, uint32_t marks = kMarkAll, double laneOffset = 0,
-              UturnPolicy uturn = kUturnAuto) {
+              UturnPolicy uturn = kUturnAuto, CorridorKind kind = CorridorKind::Road, bool crossing = false,
+              double elevationOffset = 0.0, RailProfile railProfile = RailProfile::Mainline, bool station = false) {
     RoadNode nd;
     nd.p = p;
-    nd.h = h > 1e200 ? planet::height(chart.dir(p.x, p.z)) : h;
+    const double terrain = planet::height(chart.dir(p.x, p.z));
+    nd.h = h > 1e200 ? terrain + elevationOffset : h;
+    nd.elevationOffset = h > 1e200 ? elevationOffset : (elevationOffset != 0.0 ? elevationOffset : nd.h - terrain);
     nd.marks = marks;
     nd.laneOffset = laneOffset;
     nd.uturn = uturn;
+    nd.kind = kind;
+    nd.crossingNode = crossing;
+    nd.railProfile = railProfile;
+    nd.stationNode = station;
     nodes.push_back(nd);
     return int(nodes.size()) - 1;
+  }
+
+  // a rail-only node: road segments cannot merge here unless this becomes a level crossing. elevationOffset is relative to
+  // H_terrain: negative values put the node below the surface (for example -12 m for a deep bore)
+  int addRailNode(V2 p, double h = 1e300, RailProfile profile = RailProfile::Mainline, bool station = false,
+                  double elevationOffset = 0.0) {
+    return addNode(p, h, 0, 0, kUturnAuto, CorridorKind::Rail, false, elevationOffset, profile, station);
+  }
+
+  // an explicit level crossing: both road and rail endpoints may join and share this node height
+  int addCrossingNode(V2 p, double h = 1e300) { return addNode(p, h, kMarkAll, 0, kUturnAuto, CorridorKind::Road, true); }
+
+  // minimum-radius test for rail Bezier handles: reject kinks tighter than the profile radius
+  bool railCurveValid(const V2 c[4], RailProfile profile = RailProfile::Mainline) const {
+    const double minRadius = profile == RailProfile::Subway ? kSubwayMinRadius : kRailMinRadius;
+    V2 prev = c[0];
+    double prevHeading = 0;
+    bool haveHeading = false;
+    const int N = 64;
+    for (int i = 1; i <= N; i++) {
+      const double t = i / double(N), u = 1.0 - t;
+      const V2 p = c[0] * (u * u * u) + c[1] * (3 * u * u * t) + c[2] * (3 * u * t * t) + c[3] * (t * t * t);
+      const V2 d = p - prev;
+      const double l = len2(d);
+      if (l > 1e-9) {
+        const double heading = std::atan2(d.x, d.z);
+        if (haveHeading) {
+          double a = heading - prevHeading;
+          while (a > 3.14159265358979323846) a -= 2 * 3.14159265358979323846;
+          while (a < -3.14159265358979323846) a += 2 * 3.14159265358979323846;
+          const double stepLen = l;
+          if (std::fabs(a) > 1e-7 && stepLen / std::fabs(a) < minRadius) return false;
+        }
+        prevHeading = heading;
+        haveHeading = true;
+        prev = p;
+      }
+    }
+    return true;
   }
 
   // P0 and P3 are the node positions; p1 and p2 are the two free Bezier handles. roadType >= 0 selects a named road type
   // (its widths and real lane array); roadType < 0 derives a two-way layout from halfWidth.
   int addSegment(int n0, int n1, V2 p1, V2 p2, double halfWidth = 3.5, double maxGrade = 0.10, double repose = 1.5,
-                 int roadType = -1) {
+                 int roadType = -1, CorridorKind kind = CorridorKind::Road, bool elevated = false,
+                 RailProfile railProfile = RailProfile::Mainline, bool forcedUnderground = false) {
+    if (n0 < 0 || n1 < 0 || n0 >= int(nodes.size()) || n1 >= int(nodes.size())) return -1;
+    // road and rail nodes stay separate unless the node is explicitly marked as a level crossing
+    if (nodes[size_t(n0)].kind != kind && !nodes[size_t(n0)].crossingNode) return -1;
+    if (nodes[size_t(n1)].kind != kind && !nodes[size_t(n1)].crossingNode) return -1;
+    const V2 c[4] = { nodes[size_t(n0)].p, p1, p2, nodes[size_t(n1)].p };
+    if (kind == CorridorKind::Rail && !railCurveValid(c, railProfile)) return -1;
     RoadSegment s;
+    s.kind = kind;
+    s.railProfile = railProfile;
+    s.forcedUnderground = forcedUnderground;
+    s.manualElevated = elevated;
     s.node0 = n0;
     s.node1 = n1;
-    s.ctrl[0] = nodes[size_t(n0)].p;
-    s.ctrl[1] = p1;
-    s.ctrl[2] = p2;
-    s.ctrl[3] = nodes[size_t(n1)].p;
-    s.maxGrade = maxGrade;
+    s.ctrl[0] = c[0];
+    s.ctrl[1] = c[1];
+    s.ctrl[2] = c[2];
+    s.ctrl[3] = c[3];
+    const double railGrade = railProfile == RailProfile::Subway ? kSubwayMaxGrade : kRailMaxGrade;
+    s.maxGrade = kind == CorridorKind::Rail ? std::min(maxGrade, railGrade) : maxGrade;
     s.repose = repose;
-    if (roadType >= 0 && roadType < roadTypeCount()) {
+    if (kind == CorridorKind::Rail) {
+      s.type = -1;
+      s.halfWidth = halfWidth;
+      s.maxGrade = std::min(maxGrade, railGrade);
+    } else if (roadType >= 0 && roadType < roadTypeCount()) {
       s.type = roadType;
       rebuildLanesFromType(s);
     } else {
@@ -705,6 +1028,34 @@ struct RoadNetwork {
     }
     segs.push_back(std::move(s));
     return int(segs.size()) - 1;
+  }
+
+  // add a standard-gauge railway segment: single track W = 2.35 m, double track W = 4.4 m; rail nodes are created on
+  // demand when node0 / node1 are -1, otherwise the supplied crossing or rail nodes are used
+  int addRailSegment(int n0, int n1, V2 p1, V2 p2, bool doubleTrack = false, double maxGrade = kRailMaxGrade,
+                     bool elevated = false, RailProfile profile = RailProfile::Mainline, bool forcedUnderground = false) {
+    if (n0 < 0 || n1 < 0) return -1;
+    const double W = doubleTrack ? 4.4 : 2.35;
+    const int id = addSegment(n0, n1, p1, p2, W, maxGrade, 1.5, -1, CorridorKind::Rail, elevated, profile, forcedUnderground);
+    if (id >= 0) segs[size_t(id)].trackCount = doubleTrack ? 2 : 1;
+    return id;
+  }
+
+  // manually toggle an estacade on a segment and rebuild profiles
+  bool setSegmentElevated(int segIndex, bool on) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    segs[size_t(segIndex)].manualElevated = on;
+    build();
+    return true;
+  }
+
+  // mark a span of a segment as damaged/cut (a missing bridge span or broken track)
+  bool damageSpan(int segIndex, double s0, double s1) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    RoadSegment& sg = segs[size_t(segIndex)];
+    for (Sample& q : sg.sample)
+      if (q.s >= s0 - 1e-6 && q.s <= s1 + 1e-6) q.damaged = 1;
+    return !sg.sample.empty();
   }
 
   // change a segment's road type and real lane layout, then rebuild pads, profiles and render samples
@@ -1085,7 +1436,8 @@ struct RoadNetwork {
     const V2 m = r0 + (r1 - r0) * t;
     const Query at = orig.nearest(m.x, m.z);
     const double h = at.inside ? at.h : planet::height(chart.dir(m.x, m.z));
-    const int mid = addNode(m, h, marks, 0);
+    const int mid = addNode(m, h, marks, 0, kUturnAuto, orig.kind, false, h - planet::height(chart.dir(m.x, m.z)),
+                           orig.railProfile, false);
     RoadSegment left = orig, right = orig;
     left.ctrl[0] = p0; left.ctrl[1] = q0; left.ctrl[2] = r0; left.ctrl[3] = m;
     left.node0 = orig.node0; left.node1 = mid;
@@ -1118,11 +1470,14 @@ struct RoadNetwork {
   // node a click at p attaches to: an existing node within nodeSnap, else a segment split at its nearest point when p lies on
   // or near the roadbed (segSnap metres beyond the half width), else a new node at p with the given height (auto terrain
   // when h is left at 1e300)
-  int snapPoint(V2 p, uint32_t marks = kMarkAll, double nodeSnap = 5.0, double segSnap = 1.5, double h = 1e300) {
+  int snapPoint(V2 p, uint32_t marks = kMarkAll, double nodeSnap = 5.0, double segSnap = 1.5, double h = 1e300,
+                int corridorFilter = -1, RailProfile railProfile = RailProfile::Mainline, bool station = false,
+                double elevationOffset = 0.0) {
     int bestNode = -1;
     double bestD = nodeSnap;
     if (nodeSnap > 0)
       for (size_t i = 0; i < nodes.size(); i++) {
+        if (corridorFilter >= 0 && int(nodes[i].kind) != corridorFilter && !nodes[i].crossingNode) continue;
         const double d = len2(p - nodes[i].p);
         if (d < bestD) {
           bestD = d;
@@ -1136,6 +1491,7 @@ struct RoadNetwork {
       for (size_t i = 0; i < segs.size(); i++) {
         const RoadSegment& s = segs[i];
         if (s.sample.size() < 2) continue;
+        if (corridorFilter >= 0 && int(s.kind) != corridorFilter) continue;
         const Query q = s.nearest(p.x, p.z);
         if (!q.inside || q.over > 0.5) continue;
         const double lateral = std::fabs(q.w);
@@ -1147,16 +1503,24 @@ struct RoadNetwork {
         }
       }
     if (bestSeg >= 0) return splitSegment(bestSeg, bestT, marks);
-    return addNode(p, h, marks, 0);
+    if (corridorFilter == int(CorridorKind::Rail)) return addRailNode(p, h, railProfile, station, elevationOffset);
+    return addNode(p, h, marks, 0, kUturnAuto, CorridorKind::Road, false, elevationOffset);
+  }
+
+  int snapRailPoint(V2 p, double nodeSnap, double segSnap, double h = 1e300,
+                    RailProfile railProfile = RailProfile::Mainline, bool station = false, double elevationOffset = 0.0) {
+    return snapPoint(p, 0, nodeSnap, segSnap, h, int(CorridorKind::Rail), railProfile, station, elevationOffset);
   }
 
   // snapping query: node, then segment centreline, then guideline/angle direction from an optional start point, then grid
-  SnapResult snapQuery(V2 p, const SnapSettings& st, const V2* start = nullptr, bool allowLinks = true) const {
+  SnapResult snapQuery(V2 p, const SnapSettings& st, const V2* start = nullptr, bool allowLinks = true,
+                       int corridorFilter = -1) const {
     SnapResult r;
     r.p = p;
     if (allowLinks && st.nodes) {
       double best = st.nodeRadius;
       for (size_t i = 0; i < nodes.size(); i++) {
+        if (corridorFilter >= 0 && int(nodes[i].kind) != corridorFilter && !nodes[i].crossingNode) continue;
         const double d = len2(p - nodes[i].p);
         if (d < best) {
           best = d;
@@ -1176,6 +1540,7 @@ struct RoadNetwork {
       for (size_t i = 0; i < segs.size(); i++) {
         const RoadSegment& sg = segs[i];
         if (sg.sample.size() < 2) continue;
+        if (corridorFilter >= 0 && int(sg.kind) != corridorFilter) continue;
         const Query q = sg.nearest(p.x, p.z);
         if (!q.inside || q.over > 0.5) continue;
         const double d = std::max(0.0, std::fabs(q.w) - sg.halfWidth);
@@ -1298,9 +1663,9 @@ struct RoadNetwork {
     const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
     const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
     const size_t segBefore = segs.size();
-    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0);
+    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0, int(CorridorKind::Road));
     if (segs.size() != segBefore) build();  // a split must be flattened before the second click can snap to its halves
-    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1);
+    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1, int(CorridorKind::Road));
     if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
     const V2 p0 = nodes[size_t(n0)].p, p1 = nodes[size_t(n1)].p;
     const double len = len2(p1 - p0);
@@ -1328,9 +1693,9 @@ struct RoadNetwork {
     const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
     const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
     const size_t segBefore = segs.size();
-    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0);
+    const int n0 = snapPoint(a, junctionMarks, nodeSnap, segSnap, h0, int(CorridorKind::Road));
     if (segs.size() != segBefore) build();
-    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1);
+    const int n1 = snapPoint(b, junctionMarks, nodeSnap, segSnap, h1, int(CorridorKind::Road));
     if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
     const V2 p0 = nodes[size_t(n0)].p, p3 = nodes[size_t(n1)].p;
     if (len2(p3 - p0) < 1.0) return -1;
@@ -1360,10 +1725,10 @@ struct RoadNetwork {
     const V2 p0 = a, p1 = b, p2 = b + n * (side * L), p3 = a + n * (side * L);
     const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
     const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
-    const int n0 = snapPoint(p0, junctionMarks, nodeSnap, segSnap, h[0]);
-    const int n1 = snapPoint(p1, junctionMarks, nodeSnap, segSnap, h[1]);
-    const int n2 = snapPoint(p2, junctionMarks, nodeSnap, segSnap, h[2]);
-    const int n3 = snapPoint(p3, junctionMarks, nodeSnap, segSnap, h[3]);
+    const int n0 = snapPoint(p0, junctionMarks, nodeSnap, segSnap, h[0], int(CorridorKind::Road));
+    const int n1 = snapPoint(p1, junctionMarks, nodeSnap, segSnap, h[1], int(CorridorKind::Road));
+    const int n2 = snapPoint(p2, junctionMarks, nodeSnap, segSnap, h[2], int(CorridorKind::Road));
+    const int n3 = snapPoint(p3, junctionMarks, nodeSnap, segSnap, h[3], int(CorridorKind::Road));
     if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0) return -1;
     auto straightSeg = [&](int na, int nb) {
       const V2 q0 = nodes[size_t(na)].p, q1 = nodes[size_t(nb)].p;
@@ -1376,6 +1741,80 @@ struct RoadNetwork {
     for (int id : ids) added += id >= 0 ? 1 : 0;
     build();
     return added == 4 ? 4 : -1;
+  }
+
+  // two-click rail placement with rail-only snap points (rail nodes, crossing nodes and rail splits)
+  int placeRailSegment(V2 a, V2 b, bool doubleTrack, double maxGrade = kRailMaxGrade, double repose = 1.5,
+                       double h0 = 1e300, double h1 = 1e300, const SnapSettings* snaps = nullptr, bool straight = false,
+                       RailProfile profile = RailProfile::Mainline, bool forcedUnderground = false,
+                       bool stationNode = false) {
+    const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
+    const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
+    const size_t segBefore = segs.size();
+    const int n0 = snapRailPoint(a, nodeSnap, segSnap, h0, profile, stationNode);
+    if (segs.size() != segBefore) build();
+    const int n1 = snapRailPoint(b, nodeSnap, segSnap, h1, profile, stationNode);
+    if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
+    for (int ni : { n0, n1 }) {
+      if (ni >= 0 && ni < int(nodes.size()) && nodes[size_t(ni)].kind == CorridorKind::Rail) {
+        nodes[size_t(ni)].railProfile = profile;
+        if (stationNode) nodes[size_t(ni)].stationNode = true;
+      }
+    }
+    const V2 p0 = nodes[size_t(n0)].p, p1 = nodes[size_t(n1)].p;
+    const double len = len2(p1 - p0);
+    if (len < 1.0) return -1;
+    int id = -1;
+    if (straight) {
+      id = addRailSegment(n0, n1, p0 + (p1 - p0) * (1.0 / 3.0), p0 + (p1 - p0) * (2.0 / 3.0), doubleTrack, maxGrade, false,
+                          profile, forcedUnderground);
+    } else {
+      const V2 t0 = nodeTangent(n0, p1), t1 = nodeTangent(n1, p0);
+      const double handle = std::clamp(len * 0.36, 1.0, 60.0);
+      id = addRailSegment(n0, n1, p0 + t0 * handle, p1 + t1 * handle, doubleTrack, maxGrade, false, profile,
+                          forcedUnderground);
+    }
+    if (id < 0) return -1;
+    build();
+    return id;
+  }
+
+  // three-click curved rail placement; tight bends below the profile minimum radius are rejected by addRailSegment
+  int placeRailCurved(V2 a, V2 bend, V2 b, bool doubleTrack, double maxGrade = kRailMaxGrade, double repose = 1.5,
+                      double h0 = 1e300, double h1 = 1e300, const SnapSettings* snaps = nullptr,
+                      RailProfile profile = RailProfile::Mainline, bool forcedUnderground = false,
+                      bool stationNode = false) {
+    const double nodeSnap = snaps ? (snaps->nodes ? snaps->nodeRadius : 0.0) : 5.0;
+    const double segSnap = snaps ? (snaps->segments ? snaps->segmentRadius : 1.5) : 1.5;
+    const size_t segBefore = segs.size();
+    const int n0 = snapRailPoint(a, nodeSnap, segSnap, h0, profile, stationNode);
+    if (segs.size() != segBefore) build();
+    const int n1 = snapRailPoint(b, nodeSnap, segSnap, h1, profile, stationNode);
+    if (n0 < 0 || n1 < 0 || n0 == n1) return -1;
+    for (int ni : { n0, n1 }) {
+      if (ni >= 0 && ni < int(nodes.size()) && nodes[size_t(ni)].kind == CorridorKind::Rail) {
+        nodes[size_t(ni)].railProfile = profile;
+        if (stationNode) nodes[size_t(ni)].stationNode = true;
+      }
+    }
+    const V2 p0 = nodes[size_t(n0)].p, p3 = nodes[size_t(n1)].p;
+    if (len2(p3 - p0) < 1.0) return -1;
+    const V2 p1 = p0 + (bend - p0) * (2.0 / 3.0);
+    const V2 p2 = p3 + (bend - p3) * (2.0 / 3.0);
+    const int id = addRailSegment(n0, n1, p1, p2, doubleTrack, maxGrade, false, profile, forcedUnderground);
+    if (id < 0) return -1;
+    build();
+    return id;
+  }
+
+  bool setRailDoubleTrack(int segIndex, bool doubleTrack) {
+    if (segIndex < 0 || segIndex >= int(segs.size())) return false;
+    RoadSegment& s = segs[size_t(segIndex)];
+    if (s.kind != CorridorKind::Rail) return false;
+    s.trackCount = doubleTrack ? 2 : 1;
+    s.halfWidth = doubleTrack ? 4.4 : 2.35;
+    build();
+    return true;
   }
 
   // upgrade: change a segment width, keeping the lane count and scaling lane offsets with the roadbed
@@ -1527,11 +1966,43 @@ struct RoadNetwork {
   // held flat across its junction patch), and finally the junction pads
   void build() {
     pruneLaneRules();
+    pillars.clear();
+    portalCutouts.clear();
     for (RoadSegment& s : segs) s.flatten();
+    // subway station nodes promote their adjacent rail profiles into a straight, wide platform cavern zone
+    for (RoadSegment& s : segs) {
+      s.subwayStation = false;
+      s.platformS0 = s.platformS1 = s.platformHalfWidth = 0;
+      if (!s.isSubway()) continue;
+      auto stationHere = [&](int ni) {
+        if (ni < 0 || ni >= int(nodes.size())) return false;
+        const RoadNode& nd = nodes[size_t(ni)];
+        if (!nd.stationNode) return false;
+        const double ht = planet::height(chart.dir(nd.p.x, nd.p.z));
+        return s.forcedUnderground || ht - nd.h >= kSubwayPortalDepth - 1e-6 || nd.elevationOffset <= -kSubwayPortalDepth + 1e-6;
+      };
+      const bool st0 = stationHere(s.node0), st1 = stationHere(s.node1);
+      if (!st0 && !st1) continue;
+      s.subwayStation = true;
+      if (st0 && st1) {
+        s.platformS0 = 0;
+        s.platformS1 = s.length;
+      } else if (st0) {
+        s.platformS0 = 0;
+        s.platformS1 = std::min(s.length, kSubwayPlatformLength);
+      } else {
+        s.platformS1 = s.length;
+        s.platformS0 = std::max(0.0, s.length - kSubwayPlatformLength);
+      }
+      s.platformHalfWidth = s.halfWidth + kSubwayPlatformWidth;
+      s.lockPlatformStraight();
+    }
     for (RoadNode& nd : nodes) {
       nd.patch.clear();
       nd.radius = 0;
+      nd.shallowMerge = false;
     }
+    gores.clear();
     struct Inc {
       int seg;
       bool atEnd;
@@ -1573,6 +2044,16 @@ struct RoadNetwork {
         edgePts.push_back(nd.p - nl * in.w);
       }
       if (inc[ni].size() < 2 || edgePts.size() < 3) continue;
+      bool shallow = false;
+      for (size_t a = 0; a < inc[ni].size() && !shallow; a++)
+        for (size_t b = a + 1; b < inc[ni].size(); b++) {
+          const double dp = std::clamp(dot2(inc[ni][a].outward, inc[ni][b].outward), -1.0, 1.0);
+          if (std::acos(dp) * 180.0 / 3.14159265358979323846 < kShallowMergeDeg) { shallow = true; break; }
+        }
+      if (shallow) {
+        nd.shallowMerge = true;  // narrow slip merge: no wide convex hull, see the gore zone below
+        continue;
+      }
       std::vector<V2> hull = convexHull(edgePts);
       if (hull.size() < 3) continue;
       double area = 0;
@@ -1586,8 +2067,10 @@ struct RoadNetwork {
     }
     pads.clear();
     for (size_t ni = 0; ni < nodes.size(); ni++) {
-      const RoadNode& nd = nodes[ni];
+      const       RoadNode& nd = nodes[ni];
       if (nd.patch.size() < 3) continue;
+      if (nd.kind == CorridorKind::Rail && (nd.railProfile == RailProfile::Subway || nd.elevationOffset <= -kSubwayPortalDepth + 1e-6))
+        continue;  // underground rail/station nodes never open a surface junction pad or pit
       double maxRepose = 1.5;
       for (const Inc& in : inc[ni]) maxRepose = std::max(maxRepose, in.repose);
       Pad pd;
@@ -1595,7 +2078,7 @@ struct RoadNetwork {
       pd.poly = nd.patch;
       pd.h = nd.h;
       pd.repose = maxRepose;
-      pd.marks = nd.marks;
+      pd.marks = nd.marks | (nd.crossingNode ? 32u : 0u);
       double avgW = 0;
       for (const Inc& in : inc[ni]) {
         avgW += in.w;
@@ -1650,7 +2133,141 @@ struct RoadNetwork {
       }
       s.flatStart = flat0;
       s.flatEnd = flat1;
-      s.buildProfile(chart, hStart, hEnd, flat0, flat1);
+      s.buildProfile(chart, hStart, hEnd, flat0, flat1, false);  // already flattened (and station-locked) above
+    }
+    // crossing-based bridge promotion uses every finished profile, then derived toe, wall, rail and lot data is rebuilt
+    classifyCrossingBridges();
+    for (RoadSegment& s : segs) {
+      s.applyBridgeSpans();
+      s.finalizeDerived(chart);
+    }
+    buildPiers();
+    // portal cutout masks at every Ground <-> Tunnel transition around the arch mouth
+    for (const RoadSegment& sg : segs) {
+      const int n = int(sg.sample.size());
+      for (int i = 0; i + 1 < n; i++) {
+        const Sample& a = sg.sample[size_t(i)];
+        const Sample& b = sg.sample[size_t(i + 1)];
+        if ((a.mode == kSurfaceTunnel) == (b.mode == kSurfaceTunnel)) continue;
+        const Sample& tm = a.mode == kSurfaceTunnel ? a : b;
+        PortalCutout pc;
+        pc.c = { tm.x, tm.z };
+        pc.nx = tm.nx;
+        pc.nz = tm.nz;
+        pc.halfWidth = sg.tunnelHalfWidthAt(tm.s) + 0.35;
+        pc.height = sg.tunnelClearanceAt(tm.s);
+        pc.deckH = tm.h;
+        pc.halfLength = sg.isSubway() ? 1.2 : 0.75;
+        portalCutouts.push_back(pc);
+      }
+    }
+    // subway station stair/escalator shafts: stamp a sloped shaft mouth into the terrain cutout mask beside the cavern
+    for (size_t ni = 0; ni < nodes.size(); ni++) {
+      const RoadNode& nd = nodes[ni];
+      if (nd.kind != CorridorKind::Rail || !nd.stationNode) continue;
+      const double ht = planet::height(chart.dir(nd.p.x, nd.p.z));
+      if (!(nd.elevationOffset <= -kSubwayPortalDepth + 1e-6 || ht - nd.h >= kSubwayPortalDepth - 1e-6)) continue;
+      const RoadSegment* use = nullptr;
+      double ss = 0, nx = 0, nz = 1;
+      for (const RoadSegment& sg : segs) {
+        if (!sg.subwayStation || sg.sample.size() < 2) continue;
+        if (sg.node0 == int(ni)) { use = &sg; ss = 0; }
+        else if (sg.node1 == int(ni)) { use = &sg; ss = sg.length; }
+        if (use) { sg.frameAt(ss, nx, nz); break; }
+      }
+      if (!use) continue;
+      const double off = use->platformHalfWidth + 2.0;
+      const V2 top{ nd.p.x + nx * off, nd.p.z + nz * off };
+      PortalCutout pc;
+      pc.c = top;
+      pc.nx = nx;
+      pc.nz = nz;
+      pc.halfWidth = kSubwayShaftHalfWidth;
+      pc.height = kSubwayBoreHeight;
+      pc.deckH = planet::height(chart.dir(top.x, top.z));
+      pc.halfLength = 2.0;
+      pc.shaft = true;
+      portalCutouts.push_back(pc);
+    }
+    // rail turn-link table: every ordered pair of rail segments meeting at a rail/crossing node
+    railLinks.clear();
+    for (size_t ni = 0; ni < nodes.size(); ni++) {
+      std::vector<int> arms;
+      for (size_t si = 0; si < segs.size(); si++) {
+        const RoadSegment& sg = segs[si];
+        if (sg.kind != CorridorKind::Rail || sg.sample.size() < 2) continue;
+        if (sg.node0 == int(ni) || sg.node1 == int(ni)) arms.push_back(int(si));
+      }
+      for (int from : arms) {
+        const RoadSegment& f = segs[size_t(from)];
+        const bool atEnd = f.node1 == int(ni);
+        const int k = int(f.sample.size()) - 1;
+        V2 tin = atEnd ? V2{ f.sample[size_t(k)].x - f.sample[size_t(k - 1)].x, f.sample[size_t(k)].z - f.sample[size_t(k - 1)].z }
+                       : V2{ f.sample[0].x - f.sample[1].x, f.sample[0].z - f.sample[1].z };
+        const double tl = len2(tin);
+        if (tl > 1e-12) tin = tin * (1 / tl);
+        for (int to : arms) {
+          if (to == from) continue;
+          const RoadSegment& t = segs[size_t(to)];
+          const bool startAtNode = t.node0 == int(ni);
+          const int m = int(t.sample.size()) - 1;
+          V2 tout = startAtNode ? V2{ t.sample[1].x - t.sample[0].x, t.sample[1].z - t.sample[0].z }
+                                : V2{ t.sample[size_t(m - 1)].x - t.sample[size_t(m)].x, t.sample[size_t(m - 1)].z - t.sample[size_t(m)].z };
+          const double ol = len2(tout);
+          if (ol > 1e-12) tout = tout * (1 / ol);
+          railLinks.push_back({ from, int(ni), atEnd, to, startAtNode, dot2(tin, tout) });
+        }
+      }
+    }
+    // shallow slip merges get a narrow triangular gore zone at the shared node deck height instead of a wide pad
+    for (size_t ni = 0; ni < nodes.size(); ni++) {
+      const RoadNode& nd = nodes[ni];
+      if (!nd.shallowMerge || inc[ni].size() < 2) continue;
+      size_t ia = 0, ib = 1;
+      double bestAng = 1e300;
+      for (size_t a = 0; a < inc[ni].size(); a++)
+        for (size_t b = a + 1; b < inc[ni].size(); b++) {
+          const double ang = std::acos(std::clamp(dot2(inc[ni][a].outward, inc[ni][b].outward), -1.0, 1.0));
+          if (ang < bestAng) { bestAng = ang; ia = a; ib = b; }
+        }
+      if (bestAng * 180.0 / 3.14159265358979323846 >= kShallowMergeDeg) continue;
+      const Inc& A = inc[ni][ia];
+      const Inc& B = inc[ni][ib];
+      if (A.seg < 0 || B.seg < 0 || A.seg >= int(segs.size()) || B.seg >= int(segs.size())) continue;
+      const V2 dA = A.outward, dB = B.outward;
+      const double cr = cross2(dA, dB);
+      if (std::fabs(cr) < 1e-6) continue;
+      // inner edge normals point from each arm toward the other arm
+      const double dp = dot2(dA, dB);
+      V2 towardB = dB - dA * dp;
+      V2 towardA = dA - dB * dp;
+      const double lb = len2(towardB), la = len2(towardA);
+      if (!(lb > 1e-9) || !(la > 1e-9)) continue;
+      const V2 nA = towardB * (1.0 / lb), nB = towardA * (1.0 / la);
+      const V2 oA = nA * A.w, oB = nB * B.w, rhs = oB - oA;
+      const double uA = cross2(rhs, dB) / cr;
+      const double vB = -cross2(dA, rhs) / cr;
+      if (!(uA > 0.5) || !(vB > 0.5)) continue;
+      const RoadSegment& sA = segs[size_t(A.seg)];
+      const RoadSegment& sB = segs[size_t(B.seg)];
+      const double availA = sA.length, availB = sB.length;
+      if (uA > availA - 1.0 || vB > availB - 1.0) continue;
+      const double beyond = 10.0;
+      const double endA = std::min(availA, uA + beyond), endB = std::min(availB, vB + beyond);
+      GoreZone g;
+      g.seg = A.seg;
+      g.h = nd.h;
+      g.pts[0] = nd.p + dA * uA + oA;
+      g.pts[1] = nd.p + dA * endA + oA;
+      g.pts[2] = nd.p + dB * endB + oB;
+      bool ok = true;
+      for (int k = 0; k < 3; k++) {
+        const Query q = sA.nearest(g.pts[k].x, g.pts[k].z);
+        if (!q.inside) { ok = false; break; }
+        g.sw[k][0] = q.s;
+        g.sw[k][1] = q.w;
+      }
+      if (ok) gores.push_back(g);
     }
     if (segs.empty()) {
       minX = maxX = minZ = maxZ = 0;
@@ -1675,10 +2292,409 @@ struct RoadNetwork {
     }
   }
 
+  // promote the upper deck of every grade-separated non-connected crossing pair. Each sample on segment i gathers all
+  // non-connected corridors within W_i + W_j + kClearanceMargin; the highest lower deck below it is its adjacent vertical
+  // neighbour, and a difference of at least kMinClearance pads and promotes [s0, s1] on segment i to SpanKind::Bridge.
+  void classifyCrossingBridges() {
+    auto connected = [&](const RoadSegment& a, const RoadSegment& b) {
+      if (a.node0 >= 0 && (a.node0 == b.node0 || a.node0 == b.node1)) return true;
+      if (a.node1 >= 0 && (a.node1 == b.node0 || a.node1 == b.node1)) return true;
+      return false;
+    };
+    for (size_t i = 0; i < segs.size(); i++) {
+      RoadSegment& sg = segs[i];
+      const int n = int(sg.sample.size());
+      if (n < 2) continue;
+      std::vector<char> promote(size_t(n), 0);
+      std::vector<double> highestLower(size_t(n), -1e300);
+      std::vector<double> headroom(size_t(n), sg.kind == CorridorKind::Rail ? kRailClearance : kMinClearance);
+      for (size_t j = 0; j < segs.size(); j++) {
+        if (i == j) continue;
+        const RoadSegment& sj = segs[j];
+        if (sj.sample.size() < 2 || connected(sg, sj)) continue;
+        const double reach = sg.halfWidth + sj.halfWidth + kClearanceMargin;
+        // quick reject with the raw centreline bounds
+        double aminX = 1e300, amaxX = -1e300, aminZ = 1e300, amaxZ = -1e300;
+        for (const Sample& s : sg.sample) {
+          aminX = std::min(aminX, s.x); amaxX = std::max(amaxX, s.x);
+          aminZ = std::min(aminZ, s.z); amaxZ = std::max(amaxZ, s.z);
+        }
+        double bminX = 1e300, bmaxX = -1e300, bminZ = 1e300, bmaxZ = -1e300;
+        for (const Sample& s : sj.sample) {
+          bminX = std::min(bminX, s.x); bmaxX = std::max(bmaxX, s.x);
+          bminZ = std::min(bminZ, s.z); bmaxZ = std::max(bmaxZ, s.z);
+        }
+        if (amaxX + reach < bminX || bmaxX + reach < aminX || amaxZ + reach < bminZ || bmaxZ + reach < aminZ) continue;
+        for (int k = 0; k < n; k++) {
+          const Sample& sm = sg.sample[size_t(k)];
+          if (sm.mode == kSurfaceTunnel) continue;
+          const Query q = sj.nearest(sm.x, sm.z);
+          if (!q.inside || std::hypot(q.w, q.over) > reach) continue;
+          const int jidx = std::clamp(int(std::llround(q.s / std::max(sj.ds, 1e-12))), 0, int(sj.sample.size()) - 1);
+          if (sj.sample[size_t(jidx)].mode == kSurfaceTunnel) continue;
+          if (q.h < sm.h && q.h > highestLower[size_t(k)]) {
+            highestLower[size_t(k)] = q.h;
+            headroom[size_t(k)] = (sg.kind == CorridorKind::Rail || sj.kind == CorridorKind::Rail) ? kRailClearance : kMinClearance;
+          }
+        }
+      }
+      for (int k = 0; k < n; k++) {
+        const Sample& sm = sg.sample[size_t(k)];
+        if (sm.mode == kSurfaceTunnel) continue;
+        if (highestLower[size_t(k)] > -1e299 && sm.h - highestLower[size_t(k)] >= headroom[size_t(k)])
+          promote[size_t(k)] = 1;
+      }
+      for (int k = 0; k < n;) {
+        if (!promote[size_t(k)]) { k++; continue; }
+        int e = k;
+        while (e + 1 < n && promote[size_t(e + 1)]) e++;
+        const double s0 = std::max(0.0, sg.sample[size_t(k)].s - kSpanPad);
+        const double s1 = std::min(sg.length, sg.sample[size_t(e)].s + kSpanPad);
+        sg.bridgeSpans.push_back({ s0, s1 });
+        k = e + 1;
+      }
+    }
+  }
+
+  // first solid surface below top at a plan point: H_final (fill roadbed, pad or terrain) or a lower bridge deck cap
+  double solidBelowLocal(double qx, double qz, double top) const {
+    const double ht = planet::height(chart.dir(qx, qz));
+    double best = heightLocal(qx, qz, ht, nullptr, false, false);
+    if (qx < minX || qx > maxX || qz < minZ || qz > maxZ) return best;
+    for (const RoadSegment& sg : segs) {
+      if (sg.sample.empty()) continue;
+      const Query q = sg.nearest(qx, qz);
+      if (!q.inside || q.over > 0.5) continue;
+      const int idx = std::clamp(int(std::llround(q.s / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+      const uint8_t mode = sg.sample[size_t(idx)].mode;
+      if (mode == kSurfaceTunnel) {
+        // a body inside a tunnel bore sees the tunnel floor h(s), never the terrain H_final overhead
+        if (std::fabs(q.w) > sg.tunnelHalfWidthAt(q.s) + 0.35) continue;
+        const double clearance = sg.tunnelClearanceAt(q.s);
+        if (top >= q.h - 0.5 && top <= q.h + clearance) {
+          if (best > top + 0.05) best = q.h;
+          else if (q.h <= top + 0.5 && q.h > best) best = q.h;
+        }
+        continue;
+      }
+      if (mode != kSurfaceBridge || sg.bridgeSpans.empty()) continue;
+      if (std::fabs(q.w) > sg.halfWidth + 0.35) continue;
+      if (q.h <= top + 0.05 && q.h > best) best = q.h;
+    }
+    return best;
+  }
+
+  // pier placement along every merged bridge interval every kPierSpacing metres. Candidates inside a lower road corridor
+  // or junction pad hull become portal gantries; column bases drop to the first solid surface below.
+  void buildPiers() {
+    for (RoadSegment& sg : segs) sg.piers.clear();
+    for (size_t si = 0; si < segs.size(); si++) {
+      RoadSegment& sg = segs[si];
+      const int n = int(sg.sample.size());
+      if (n < 2 || sg.bridgeSpans.empty()) continue;
+      for (const RoadSegment::SpanInterval& iv : sg.bridgeSpans) {
+        double s = iv.s0 + RoadSegment::kPierSpacing * 0.5;
+        while (s < 2.0) s += RoadSegment::kPierSpacing;
+        for (; s <= iv.s1 - 1.0 + 1e-9; s += RoadSegment::kPierSpacing) {
+          if (s < 1.5 || s > sg.length - 1.5) continue;
+          const double fi = std::clamp(s / sg.ds, 0.0, double(n - 1));
+          const int i0 = std::min(int(fi), n - 2);
+          const double f = fi - i0;
+          const Sample& sa = sg.sample[size_t(i0)];
+          const Sample& sb = sg.sample[size_t(i0 + 1)];
+          const double deckH = sa.h + (sb.h - sa.h) * f;
+          if (sa.mode != kSurfaceBridge && sb.mode != kSurfaceBridge) continue;
+          const V2 cand{ sa.x + (sb.x - sa.x) * f, sa.z + (sb.z - sa.z) * f };
+          const double underside = deckH - kSlabThickness;
+          // lower road footprint test
+          int hitSeg = -1;
+          Query hitQ;
+          double bestMargin = 1e300;
+          for (size_t sj = 0; sj < segs.size(); sj++) {
+            if (sj == si || segs[sj].sample.empty()) continue;
+            const RoadSegment& lower = segs[sj];
+            const Query q = lower.nearest(cand.x, cand.z);
+            if (!q.inside || q.over > 0.5) continue;
+            const int lidx = std::clamp(int(std::llround(q.s / std::max(lower.ds, 1e-12))), 0, int(lower.sample.size()) - 1);
+            if (lower.sample[size_t(lidx)].mode == kSurfaceTunnel) continue;
+            if (q.h >= underside - 0.15) continue;
+            const double dist = std::hypot(q.w, q.over);
+            if (dist <= lower.halfWidth + kPierShoulderMargin) {
+              const double margin = dist - lower.halfWidth;
+              if (margin < bestMargin) { bestMargin = margin; hitSeg = int(sj); hitQ = q; }
+            }
+          }
+          const Pad* hitPad = nullptr;
+          double bestPad = 1e300;
+          if (hitSeg < 0) {
+            for (const Pad& pd : pads) {
+              if (pd.poly.size() < 3 || pd.h >= underside - 0.15) continue;
+              bool inside = false;
+              const double d = polygonDistance(pd.poly, cand, inside);
+              if (inside || d <= kPierShoulderMargin) {
+                if (d < bestPad) { bestPad = d; hitPad = &pd; }
+              }
+            }
+          }
+          bool portal = false;
+          V2 center = cand;
+          V2 axis{ 1, 0 };
+          double halfSpan = 0;
+          if (hitSeg >= 0) {
+            const RoadSegment& lower = segs[size_t(hitSeg)];
+            double nx = 0, nz = 1;
+            lower.frameAt(hitQ.s, nx, nz);
+            center = { cand.x - nx * hitQ.w, cand.z - nz * hitQ.w };
+            axis = { nx, nz };
+            halfSpan = lower.halfWidth + kPierShoulderMargin + kPierColumnHalf;
+            portal = true;
+          } else if (hitPad != nullptr) {
+            const PadArm* arm = nullptr;
+            double bestDist = 1e300;
+            for (const PadArm& a : hitPad->arms) {
+              const double lat = std::fabs(cross2(a.dir, cand - hitPad->c));
+              if (lat < bestDist) { bestDist = lat; arm = &a; }
+            }
+            if (arm != nullptr) {
+              const V2 d = arm->dir;
+              const V2 nrm = perpLeft(d);
+              center = hitPad->c + d * dot2(cand - hitPad->c, d);
+              axis = nrm;
+              halfSpan = arm->halfWidth + kPierShoulderMargin + kPierColumnHalf;
+              portal = true;
+            }
+          }
+          if (portal) {
+            // expand the gantry until both columns sit outside the pad hull and every lower road corridor
+            for (int attempt = 0; attempt < 32; attempt++) {
+              bool clear = true;
+              for (int side = -1; side <= 1 && clear; side += 2) {
+                const V2 col = center + axis * (halfSpan * side);
+                for (size_t sj = 0; sj < segs.size() && clear; sj++) {
+                  if (sj == si || segs[sj].sample.empty()) continue;
+                  const RoadSegment& lower = segs[sj];
+                  const Query q = lower.nearest(col.x, col.z);
+                  if (!q.inside || q.over > 0.5 || q.h >= underside - 0.15) continue;
+                  const int lidx = std::clamp(int(std::llround(q.s / std::max(lower.ds, 1e-12))), 0, int(lower.sample.size()) - 1);
+                  if (lower.sample[size_t(lidx)].mode == kSurfaceTunnel) continue;
+                  if (std::hypot(q.w, q.over) <= lower.halfWidth + kPierShoulderMargin - 0.05) clear = false;
+                }
+                for (const Pad& pd : pads) {
+                  if (!clear || pd.poly.size() < 3 || pd.h >= underside - 0.15) break;
+                  bool inside = false;
+                  const double d = polygonDistance(pd.poly, col, inside);
+                  if (inside || d <= kPierShoulderMargin - 0.05) clear = false;
+                }
+              }
+              if (clear || halfSpan > 40.0) break;
+              halfSpan += 0.75;
+            }
+            RoadSegment::BridgePier pr;
+            pr.p = center;
+            pr.portal = true;
+            pr.axis = axis;
+            pr.halfSpan = halfSpan;
+            pr.top = underside;
+            pr.beamBottom = underside - kPierBeamDepth;
+            const V2 c1 = center + axis * halfSpan;
+            const V2 c2 = center - axis * halfSpan;
+            pr.bottom = solidBelowLocal(c1.x, c1.z, pr.beamBottom);
+            pr.bottom2 = solidBelowLocal(c2.x, c2.z, pr.beamBottom);
+            sg.piers.push_back(pr);
+            const double colR = kPierColumnHalf * 1.41421356;
+            pillars.push_back({ c1.x, c1.z, colR, pr.bottom, pr.beamBottom, 0 });
+            pillars.push_back({ c2.x, c2.z, colR, pr.bottom2, pr.beamBottom, 0 });
+          } else {
+            const double bottom = solidBelowLocal(cand.x, cand.z, underside);
+            if (underside - bottom > 0.2) {
+              RoadSegment::BridgePier pr;
+              pr.p = cand;
+              pr.top = underside;
+              pr.bottom = bottom;
+              sg.piers.push_back(pr);
+              pillars.push_back({ cand.x, cand.z, 0.65 * 1.41421356, bottom, underside, 0 });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // layered deck query: H_final (terrain, fill roadbeds and pads, bridge spans excluded) plus every bridge deck covering
+  // (qx, qz) whose height is at or below bodyY + stepUp; the highest such surface is the support. The lowest overhead
+  // underside is returned separately for head clearance.
+  double layerLocal(double qx, double qz, double bodyY, double stepUp = 0.7, bool includeTunnels = true) const {
+    const double ht = planet::height(chart.dir(qx, qz));
+    return supportLocal(qx, qz, ht, bodyY, stepUp, includeTunnels).h;
+  }
+
+  SupportInfo supportLocal(double qx, double qz, double hTerrain, double bodyY, double stepUp = 0.7,
+                           bool includeTunnels = false) const {
+    SupportInfo out;
+    bool onRoad = false;
+    out.h = heightLocal(qx, qz, hTerrain, &onRoad, includeTunnels, false);
+    out.onRoad = onRoad;
+    if (qx < minX || qx > maxX || qz < minZ || qz > maxZ) return out;
+    for (const RoadSegment& sg : segs) {
+      if (sg.sample.empty()) continue;
+      const Query q = sg.nearest(qx, qz);
+      if (!q.inside || q.over > 0.5) continue;
+      const int idx = std::clamp(int(std::llround(q.s / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+      const uint8_t mode = sg.sample[size_t(idx)].mode;
+      const double widthHere = mode == kSurfaceTunnel ? sg.tunnelHalfWidthAt(q.s) : sg.halfWidth;
+      if (std::fabs(q.w) > widthHere) continue;
+      if (mode == kSurfaceBridge) {
+        if (q.h <= bodyY + stepUp + 1e-6 && q.h > out.h + 1e-7) {
+          out.h = q.h;
+          out.onRoad = true;
+          out.onBridge = true;
+          out.onTunnel = false;
+          out.deckSeg = int(&sg - segs.data());
+          out.deckS = q.s;
+          out.deckW = q.w;
+          out.deckHalfWidth = sg.halfWidth;
+        }
+        const double underside = q.h - kSlabThickness;
+        if (underside > bodyY + 0.05 && (!out.hasCeiling || underside < out.ceiling)) {
+          out.hasCeiling = true;
+          out.ceiling = underside;
+        }
+      } else if (mode == kSurfaceTunnel) {
+        const double clearance = sg.tunnelClearanceAt(q.s);
+        // a body inside the bore rides the tunnel floor h(s) while the hill surface stays above it; a body on
+        // the hillside above the bore is left to the terrain surface. The bore range is [h(s) - 0.5, h(s) + clearance].
+        if (q.h <= bodyY + stepUp + 1e-6 && bodyY >= q.h - 0.5 && bodyY <= q.h + clearance) {
+          if (q.h > out.h + 1e-7 || bodyY < out.h - 0.5) {
+            out.h = q.h;
+            out.onRoad = true;
+            out.onTunnel = true;
+            out.onBridge = false;
+            out.deckSeg = int(&sg - segs.data());
+            out.deckS = q.s;
+            out.deckW = q.w;
+            out.deckHalfWidth = widthHere;
+          }
+          // subway station platform decks sit kSubwayPlatformHeight above the rail head and span the cavern sides
+          if (sg.inPlatform(q.s) && std::fabs(q.w) > sg.halfWidth - 0.2) {
+            const double ph = q.h + kSubwayPlatformHeight;
+            if (ph <= bodyY + stepUp + 1e-6 && bodyY >= ph - 0.5 && bodyY <= q.h + clearance) {
+              if (ph > out.h + 1e-7 || bodyY < out.h - 0.5) {
+                out.h = ph;
+                out.onRoad = true;
+                out.onTunnel = true;
+                out.onBridge = false;
+                out.deckSeg = int(&sg - segs.data());
+                out.deckS = q.s;
+                out.deckW = q.w;
+                out.deckHalfWidth = widthHere;
+              }
+            }
+          }
+          const double ceiling = q.h + clearance;
+          if (!out.hasCeiling || ceiling < out.ceiling) {
+            out.hasCeiling = true;
+            out.ceiling = ceiling;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // radial push of a body cylinder (local plan x,z, vertical span y0..y1) out of every overlapping concrete pillar.
+  // Mutates qx,qz to the resolved position and returns the unit outward normal and largest push distance.
+  bool pushOutOfPillars(double& qx, double& qz, double y0, double y1, double bodyRadius, double& nx, double& nz,
+                        double& pushOut) const {
+    bool hit = false;
+    nx = 0; nz = 1; pushOut = 0;
+    for (const Pillar& p : pillars) {
+      if (p.yTop < y0 || p.yBottom > y1) continue;
+      double dx = qx - p.cx, dz = qz - p.cz;
+      double d = std::hypot(dx, dz);
+      const double minD = bodyRadius + p.radius;
+      if (d >= minD) continue;
+      if (d < 1e-9) { dx = 1; dz = 0; d = 1; }
+      const double ux = dx / d, uz = dz / d;
+      const double push = minD - d;
+      qx += ux * push;
+      qz += uz * push;
+      nx = ux; nz = uz; pushOut = std::max(pushOut, push);
+      hit = true;
+    }
+    return hit;
+  }
+
+  // clamp a body (local plan qx,qz, vertical centre centerY, radius and height) inside a subway bore. Bored single-track
+  // tubes push radially inward against the circular inner radius; double-track and station caverns clamp to the box walls
+  // and ceiling. Returns true and writes the inward push normal when the body was pushed.
+  bool clampToSubwayBore(double& qx, double& qz, double& centerY, double bodyRadius, double bodyHeight, double& nx,
+                         double& nz, double& ny, double& pushOut) const {
+    bool hit = false;
+    pushOut = 0;
+    nx = 0; nz = 1; ny = 0;
+    for (const RoadSegment& sg : segs) {
+      if (!sg.isSubway() || sg.sample.size() < 2) continue;
+      const Query q = sg.nearest(qx, qz);
+      if (!q.inside || q.over > 0.5) continue;
+      const int idx = std::clamp(int(std::llround(q.s / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+      if (sg.sample[size_t(idx)].mode != kSurfaceTunnel) continue;
+      const double halfW = sg.tunnelHalfWidthAt(q.s);
+      const double clearance = sg.tunnelClearanceAt(q.s);
+      if (std::fabs(q.w) > halfW + bodyRadius + 0.5 || centerY < q.h - 1.0 || centerY > q.h + clearance + 1.0) continue;
+      double fnx = 0, fnz = 0;
+      sg.frameAt(q.s, fnx, fnz);
+      if (sg.circularBoreAt(q.s)) {
+        const double R = kSubwayBoreRadius - bodyRadius;
+        if (R <= 0.05) continue;
+        const double cy = q.h + kSubwayBoreCenter;
+        const double dy = centerY - cy;
+        double dist = std::hypot(q.w, dy);
+        if (dist > R) {
+          if (dist < 1e-9) { dist = 1; }
+          const double nw = -q.w / dist, nyy = -dy / dist;
+          const double push = dist - R;
+          qx += fnx * nw * push;
+          qz += fnz * nw * push;
+          centerY += nyy * push;
+          nx = fnx * nw;
+          nz = fnz * nw;
+          ny = nyy;
+          pushOut = push;
+          hit = true;
+        }
+      } else {
+        const double W = halfW - bodyRadius;
+        if (W > 0 && std::fabs(q.w) > W) {
+          const double side = q.w >= 0 ? -1.0 : 1.0;
+          const double push = std::fabs(q.w) - W;
+          qx += fnx * side * push;
+          qz += fnz * side * push;
+          nx = fnx * side;
+          nz = fnz * side;
+          ny = 0;
+          pushOut = std::max(pushOut, push);
+          hit = true;
+        }
+        const double ceilY = q.h + clearance - bodyHeight * 0.5;
+        if (centerY > ceilY) {
+          const double push = centerY - ceilY;
+          centerY -= push;
+          ny = -1;
+          nx = nz = 0;
+          pushOut = std::max(pushOut, push);
+          hit = true;
+        }
+      }
+    }
+    return hit;
+  }
+
   // combined H_final at a local plan point, given the raw terrain height there. Every segment and junction pad that
   // touches Q gives a deck height and an influence weight; overlapping deck heights blend in proportion to the weights,
-  // and the strongest weight decides how far the point moves from the terrain toward that blended deck
-  double heightLocal(double qx, double qz, double hTerrain, bool* onRoad = nullptr, bool includeTunnels = false) const {
+  // and the strongest weight decides how far the point moves from the terrain toward that blended deck. Bridge spans
+  // are excluded by default so the road under an overpass stays open and flat; they are collided as separate decks.
+  double heightLocal(double qx, double qz, double hTerrain, bool* onRoad = nullptr, bool includeTunnels = false,
+                     bool includeBridges = false) const {
     double sumW = 0, sumWH = 0, maxW = 0, fullW = 0, fullH = 0;
     auto add = [&](double wt, double deck, double close = 1) {
       if (!(wt > 0)) return;
@@ -1695,6 +2711,7 @@ struct RoadNetwork {
         const Query q = sg.nearest(qx, qz);
         if (!q.inside) continue;
         if (q.mode == kSurfaceTunnel && !includeTunnels) continue;  // keep the hillside intact over a tunnel
+        if (q.mode == kSurfaceBridge && !includeBridges) continue;  // bridge decks are separate collision layers
         double wt = 0, deck = 0;
         sg.influence(q, hTerrain, wt, deck);
         const double f = std::min(std::fabs(q.w) / std::max(sg.halfWidth, 1e-9), 1.0), cw = (1 - f * f) * (1 - f * f);
@@ -1722,6 +2739,13 @@ struct RoadNetwork {
           const double lx = dx * cs + dz * sn, lz = -dx * sn + dz * cs;
           if (std::fabs(lx) <= lot.halfLen && std::fabs(lz) <= lot.halfWid) add(1.0, lot.h, 0.5);
         }
+      }
+      for (const GoreZone& g : gores) {
+        const V2 p{ qx, qz };
+        const double e0 = cross2(g.pts[1] - g.pts[0], p - g.pts[0]);
+        const double e1 = cross2(g.pts[2] - g.pts[1], p - g.pts[1]);
+        const double e2 = cross2(g.pts[0] - g.pts[2], p - g.pts[2]);
+        if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) add(1.0, g.h, 0.5);
       }
     }
     if (onRoad) *onRoad = maxW > 0;
@@ -1960,22 +2984,13 @@ struct RoadNetwork {
   bool tunnelMouthCells(double cellSize, std::vector<std::pair<int64_t, int64_t>>& out) const {
     out.clear();
     if (!(cellSize > 0)) return false;
-    for (const RoadSegment& sg : segs) {
-      const int n = int(sg.sample.size());
-      if (n < 2) continue;
-      for (int i = 0; i < n; i++) {
-        const Sample& sm = sg.sample[size_t(i)];
-        if (sm.mode != kSurfaceTunnel) continue;
-        const bool start = i == 0 || sg.sample[size_t(i - 1)].mode != kSurfaceTunnel;
-        const bool end = i + 1 == n || sg.sample[size_t(i + 1)].mode != kSurfaceTunnel;
-        if (!start && !end) continue;
-        const double tx = sm.nz, tz = -sm.nx;  // tangent
-        const double halfW = sg.halfWidth + 0.35, halfL = 0.75;
-        for (double a = -halfL; a <= halfL + 1e-9; a += cellSize) {
-          for (double w = -halfW; w <= halfW + 1e-9; w += cellSize) {
-            const double x = sm.x + tx * a + sm.nx * w, z = sm.z + tz * a + sm.nz * w;
-            out.emplace_back(int64_t(std::floor(x / cellSize)), int64_t(std::floor(z / cellSize)));
-          }
+    for (const PortalCutout& pc : portalCutouts) {
+      const double tx = pc.nz, tz = -pc.nx;  // tangent
+      const double halfW = pc.halfWidth, halfL = pc.halfLength;
+      for (double a = -halfL; a <= halfL + 1e-9; a += cellSize) {
+        for (double w = -halfW; w <= halfW + 1e-9; w += cellSize) {
+          const double x = pc.c.x + tx * a + pc.nx * w, z = pc.c.z + tz * a + pc.nz * w;
+          out.emplace_back(int64_t(std::floor(x / cellSize)), int64_t(std::floor(z / cellSize)));
         }
       }
     }
@@ -2050,6 +3065,18 @@ struct RoadNetwork {
         for (const MarkPoint& mp : f.outline) {
           GpuSample vg;
           vg.x = float(clampS(mp.splitShift)); vg.y = float(mp.lateralW); vg.code = -15.f;
+          out.push_back(vg);
+        }
+      }
+      for (const GoreZone& g : gores) {
+        if (g.seg != int(si)) continue;
+        GpuSample h;
+        h.x = float(kFillChevron); h.y = float(0xE8E8DC); h.z = 3.f; h.w = float(owner);
+        h.code = -14.f;
+        out.push_back(h);
+        for (int k = 0; k < 3; k++) {
+          GpuSample vg;
+          vg.x = float(g.sw[k][0]); vg.y = float(g.sw[k][1]); vg.code = -15.f;
           out.push_back(vg);
         }
       }
@@ -2135,6 +3162,119 @@ inline double height(const planet::D3& n, double terrainH, bool* onRoad = nullpt
   return net.heightLocal(x, z, terrainH, onRoad);
 }
 
+// layered deck query for a planet direction: pass the body's lower vertical position (feet) and a step-up tolerance;
+// returns H_final plus the highest bridge deck covering the point at or below bodyY + stepUp, and the lowest overhead
+// underside for head clearance.
+inline SupportInfo support(const planet::D3& n, double terrainH, double bodyY, double stepUp = 0.7,
+                           bool includeTunnels = false) {
+  SupportInfo out;
+  out.h = terrainH;
+  const RoadNetwork& net = network();
+  if (planet::foreign || net.body != planet::body || net.segs.empty()) return out;
+  const double d = planet::dot(n, net.chart.N);
+  if (!(d > 0.2)) return out;
+  const double q = planet::R / d, x = planet::dot(n, net.chart.X) * q, z = planet::dot(n, net.chart.Z) * q;
+  if (x < net.minX || x > net.maxX || z < net.minZ || z > net.maxZ) return out;
+  return net.supportLocal(x, z, terrainH, bodyY, stepUp, includeTunnels);
+}
+
+// lowest bridge underside above the given feet height, or 1e300 when there is no overhead deck
+inline double ceilingHeight(const planet::D3& n, double terrainH, double feetY) {
+  const SupportInfo s = support(n, terrainH, feetY, 0.7, false);
+  return s.hasCeiling ? s.ceiling : 1e300;
+}
+
+// clamp a candidate plan position against parapet walls at |w| = W on bridge spans. Returns true and writes the clamped
+// planet direction when the candidate is supported by the deck but would cross its edge.
+inline bool clampToParapet(const planet::D3& candidate, double bodyY, double stepUp, double bodyRadius,
+                           planet::D3& out) {
+  const RoadNetwork& net = network();
+  if (planet::foreign || net.body != planet::body || net.segs.empty()) return false;
+  const double d = planet::dot(candidate, net.chart.N);
+  if (!(d > 0.2)) return false;
+  const double q = planet::R / d, x = planet::dot(candidate, net.chart.X) * q, z = planet::dot(candidate, net.chart.Z) * q;
+  if (x < net.minX || x > net.maxX || z < net.minZ || z > net.maxZ) return false;
+  bool found = false;
+  double bestDiff = 1e300;
+  planet::D3 best = candidate;
+  for (const RoadSegment& sg : net.segs) {
+    if (sg.sample.empty()) continue;
+    const Query hit = sg.nearest(x, z);
+    if (!hit.inside || hit.over > 0.5) continue;
+    const int idx = std::clamp(int(std::llround(hit.s / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+    const uint8_t mode = sg.sample[size_t(idx)].mode;
+    if (mode == kSurfaceBridge) {
+      if (hit.h > bodyY + stepUp + 1e-6) continue;  // deck is above the body: an overhead layer, not its road
+      if (bodyY < hit.h - 2.0) continue;
+    } else if (mode == kSurfaceTunnel) {
+      const double clearance = sg.tunnelClearanceAt(hit.s);
+      if (hit.h > bodyY + stepUp + 1e-6) continue;
+      if (bodyY > hit.h + clearance || bodyY < hit.h - 2.0) continue;
+      if (sg.isSubway()) continue;  // subway bore walls and crown use clampToSubwayBore / clampToSubwayBorePlanet
+    } else continue;
+    const double W = sg.halfWidth;
+    const double aw = std::fabs(hit.w);
+    if (aw <= W - bodyRadius + 1e-9) continue;
+    if (aw > W + bodyRadius + 1.0) continue;
+    const double diff = std::fabs(bodyY - hit.h);
+    if (diff >= bestDiff) continue;
+    double nx = 0, nz = 1;
+    sg.frameAt(hit.s, nx, nz);
+    const double fx = x - nx * hit.w, fz = z - nz * hit.w;
+    const double side = hit.w >= 0 ? 1.0 : -1.0;
+    const double cw = side * std::max(0.0, W - bodyRadius);
+    best = net.chart.dir(fx + nx * cw, fz + nz * cw);
+    bestDiff = diff;
+    found = true;
+  }
+  if (found) out = best;
+  return found;
+}
+
+// resolve a planet direction against every concrete pillar whose vertical span overlaps [yBottom, yTop]. When the
+// horizontal body cylinder penetrates a pillar it is pushed radially outward along (bx-cx, bz-cz). Returns true and
+// writes the resolved direction, the outward unit normal and the push distance.
+inline bool resolvePillarSphere(const planet::D3& bodyDir, double yBottom, double yTop, double bodyRadius,
+                                planet::D3& outDir, planet::D3& outNormal, double& pushDistance) {
+  pushDistance = 0;
+  const RoadNetwork& net = network();
+  if (planet::foreign || net.body != planet::body || net.segs.empty() || net.pillars.empty()) return false;
+  const double d = planet::dot(bodyDir, net.chart.N);
+  if (!(d > 0.2)) return false;
+  const double q = planet::R / d, x = planet::dot(bodyDir, net.chart.X) * q, z = planet::dot(bodyDir, net.chart.Z) * q;
+  double qx = x, qz = z, nx = 0, nz = 1, push = 0;
+  if (!net.pushOutOfPillars(qx, qz, yBottom, yTop, bodyRadius, nx, nz, push)) return false;
+  outDir = net.chart.dir(qx, qz);
+  planet::D3 cxDir, czDir;
+  net.chart.axes(outDir, cxDir, czDir);
+  outNormal = { cxDir.x * nx + czDir.x * nz, cxDir.y * nx + czDir.y * nz, cxDir.z * nx + czDir.z * nz };
+  const double nl = std::sqrt(planet::dot(outNormal, outNormal));
+  if (nl > 1e-9) { outNormal.x /= nl; outNormal.y /= nl; outNormal.z /= nl; }
+  pushDistance = push;
+  return true;
+}
+
+// planet-space subway bore clamp for walking players: feetY is the local height over the sea, updated on contact
+inline bool clampToSubwayBorePlanet(const planet::D3& candidate, double& feetY, double bodyRadius, double bodyHeight,
+                                    planet::D3& out) {
+  RoadNetwork& net = network();
+  if (planet::foreign || net.body != planet::body || net.segs.empty()) return false;
+  const double d = planet::dot(candidate, net.chart.N);
+  if (!(d > 0.2)) return false;
+  const double q = planet::R / d, x = planet::dot(candidate, net.chart.X) * q, z = planet::dot(candidate, net.chart.Z) * q;
+  double qx = x, qz = z, cy = feetY + bodyHeight * 0.5, nx = 0, nz = 0, ny = 0, push = 0;
+  if (!net.clampToSubwayBore(qx, qz, cy, bodyRadius, bodyHeight, nx, nz, ny, push)) return false;
+  out = net.chart.dir(qx, qz);
+  feetY = cy - bodyHeight * 0.5;
+  return true;
+}
+
+// plan-space pillar collision helper for train bogies and other network-local bodies
+inline bool resolvePillarsLocal(RoadNetwork& net, double& qx, double& qz, double yBottom, double yTop,
+                                double bodyRadius, double& nx, double& nz, double& push) {
+  return net.pushOutOfPillars(qx, qz, yBottom, yTop, bodyRadius, nx, nz, push);
+}
+
 // Triangle-list mesh for the card. Each segment cross-section has 11 vertices from the left toe across the level roadbed
 // to the right toe; heights come from the same combined H_final as the CPU contacts, with the terrain shader applying the
 // same override. Junction patches are flat fans at their shared node height. datum: height over the sea minus what the
@@ -2177,6 +3317,15 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
     v.edgeDist = -1.f;
     return v;
   };
+  // tunnel/bore vertex carrying the (s, w) coordinates the shader uses for ring joints, platforms and strip lights
+  auto liner = [&](double x, double z, double y, float kind, float nx, float ny, float nz, double s, double w,
+                   double hw) {
+    Vertex v = simple(x, z, y, kind, nx, ny, nz);
+    v.s = float(s);
+    v.w = float(w);
+    v.halfWidth = float(hw);
+    return v;
+  };
   for (size_t segIndex = 0; segIndex < net.segs.size(); segIndex++) {
     const RoadSegment& r = net.segs[segIndex];
     const int n = int(r.sample.size());
@@ -2196,17 +3345,32 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
           w = r.halfWidth + E * (c - 6) / 4.0;
         }
         const double qx = sm.x + sm.nx * w, qz = sm.z + sm.nz * w;
-        const planet::D3 nDir = net.chart.dir(qx, qz);
-        const double ht = planet::height(nDir);
-        const double y = net.heightLocal(qx, qz, ht, nullptr, true);
-        const double dd = 0.35;
-        const double gx = (net.finalLocal(qx + dd, qz, true) - net.finalLocal(qx - dd, qz, true)) / (2 * dd);
-        const double gz = (net.finalLocal(qx, qz + dd, true) - net.finalLocal(qx, qz - dd, true)) / (2 * dd);
+        double y = 0, gx = 0, gz = 0;
+        if (sm.mode == kSurfaceBridge || sm.mode == kSurfaceTunnel) {
+          // elevated deck: use its own profile height and longitudinal grade, never the terrain H_final under it
+          y = sm.h;
+          const int ia = std::max(0, i - 1), ib = std::min(n - 1, i + 1);
+          const double span = (ib - ia) * r.ds;
+          const double dhds = span > 1e-9 ? (r.sample[size_t(ib)].h - r.sample[size_t(ia)].h) / span : 0.0;
+          const double tx = sm.nz, tz = -sm.nx;
+          gx = dhds * tx;
+          gz = dhds * tz;
+        } else {
+          const planet::D3 nDir = net.chart.dir(qx, qz);
+          const double ht = planet::height(nDir);
+          y = net.heightLocal(qx, qz, ht, nullptr, true);
+          const double dd = 0.35;
+          gx = (net.finalLocal(qx + dd, qz, true) - net.finalLocal(qx - dd, qz, true)) / (2 * dd);
+          gz = (net.finalLocal(qx, qz + dd, true) - net.finalLocal(qx, qz - dd, true)) / (2 * dd);
+        }
         const double nl = std::sqrt(gx * gx + 1 + gz * gz);
         double vx = 0, vz = 0;
         toView(qx, qz, vx, vz);
         const double a = std::fabs(w);
-        const float kind = a <= r.halfWidth + 1e-9 ? 0.f : sm.wall ? 3.f : 1.f;
+        const float surfaceKind = r.kind == CorridorKind::Rail
+                                      ? (r.isSubway() ? (sm.mode == kSurfaceTunnel ? (r.inPlatform(sm.s) ? -4.f : -3.f) : -2.f) : -1.f)
+                                      : 0.f;
+        const float kind = a <= r.halfWidth + 1e-9 ? surfaceKind : sm.wall ? 3.f : 1.f;
         Vertex& v = grid[size_t(i) * COLS + c];
         v.x = float(vx);
         v.y = float(y - datum + kLift);
@@ -2235,28 +3399,94 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
         out.push_back(e);
         out.push_back(d);
       }
-    // bridge piers: square concrete columns straight down to the raw terrain
-    for (const RoadSegment::BridgePier& pier : r.piers) {
-      const double bot = pier.bottom - 0.4, top = pier.top - 0.05, hx = 0.65, hz = 0.65;
-      const double cs[4][2] = { { -hx, -hz }, { hx, -hz }, { hx, hz }, { -hx, hz } };
+    // bridge piers and portal gantries: concrete columns drop to the first solid surface below, and a portal has two
+    // columns outside the lower road footprint joined by a crossbeam under the deck underside
+    auto column = [&](const V2& base, double bottomY, double topY, double hx) {
+      const double bot = bottomY - 0.4, top = topY - 0.02;
+      const double cs[4][2] = { { -hx, -hx }, { hx, -hx }, { hx, hx }, { -hx, hx } };
       for (int k = 0; k < 4; k++) {
         const int k2 = (k + 1) & 3;
-        const double x0 = pier.p.x + cs[k][0], z0 = pier.p.z + cs[k][1];
-        const double x1 = pier.p.x + cs[k2][0], z1 = pier.p.z + cs[k2][1];
+        const double x0 = base.x + cs[k][0], z0 = base.z + cs[k][1];
+        const double x1 = base.x + cs[k2][0], z1 = base.z + cs[k2][1];
         const double ex = x1 - x0, ez = z1 - z0, el = std::max(1e-6, std::hypot(ex, ez));
         const float nx = float(ez / el), nz = float(-ex / el);
-        const Vertex a = simple(x0, z0, bot, 4.f, nx, 0.f, nz);
-        const Vertex b = simple(x1, z1, bot, 4.f, nx, 0.f, nz);
-        const Vertex c = simple(x0, z0, top, 4.f, nx, 0.f, nz);
-        const Vertex d = simple(x1, z1, top, 4.f, nx, 0.f, nz);
-        quad(a, b, c, d);
+        quad(simple(x0, z0, bot, 4.f, nx, 0.f, nz), simple(x1, z1, bot, 4.f, nx, 0.f, nz),
+             simple(x0, z0, top, 4.f, nx, 0.f, nz), simple(x1, z1, top, 4.f, nx, 0.f, nz));
+      }
+    };
+    auto beam = [&](const V2& c, const V2& axis, double halfAlong, double beamBot, double beamTop) {
+      const V2 side = perpLeft(axis);
+      const double hw = 0.45;
+      auto corner = [&](double a, double s, double y) {
+        return simple(c.x + axis.x * a + side.x * s, c.z + axis.z * a + side.z * s, y, 4.f, 0.f, 1.f, 0.f);
+      };
+      const Vertex p0 = corner(-halfAlong, -hw, beamBot), p1 = corner(halfAlong, -hw, beamBot);
+      const Vertex p2 = corner(-halfAlong, hw, beamBot), p3 = corner(halfAlong, hw, beamBot);
+      const Vertex q0 = corner(-halfAlong, -hw, beamTop), q1 = corner(halfAlong, -hw, beamTop);
+      const Vertex q2 = corner(-halfAlong, hw, beamTop), q3 = corner(halfAlong, hw, beamTop);
+      quad(p0, p1, q0, q1);  // -side face
+      quad(p2, p3, q2, q3);  // +side face
+      quad(p0, p2, q0, q2);  // -along face
+      quad(p1, p3, q1, q3);  // +along face
+      quad(q0, q1, q2, q3);  // top
+      quad(p0, p1, p2, p3);  // bottom
+    };
+    for (const RoadSegment::BridgePier& pier : r.piers) {
+      if (!pier.portal) {
+        column(pier.p, pier.bottom, pier.top, 0.65);
+      } else {
+        const V2 c1 = pier.p + pier.axis * pier.halfSpan;
+        const V2 c2 = pier.p - pier.axis * pier.halfSpan;
+        column(c1, pier.bottom, pier.beamBottom, kPierColumnHalf);
+        column(c2, pier.bottom2, pier.beamBottom, kPierColumnHalf);
+        beam(pier.p, pier.axis, pier.halfSpan + kPierColumnHalf * 0.85, pier.beamBottom, pier.top);
       }
     }
-    // guardrails on high fills and bridges: a steel rail strip at each roadbed edge, plus posts every few samples
+    // underside slab of every contiguous bridge run: a box-girder bottom face and its two edge faces
+    for (int i = 0; i + 1 < n; i++) {
+      const Sample& s0 = r.sample[size_t(i)];
+      const Sample& s1 = r.sample[size_t(i + 1)];
+      if (s0.mode != kSurfaceBridge || s1.mode != kSurfaceBridge) continue;
+      const double W = r.halfWidth + 0.30;
+      const double b0 = s0.h - kSlabThickness, b1 = s1.h - kSlabThickness;
+      const double lx0 = s0.x - s0.nx * W, lz0 = s0.z - s0.nz * W, rx0 = s0.x + s0.nx * W, rz0 = s0.z + s0.nz * W;
+      const double lx1 = s1.x - s1.nx * W, lz1 = s1.z - s1.nz * W, rx1 = s1.x + s1.nx * W, rz1 = s1.z + s1.nz * W;
+      // bottom face (faces down)
+      quad(simple(lx0, lz0, b0, 4.f, 0.f, -1.f, 0.f), simple(rx0, rz0, b0, 4.f, 0.f, -1.f, 0.f),
+           simple(lx1, lz1, b1, 4.f, 0.f, -1.f, 0.f), simple(rx1, rz1, b1, 4.f, 0.f, -1.f, 0.f));
+      // left and right slab edges from deck top to underside
+      quad(simple(lx0, lz0, b0, 4.f, -float(s0.nx), 0.f, -float(s0.nz)), simple(lx1, lz1, b1, 4.f, -float(s1.nx), 0.f, -float(s1.nz)),
+           simple(lx0, lz0, s0.h, 4.f, -float(s0.nx), 0.f, -float(s0.nz)), simple(lx1, lz1, s1.h, 4.f, -float(s1.nx), 0.f, -float(s1.nz)));
+      quad(simple(rx0, rz0, b0, 4.f, float(s0.nx), 0.f, float(s0.nz)), simple(rx1, rz1, b1, 4.f, float(s1.nx), 0.f, float(s1.nz)),
+           simple(rx0, rz0, s0.h, 4.f, float(s0.nx), 0.f, float(s0.nz)), simple(rx1, rz1, s1.h, 4.f, float(s1.nx), 0.f, float(s1.nz)));
+    }
+    // parapet walls on bridges, and guardrails on high fills: rails sit at each roadbed edge with posts every few samples
     for (int i = 0; i + 1 < n; i++) {
       const Sample& s0 = r.sample[size_t(i)];
       const Sample& s1 = r.sample[size_t(i + 1)];
       if (!(s0.rail && s1.rail)) continue;
+      if (s0.mode == kSurfaceBridge && s1.mode == kSurfaceBridge) {
+        for (int side = -1; side <= 1; side += 2) {
+          const double wIn = side * r.halfWidth, wOut = side * (r.halfWidth + 0.30);
+          const double ix0 = s0.x + s0.nx * wIn, iz0 = s0.z + s0.nz * wIn;
+          const double ox0 = s0.x + s0.nx * wOut, oz0 = s0.z + s0.nz * wOut;
+          const double ix1 = s1.x + s1.nx * wIn, iz1 = s1.z + s1.nz * wIn;
+          const double ox1 = s1.x + s1.nx * wOut, oz1 = s1.z + s1.nz * wOut;
+          const double t0 = s0.h, t1 = s1.h, p0 = t0 + kParapetHeight, p1 = t1 + kParapetHeight;
+          // inner face, outer face and top cap
+          quad(simple(ix0, iz0, t0, 4.f, -side * float(s0.nx), 0.f, -side * float(s0.nz)),
+               simple(ix1, iz1, t1, 4.f, -side * float(s1.nx), 0.f, -side * float(s1.nz)),
+               simple(ix0, iz0, p0, 4.f, -side * float(s0.nx), 0.f, -side * float(s0.nz)),
+               simple(ix1, iz1, p1, 4.f, -side * float(s1.nx), 0.f, -side * float(s1.nz)));
+          quad(simple(ox0, oz0, t0, 4.f, side * float(s0.nx), 0.f, side * float(s0.nz)),
+               simple(ox1, oz1, t1, 4.f, side * float(s1.nx), 0.f, side * float(s1.nz)),
+               simple(ox0, oz0, p0, 4.f, side * float(s0.nx), 0.f, side * float(s0.nz)),
+               simple(ox1, oz1, p1, 4.f, side * float(s1.nx), 0.f, side * float(s1.nz)));
+          quad(simple(ix0, iz0, p0, 4.f, 0.f, 1.f, 0.f), simple(ox0, oz0, p0, 4.f, 0.f, 1.f, 0.f),
+               simple(ix1, iz1, p1, 4.f, 0.f, 1.f, 0.f), simple(ox1, oz1, p1, 4.f, 0.f, 1.f, 0.f));
+        }
+        continue;
+      }
       for (int side = -1; side <= 1; side += 2) {
         const double off = side * (r.halfWidth + 0.12);
         const double x0 = s0.x + s0.nx * off, z0 = s0.z + s0.nz * off;
@@ -2278,19 +3508,118 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
         }
       }
     }
-    // tunnel lining: an inward-facing arched shell around the deck, only over contiguous tunnel samples
-    constexpr int ARCH = 7;
+    // tunnel lining: an inward-facing side wall + vaulted arch shell above the deck, only over contiguous tunnel samples.
+    // Clearance matches the collision bore: 5.3 m+ for roads, 6.0 m+ for electrified rail.
+    constexpr int ARCH = 9;
     for (int i = 0; i + 1 < n; i++) {
       const Sample& s0 = r.sample[size_t(i)];
       const Sample& s1 = r.sample[size_t(i + 1)];
       if (s0.mode != kSurfaceTunnel || s1.mode != kSurfaceTunnel) continue;
+      if (r.isSubway()) {
+        // subway bore: a circular concrete/cast-iron ring for a single-track tube, or a rectangular cut-and-cover box /
+        // station cavern for double track and station nodes. Vertex kinds: 30 lining, 31 platform, 32 strip light.
+        const bool station = r.inPlatform(s0.s) || r.inPlatform(s1.s);
+        const bool circ = r.trackCount <= 1 && !station;
+        const double W0 = r.tunnelHalfWidthAt(s0.s), W1 = r.tunnelHalfWidthAt(s1.s);
+        const double c0 = r.tunnelClearanceAt(s0.s), c1 = r.tunnelClearanceAt(s1.s);
+        if (circ) {
+          constexpr int RING = 16;
+          const double rad = kSubwayBoreRadius;
+          const double cy0 = s0.h + kSubwayBoreCenter, cy1 = s1.h + kSubwayBoreCenter;
+          for (int k = 0; k < RING; k++) {
+            const double t0 = 2.0 * 3.14159265358979323846 * k / RING;
+            const double t1 = 2.0 * 3.14159265358979323846 * (k + 1) / RING;
+            const double w00 = std::cos(t0) * rad, w01 = std::cos(t1) * rad;
+            const double y00 = cy0 + std::sin(t0) * rad, y01 = cy0 + std::sin(t1) * rad;
+            const double w10 = std::cos(t0) * rad, w11 = std::cos(t1) * rad;
+            const double y10 = cy1 + std::sin(t0) * rad, y11 = cy1 + std::sin(t1) * rad;
+            const float n0x = float(-std::cos(t0) * s0.nx), n0z = float(-std::cos(t0) * s0.nz);
+            const float n1x = float(-std::cos(t1) * s0.nx), n1z = float(-std::cos(t1) * s0.nz);
+            const Vertex a = liner(s0.x + s0.nx * w00, s0.z + s0.nz * w00, y00, 30.f, n0x, float(-std::sin(t0)), n0z,
+                                   s0.s, w00, W0);
+            const Vertex b = liner(s0.x + s0.nx * w01, s0.z + s0.nz * w01, y01, 30.f, n1x, float(-std::sin(t1)), n1z,
+                                   s0.s, w01, W0);
+            const Vertex c = liner(s1.x + s1.nx * w10, s1.z + s1.nz * w10, y10, 30.f, n0x, float(-std::sin(t0)), n0z,
+                                   s1.s, w10, W1);
+            const Vertex d = liner(s1.x + s1.nx * w11, s1.z + s1.nz * w11, y11, 30.f, n1x, float(-std::sin(t1)), n1z,
+                                   s1.s, w11, W1);
+            quad(a, b, c, d);
+          }
+        } else {
+          for (int side = -1; side <= 1; side += 2) {
+            const double wS0 = side * W0, wS1 = side * W1;
+            const float nx = -float(side * s0.nx), nz = -float(side * s0.nz);
+            const Vertex a = liner(s0.x + s0.nx * wS0, s0.z + s0.nz * wS0, s0.h, 30.f, nx, 0.f, nz, s0.s, wS0, W0);
+            const Vertex b = liner(s1.x + s1.nx * wS1, s1.z + s1.nz * wS1, s1.h, 30.f, nx, 0.f, nz, s1.s, wS1, W1);
+            const Vertex c = liner(s0.x + s0.nx * wS0, s0.z + s0.nz * wS0, s0.h + c0, 30.f, nx, 0.f, nz, s0.s, wS0, W0);
+            const Vertex d = liner(s1.x + s1.nx * wS1, s1.z + s1.nz * wS1, s1.h + c1, 30.f, nx, 0.f, nz, s1.s, wS1, W1);
+            quad(a, b, c, d);
+          }
+          // flat ceiling of the box bore
+          const Vertex ca = liner(s0.x - s0.nx * W0, s0.z - s0.nz * W0, s0.h + c0, 30.f, 0.f, -1.f, 0.f, s0.s, -W0, W0);
+          const Vertex cb = liner(s0.x + s0.nx * W0, s0.z + s0.nz * W0, s0.h + c0, 30.f, 0.f, -1.f, 0.f, s0.s, W0, W0);
+          const Vertex cc = liner(s1.x - s1.nx * W1, s1.z - s1.nz * W1, s1.h + c1, 30.f, 0.f, -1.f, 0.f, s1.s, -W1, W1);
+          const Vertex cd = liner(s1.x + s1.nx * W1, s1.z + s1.nz * W1, s1.h + c1, 30.f, 0.f, -1.f, 0.f, s1.s, W1, W1);
+          quad(ca, cb, cc, cd);
+          // station platform decks lifted kSubwayPlatformHeight above the rail head on both sides of the track bed
+          if (station) {
+            for (int side = -1; side <= 1; side += 2) {
+              const double in0 = side * (r.halfWidth + 0.30), in1 = side * (r.halfWidth + 0.30);
+              const double out0 = side * W0, out1 = side * W1;
+              const Vertex a = liner(s0.x + s0.nx * in0, s0.z + s0.nz * in0, s0.h + kSubwayPlatformHeight, 31.f,
+                                     0.f, 1.f, 0.f, s0.s, in0, W0);
+              const Vertex b = liner(s0.x + s0.nx * out0, s0.z + s0.nz * out0, s0.h + kSubwayPlatformHeight, 31.f,
+                                     0.f, 1.f, 0.f, s0.s, out0, W0);
+              const Vertex c = liner(s1.x + s1.nx * in1, s1.z + s1.nz * in1, s1.h + kSubwayPlatformHeight, 31.f,
+                                     0.f, 1.f, 0.f, s1.s, in1, W1);
+              const Vertex d = liner(s1.x + s1.nx * out1, s1.z + s1.nz * out1, s1.h + kSubwayPlatformHeight, 31.f,
+                                     0.f, 1.f, 0.f, s1.s, out1, W1);
+              quad(a, b, c, d);
+            }
+          }
+        }
+        // emissive strip lights at fixed arc-length intervals along both liner walls
+        const int k0 = int(std::floor(s0.s / kSubwayLightSpacing));
+        const int k1 = int(std::floor(s1.s / kSubwayLightSpacing));
+        if (k1 > k0) {
+          const double sL = double(k1) * kSubwayLightSpacing;
+          const double f = s1.s > s0.s + 1e-9 ? (sL - s0.s) / (s1.s - s0.s) : 0.0;
+          const double lx = s0.x + (s1.x - s0.x) * f, lz = s0.z + (s1.z - s0.z) * f;
+          const double lh = s0.h + (s1.h - s0.h) * f;
+          const double lW = circ ? kSubwayBoreRadius : W0 + (W1 - W0) * f;
+          const double lc = circ ? (kSubwayBoreCenter + kSubwayBoreRadius * 0.58) : (c0 + (c1 - c0) * f - 0.30);
+          const double tx = s0.nz, tz = -s0.nx;
+          for (int side = -1; side <= 1; side += 2) {
+            const double wL = side * (circ ? kSubwayBoreRadius * 0.82 : lW - 0.10);
+            const double px = lx + s0.nx * wL, pz = lz + s0.nz * wL, py = lh + lc;
+            const float nx = -float(side * s0.nx), nz = -float(side * s0.nz);
+            const Vertex a = liner(px - tx * 0.40, pz - tz * 0.40, py - 0.06, 32.f, nx, 0.f, nz, sL, wL, lW);
+            const Vertex b = liner(px + tx * 0.40, pz + tz * 0.40, py - 0.06, 32.f, nx, 0.f, nz, sL, wL, lW);
+            const Vertex c = liner(px - tx * 0.40, pz - tz * 0.40, py + 0.06, 32.f, nx, 0.f, nz, sL, wL, lW);
+            const Vertex d = liner(px + tx * 0.40, pz + tz * 0.40, py + 0.06, 32.f, nx, 0.f, nz, sL, wL, lW);
+            quad(a, b, c, d);
+          }
+        }
+        continue;
+      }
       const double rad = r.halfWidth + 0.35;
+      const double clearance = (r.kind == CorridorKind::Rail ? kRailClearance : kRoadTunnelClearance) + 0.15;
+      const double spring = std::min(2.2, clearance * 0.42);
+      for (int side = -1; side <= 1; side += 2) {
+        const double wS = side * rad;
+        const float nx = -float(side * s0.nx), nz = -float(side * s0.nz);
+        const Vertex a = simple(s0.x + s0.nx * wS, s0.z + s0.nz * wS, s0.h, 5.f, nx, 0.f, nz);
+        const Vertex b = simple(s1.x + s1.nx * wS, s1.z + s1.nz * wS, s1.h, 5.f, nx, 0.f, nz);
+        const Vertex c = simple(s0.x + s0.nx * wS, s0.z + s0.nz * wS, s0.h + spring, 5.f, nx, 0.f, nz);
+        const Vertex d = simple(s1.x + s1.nx * wS, s1.z + s1.nz * wS, s1.h + spring, 5.f, nx, 0.f, nz);
+        quad(a, b, c, d);
+      }
       for (int k = 0; k + 1 < ARCH; k++) {
         const double t0 = 3.14159265358979323846 * k / (ARCH - 1), t1 = 3.14159265358979323846 * (k + 1) / (ARCH - 1);
-        const double w0 = rad * std::cos(t0), y0 = s0.h + rad * 0.9 * std::sin(t0);
-        const double w1 = rad * std::cos(t1), y1 = s0.h + rad * 0.9 * std::sin(t1);
-        const double w2 = rad * std::cos(t0), y2 = s1.h + rad * 0.9 * std::sin(t0);
-        const double w3 = rad * std::cos(t1), y3 = s1.h + rad * 0.9 * std::sin(t1);
+        const double w0 = rad * std::cos(t0), y0 = s0.h + spring + (clearance - spring) * std::sin(t0);
+        const double w1 = rad * std::cos(t1), y1 = s0.h + spring + (clearance - spring) * std::sin(t1);
+        const double w2 = rad * std::cos(t0), y2 = s1.h + spring + (clearance - spring) * std::sin(t0);
+        const double w3 = rad * std::cos(t1), y3 = s1.h + spring + (clearance - spring) * std::sin(t1);
         const float nx0 = float(-std::cos(t0) * s0.nx), nz0 = float(-std::cos(t0) * s0.nz);
         const float nx1 = float(-std::cos(t1) * s0.nx), nz1 = float(-std::cos(t1) * s0.nz);
         const Vertex a = simple(s0.x + s0.nx * w0, s0.z + s0.nz * w0, y0, 5.f, nx0, float(-std::sin(t0)), nz0);
@@ -2310,6 +3639,47 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
       const Vertex v3 = simple(lot.c.x + cs * ax + sn * az, lot.c.z + sn * ax - cs * az, y, 7.f, 0, 1, 0);
       quad(v0, v1, v2, v3);
     }
+  }
+  // subway station stair/escalator shafts: a sloped concrete tube from the platform edge up to its terrain cutout mouth
+  for (const RoadNode& nd : net.nodes) {
+    if (nd.kind != CorridorKind::Rail || !nd.stationNode) continue;
+    const double ht = planet::height(net.chart.dir(nd.p.x, nd.p.z));
+    if (!(nd.elevationOffset <= -kSubwayPortalDepth + 1e-6 || ht - nd.h >= kSubwayPortalDepth - 1e-6)) continue;
+    const RoadSegment* use = nullptr;
+    double ss = 0, nx = 0, nz = 1;
+    for (const RoadSegment& sg : net.segs) {
+      if (!sg.subwayStation || sg.sample.size() < 2) continue;
+      if (sg.node0 == int(&nd - net.nodes.data())) { use = &sg; ss = 0; }
+      else if (sg.node1 == int(&nd - net.nodes.data())) { use = &sg; ss = sg.length; }
+      if (use) { sg.frameAt(ss, nx, nz); break; }
+    }
+    if (!use) continue;
+    const double W = use->platformHalfWidth;
+    const V2 B{ nd.p.x + nx * (W - 0.8), nd.p.z + nz * (W - 0.8) };
+    const V2 T{ nd.p.x + nx * (W + 3.2), nd.p.z + nz * (W + 3.2) };
+    const double by = nd.h + kSubwayPlatformHeight;
+    const double ty = planet::height(net.chart.dir(T.x, T.z));
+    const double tx = nz, tz = -nx;  // tangent along the track, perpendicular to the shaft run
+    const double halfAlong = 1.25, shaftH = 2.5;
+    auto shaftV = [&](V2 c, double along, double y, float kind, float fnx, float fny, float fnz) {
+      Vertex v = simple(c.x + tx * along, c.z + tz * along, y, kind, fnx, fny, fnz);
+      v.s = float(ss);
+      v.w = float(along);
+      v.halfWidth = float(W);
+      return v;
+    };
+    for (int sgn = -1; sgn <= 1; sgn += 2) {
+      const float wnx = float(-sgn * tx), wnz = float(-sgn * tz);
+      quad(shaftV(B, sgn * halfAlong, by, 30.f, wnx, 0.f, wnz), shaftV(T, sgn * halfAlong, ty, 30.f, wnx, 0.f, wnz),
+           shaftV(B, sgn * halfAlong, by + shaftH, 30.f, wnx, 0.f, wnz),
+           shaftV(T, sgn * halfAlong, ty + shaftH, 30.f, wnx, 0.f, wnz));
+    }
+    // sloped stair deck and roof slab between the two side walls
+    quad(shaftV(B, -halfAlong, by, 31.f, 0.f, 1.f, 0.f), shaftV(B, halfAlong, by, 31.f, 0.f, 1.f, 0.f),
+         shaftV(T, -halfAlong, ty, 31.f, 0.f, 1.f, 0.f), shaftV(T, halfAlong, ty, 31.f, 0.f, 1.f, 0.f));
+    quad(shaftV(B, -halfAlong, by + shaftH, 30.f, 0.f, -1.f, 0.f), shaftV(B, halfAlong, by + shaftH, 30.f, 0.f, -1.f, 0.f),
+         shaftV(T, -halfAlong, ty + shaftH, 30.f, 0.f, -1.f, 0.f),
+         shaftV(T, halfAlong, ty + shaftH, 30.f, 0.f, -1.f, 0.f));
   }
   // flat junction patches: fans at the shared node elevation. vRoad holds local pad coordinates (x, z), the pad header
   // record index and -2, so road.frag draws the node's marking rule procedurally from the pad record.
@@ -2349,6 +3719,25 @@ inline void buildMesh(const planet::Chart& view, double datum, std::vector<Verte
       out.push_back(a);
       out.push_back(b);
       out.push_back(c);
+    }
+  }
+  // shallow slip-merge gore zones: narrow asphalt triangles at the shared node height, painted by the generated
+  // MarkFiller chevron records in the owning segment's (s, w) frame
+  for (const GoreZone& g : net.gores) {
+    if (g.seg < 0 || g.seg >= int(net.segs.size())) continue;
+    const RoadSegment& owner = net.segs[size_t(g.seg)];
+    int order[3] = { 0, 1, 2 };
+    const double area = cross2(g.pts[1] - g.pts[0], g.pts[2] - g.pts[0]);
+    if (area < 0) { order[1] = 2; order[2] = 1; }
+    for (int k = 0; k < 3; k++) {
+      const int j = order[k];
+      Vertex v = simple(g.pts[j].x, g.pts[j].z, g.h + kLift, 0.f, 0.f, 1.f, 0.f);
+      v.s = float(g.sw[j][0]);
+      v.w = float(g.sw[j][1]);
+      v.halfWidth = float(owner.halfWidth);
+      v.edgeDist = 10.f;
+      v.side = float(g.seg);
+      out.push_back(v);
     }
   }
 }
@@ -2531,7 +3920,7 @@ struct Vehicle {
     double force[4];
     for (int i = 0; i < 4; i++) {
       const double prev = comp[i];
-      ground[i] = net.finalLocal(wx[i], wz[i], true);
+      ground[i] = net.layerLocal(wx[i], wz[i], y - restLen, 0.7, true);
       comp[i] = restLen - (y + pitch * dx[i] + roll * dz[i] - ground[i]);
       compVel[i] = (comp[i] - prev) / h;
       double f = 0;
@@ -3027,6 +4416,17 @@ struct LanePath {
     return samples.size() >= 2;
   }
 
+  double heightAt(double dist) const {
+    if (samples.size() < 2) return 0.0;
+    dist = std::clamp(dist, 0.0, length);
+    auto it = std::lower_bound(cum.begin(), cum.end(), dist);
+    size_t i = size_t(it - cum.begin());
+    const size_t j = std::min(i > 0 ? i - 1 : 0, samples.size() - 2);
+    const double seg = std::max(1e-9, cum[j + 1] - cum[j]);
+    const double f = std::clamp((dist - cum[j]) / seg, 0.0, 1.0);
+    return samples[j].y + (samples[j + 1].y - samples[j].y) * f;
+  }
+
   void pointAt(double dist, double& x, double& z, double& tx, double& tz, double& nx, double& nz) const {
     x = z = tx = tz = nx = nz = 0;
     if (samples.size() < 2) return;
@@ -3096,7 +4496,8 @@ struct Tier1LaneFollower {
     self.path.pointAt(sMeters, x, z, tx, tz, nx, nz);
     const planet::Chart& chart = self.net->chart;
     const planet::D3 dir = chart.dir(x, z);
-    const double h = self.net->finalLocal(x, z, true);
+    const double pathH = self.path.heightAt(sMeters);
+    const double h = self.net->supportLocal(x, z, planet::height(dir), pathH, 0.7, true).h;
     const double r = planet::R + h;
     pose.pointPlanetM = { dir.x * r, dir.y * r, dir.z * r };
     const planet::D3 tangent = chart.X * tx + chart.Z * tz;
@@ -4700,6 +6101,690 @@ struct TrafficWorld {
       // newly spawned agents from flow order for the next step
       for (TrafficAgent& a : agents)
         if (a.active && !a.finished && a.tier == kTierRail) { /* stepped on the next rail tick */ }
+    }
+  }
+};
+
+// ---- high-speed train physics along the unified rail corridor: bogies, articulated carriages, Nadal flange climb,
+// two-stage derailment and breakable couplers. All positions are in the road network chart's local metres/heights. ----
+
+enum class TrainMotion : uint8_t { OnTrack = 0, Derailed = 1 };
+
+struct TrainSpec {
+  bool locomotive = false;
+  double mass = 42000.0;          // kg (locomotive 80-120 t, coach 35-50 t)
+  double carLength = 24.0;        // m
+  double bogieSpacing = 16.0;     // m, B between bogie pivots (14-18 m)
+  double couplerGap = 1.0;        // m between car bodies
+  double maxSpeed = 90.0;         // m/s (324 km/h, Sapsan class)
+  double maxTractiveAccel = 1.4;  // m/s^2 at rail
+  double brakeDecel = 1.15;       // m/s^2 service/emergency target
+  double rollingResistance = 0.003;
+  double drawgearLimit = 1.4e6;   // N tension or compression before a coupler snaps
+  double twistBreakDeg = 40.0;    // degrees of yaw twist before a coupler snaps
+  double bogieMass = 8000.0;      // kg per bogie for Nadal flange load
+};
+
+inline TrainSpec sapsanLocomotive() {
+  TrainSpec s;
+  s.locomotive = true;
+  s.mass = 100000.0;
+  s.carLength = 26.0;
+  s.bogieSpacing = 18.0;
+  s.maxSpeed = 90.0;
+  s.maxTractiveAccel = 1.5;
+  s.brakeDecel = 1.2;
+  s.rollingResistance = 0.0025;
+  s.drawgearLimit = 1.6e6;
+  s.bogieMass = 12000.0;
+  return s;
+}
+
+inline TrainSpec sapsanCoach() {
+  TrainSpec s;
+  s.mass = 42000.0;
+  s.carLength = 24.0;
+  s.bogieSpacing = 16.0;
+  s.maxSpeed = 90.0;
+  s.brakeDecel = 1.15;
+  s.rollingResistance = 0.003;
+  s.drawgearLimit = 1.2e6;
+  s.bogieMass = 6500.0;
+  return s;
+}
+
+inline std::vector<TrainSpec> sapsanConsist(int coaches = 5) {
+  std::vector<TrainSpec> v;
+  v.push_back(sapsanLocomotive());
+  for (int i = 0; i < std::max(0, coaches); i++) v.push_back(sapsanCoach());
+  return v;
+}
+
+struct TrainBogie {
+  TrainMotion state = TrainMotion::OnTrack;
+  int seg = -1, trackIndex = 0, direction = 1;
+  double s = 0;
+  double x = 0, z = 0, h = 0;
+  double tx = 1, tz = 0;            // travel tangent along the rail
+  double curvature = 0;             // signed horizontal curvature dh/ds
+  double speed = 0;                 // m/s along travel direction
+  double impactLat = 0;             // accumulated lateral impulse (N s) from blasts/impacts
+  double lateralKick = 0;           // m/s seeded at derailment
+  // free rigid body once Derailed
+  double vx = 0, vy = 0, vz = 0;    // local chart plan x,z and vertical velocity
+  double yawRate = 0, roll = 0, rollRate = 0;
+  double derailTx = 1, derailTz = 0;
+  double radius = 0.9, bodyHeight = 1.3;
+  int pillarHits = 0;
+  int derailReason = 0;  // 1 structural, 2 Nadal flange climb, 3 external impulse
+};
+
+struct TrainCar {
+  TrainSpec spec;
+  TrainBogie front, rear;
+  bool bodyFree = false;
+  bool coupledPrev = true, coupledNext = true;
+  int index = 0;
+  double pathArc = 0;               // centre arc coordinate on the train path
+  double speed = 0;                 // m/s along the rail while on track
+  double x = 0, z = 0, h = 0;       // free car body midpoint pose
+  double yaw = 0, pitch = 0, roll = 0;
+  double vx = 0, vy = 0, vz = 0;    // free body velocity (local chart)
+  double couplerAccel = 0;          // acceleration from adjacent coupler this step
+  double compression = 0;           // metres of slack/compression against neighbours
+  bool handBrake = false;
+};
+
+struct TrainPath {
+  std::vector<int> seg;
+  std::vector<int> dir;             // +1 traverses node0 -> node1, -1 traverses node1 -> node0
+  std::vector<double> start;        // cumulative arc at the entry of each path segment
+  double length = 0;
+};
+
+struct RigidGaugeObstacle {
+  double x = 0, z = 0;
+  double radius = 0.6;
+  double yBottom = 0, yTop = 0;
+};
+
+struct Train {
+  std::vector<TrainCar> cars;
+  TrainPath path;
+  bool active = true;
+  double throttle = 0.0;            // 0..1
+  double brake = 0.0;               // 0..1 emergency/service brake command
+  double brakeTime = 0.0;
+  double time = 0.0;
+  int trackIndex = 0;
+  int lengthBrokenCouplers = 0;
+};
+
+// lateral offset of trackIndex on a rail segment: single track 0, double track +-1.9 m
+inline double railTrackOffset(const RoadSegment& sg, int trackIndex) {
+  if (sg.trackCount <= 1) return 0.0;
+  return (double(std::clamp(trackIndex, 0, sg.trackCount - 1)) - 0.5 * double(sg.trackCount - 1)) * kTrackSpacing;
+}
+
+// sample a rail segment at (trackIndex, s): local plan position, deck height, travel tangent, signed curvature
+inline bool railSample(const RoadNetwork& net, int seg, int trackIndex, double s, int direction,
+                       double& x, double& z, double& h, double& tx, double& tz, double& curvature) {
+  if (seg < 0 || seg >= int(net.segs.size())) return false;
+  const RoadSegment& sg = net.segs[size_t(seg)];
+  const int n = int(sg.sample.size());
+  if (n < 2 || sg.kind != CorridorKind::Rail) return false;
+  s = std::clamp(s, 0.0, sg.length);
+  const double fi = std::clamp(s / std::max(sg.ds, 1e-12), 0.0, double(n - 1));
+  const int i = std::min(int(fi), n - 2);
+  const double f = fi - i;
+  const Sample& a = sg.sample[size_t(i)];
+  const Sample& b = sg.sample[size_t(i + 1)];
+  const double w = railTrackOffset(sg, trackIndex);
+  const double cx = a.x + (b.x - a.x) * f, cz = a.z + (b.z - a.z) * f;
+  double nx = a.nx + (b.nx - a.nx) * f, nz = a.nz + (b.nz - a.nz) * f;
+  const double nl = std::hypot(nx, nz);
+  if (nl > 1e-12) { nx /= nl; nz /= nl; }
+  x = cx + nx * w;
+  z = cz + nz * w;
+  h = a.h + (b.h - a.h) * f;
+  const double d = direction < 0 ? -1.0 : 1.0;
+  tx = nz * d;
+  tz = -nx * d;
+  // signed curvature from the flattened polyline heading change over a short window
+  const double win = std::min(2.0, std::max(0.25, sg.ds * 2.0));
+  const double s0 = std::clamp(s - win, 0.0, sg.length), s1 = std::clamp(s + win, 0.0, sg.length);
+  auto tangentAt = [&](double ss) {
+    const double ff = std::clamp(ss / std::max(sg.ds, 1e-12), 0.0, double(n - 1));
+    const int k = std::min(int(ff), n - 2);
+    const double fr = ff - k;
+    const double n0x = sg.sample[size_t(k)].nx + (sg.sample[size_t(k + 1)].nx - sg.sample[size_t(k)].nx) * fr;
+    const double n0z = sg.sample[size_t(k)].nz + (sg.sample[size_t(k + 1)].nz - sg.sample[size_t(k)].nz) * fr;
+    return std::pair<double, double>{ n0z * d, -n0x * d };
+  };
+  const auto t0 = tangentAt(s0), t1 = tangentAt(s1);
+  const double h0 = std::atan2(t0.first, t0.second), h1 = std::atan2(t1.first, t1.second);
+  double dh = h1 - h0;
+  while (dh > 3.14159265358979323846) dh -= 2 * 3.14159265358979323846;
+  while (dh < -3.14159265358979323846) dh += 2 * 3.14159265358979323846;
+  curvature = s1 - s0 > 1e-6 ? dh / (s1 - s0) : 0.0;
+  return true;
+}
+
+// path extension using the stored turn-link table; picks the straightest available rail edge
+inline bool railPathExtendForward(const RoadNetwork& net, TrainPath& p) {
+  if (p.seg.empty()) return false;
+  const int last = int(p.seg.size()) - 1;
+  const int cur = p.seg[size_t(last)];
+  const int dir = p.dir[size_t(last)];
+  if (cur < 0 || cur >= int(net.segs.size())) return false;
+  const RoadSegment& sg = net.segs[size_t(cur)];
+  const int node = dir > 0 ? sg.node1 : sg.node0;
+  if (node < 0) return false;
+  int bestTo = -1;
+  double bestAlign = -2;
+  for (const RailLink& l : net.railLinks) {
+    if (l.fromSeg != cur || l.node != node) continue;
+    if (l.fromAtEnd != (dir > 0)) continue;
+    if (l.align > bestAlign) { bestAlign = l.align; bestTo = l.toSeg; }
+  }
+  if (bestTo < 0) return false;
+  const RoadSegment& nxt = net.segs[size_t(bestTo)];
+  const int ndir = nxt.node0 == node ? 1 : -1;
+  p.seg.push_back(bestTo);
+  p.dir.push_back(ndir);
+  return true;
+}
+
+inline bool railPathExtendBackward(const RoadNetwork& net, TrainPath& p) {
+  if (p.seg.empty()) return false;
+  const int cur = p.seg.front();
+  const int dir = p.dir.front();
+  if (cur < 0 || cur >= int(net.segs.size())) return false;
+  const RoadSegment& sg = net.segs[size_t(cur)];
+  const int node = dir > 0 ? sg.node0 : sg.node1;
+  if (node < 0) return false;
+  int bestFrom = -1;
+  double bestAlign = -2;
+  for (const RailLink& l : net.railLinks) {
+    if (l.toSeg != cur || l.node != node) continue;
+    if (l.toAtStart != (sg.node0 == node)) continue;
+    if (l.align > bestAlign) { bestAlign = l.align; bestFrom = l.fromSeg; }
+  }
+  if (bestFrom < 0) return false;
+  const RoadSegment& prv = net.segs[size_t(bestFrom)];
+  const int pdir = prv.node1 == node ? 1 : -1;
+  p.seg.insert(p.seg.begin(), bestFrom);
+  p.dir.insert(p.dir.begin(), pdir);
+  return true;
+}
+
+inline bool buildRailPath(const RoadNetwork& net, int leadSeg, int leadDir, double leadS, int wantBefore, int wantAfter,
+                          TrainPath& p, double& leadArc) {
+  p = TrainPath();
+  if (leadSeg < 0 || leadSeg >= int(net.segs.size())) return false;
+  const RoadSegment& ls = net.segs[size_t(leadSeg)];
+  if (ls.kind != CorridorKind::Rail || ls.sample.size() < 2) return false;
+  leadS = std::clamp(leadS, 0.0, ls.length);
+  p.seg.push_back(leadSeg);
+  p.dir.push_back(leadDir >= 0 ? 1 : -1);
+  p.start.assign(1, 0.0);
+  p.length = ls.length;
+  for (int k = 0; k < wantAfter; k++) {
+    if (!railPathExtendForward(net, p)) break;
+    p.length += net.segs[size_t(p.seg.back())].length;
+  }
+  for (int k = 0; k < wantBefore; k++) {
+    if (!railPathExtendBackward(net, p)) break;
+  }
+  p.start.assign(p.seg.size(), 0.0);
+  double acc = 0.0;
+  p.length = 0;
+  for (size_t i = 0; i < p.seg.size(); i++) {
+    p.start[i] = acc;
+    acc += net.segs[size_t(p.seg[i])].length;
+  }
+  p.length = acc;
+  int leadIdx = 0;
+  for (size_t i = 0; i < p.seg.size(); i++) if (p.seg[i] == leadSeg) { leadIdx = int(i); break; }
+  // account for traversal direction: arc increases along the path from the first segment's entry
+  const bool fwd = p.dir[size_t(leadIdx)] > 0;
+  leadArc = p.start[size_t(leadIdx)] + (fwd ? leadS : (ls.length - leadS));
+  return true;
+}
+
+struct RailPoseSample {
+  int seg = -1, dir = 1;
+  double s = 0;
+  double x = 0, z = 0, h = 0;
+  double tx = 1, tz = 0;
+  double curvature = 0;
+};
+
+// sample a train path at an arc coordinate; arc outside the built path means missing track/buffer stop
+inline bool sampleTrainPath(const RoadNetwork& net, const TrainPath& p, double arc, int trackIndex, RailPoseSample& out) {
+  if (p.seg.empty() || arc < -1e-6 || arc > p.length + 1e-6) return false;
+  size_t idx = 0;
+  for (size_t i = 0; i < p.seg.size(); i++) {
+    const double len = net.segs[size_t(p.seg[i])].length;
+    if (arc <= p.start[i] + len + 1e-9 || i + 1 == p.seg.size()) { idx = i; break; }
+  }
+  const int seg = p.seg[idx];
+  const int dir = p.dir[idx];
+  const RoadSegment& sg = net.segs[size_t(seg)];
+  const double local = std::clamp(arc - p.start[idx], 0.0, sg.length);
+  const double s = dir > 0 ? local : sg.length - local;
+  out.seg = seg;
+  out.dir = dir;
+  out.s = s;
+  return railSample(net, seg, trackIndex, s, dir, out.x, out.z, out.h, out.tx, out.tz, out.curvature);
+}
+
+struct TrainSystem {
+  std::vector<Train> trains;
+  std::vector<RigidGaugeObstacle> obstacles;  // rigid bodies sitting in the loading gauge
+  std::vector<ScrapeMark> scrapes;           // recent flange scrape offsets (s, w) beside sleepers
+  double gravity = 9.81;
+  double adhesion = 0.30;                    // dry wheel-rail friction cap; weather grip scales this
+  double muClimb = 0.95;                     // Nadal flange-climb limit L/V
+  double flangeImpulseYield = 55000.0;       // N s, external blast/impact impulse that snaps the flange
+  double couplerStiffness = 4.0e6;           // N/m drawgear spring (stable at 50 Hz train substeps)
+  double scrapeLife = 30.0;
+
+  void clear() { trains.clear(); obstacles.clear(); scrapes.clear(); }
+
+  // spawn a coupled consist (first spec is the locomotive) with s_k = s_0 - k * (carLength + couplerGap)
+  int addConsist(const RoadNetwork& net, const std::vector<TrainSpec>& specs, int leadSeg, int trackIndex, double leadS,
+                 int direction = 1, double speed = 0.0) {
+    if (specs.empty()) return -1;
+    double total = 0;
+    for (size_t k = 1; k < specs.size(); k++) total += specs[k - 1].carLength + specs[k - 1].couplerGap;
+    const int needBefore = int(std::ceil(total / 40.0)) + 2;
+    TrainPath path;
+    double leadArc = 0;
+    if (!buildRailPath(net, leadSeg, direction, leadS, needBefore, 24, path, leadArc)) return -1;
+    Train tr;
+    tr.path = path;
+    tr.trackIndex = trackIndex;
+    double back = 0;
+    for (size_t k = 0; k < specs.size(); k++) {
+      TrainCar c;
+      c.spec = specs[k];
+      c.index = int(k);
+      c.pathArc = leadArc - back;
+      c.speed = speed;
+      c.coupledPrev = k > 0;
+      c.coupledNext = k + 1 < specs.size();
+      RailPoseSample fs, rs;
+      const double B = c.spec.bogieSpacing;
+      if (!sampleTrainPath(net, tr.path, c.pathArc + B * 0.5, trackIndex, fs) ||
+          !sampleTrainPath(net, tr.path, c.pathArc - B * 0.5, trackIndex, rs))
+        return -1;
+      auto fillBogie = [&](TrainBogie& b, const RailPoseSample& ps) {
+        b.seg = ps.seg; b.trackIndex = trackIndex; b.direction = ps.dir; b.s = ps.s;
+        b.x = ps.x; b.z = ps.z; b.h = ps.h; b.tx = ps.tx; b.tz = ps.tz; b.curvature = ps.curvature;
+        b.speed = speed;
+        b.state = TrainMotion::OnTrack;
+        b.derailTx = ps.tx; b.derailTz = ps.tz;
+      };
+      fillBogie(c.front, fs);
+      fillBogie(c.rear, rs);
+      c.x = 0.5 * (c.front.x + c.rear.x);
+      c.z = 0.5 * (c.front.z + c.rear.z);
+      c.h = 0.5 * (c.front.h + c.rear.h);
+      const double fx = c.front.x - c.rear.x, fz = c.front.z - c.rear.z;
+      if (std::hypot(fx, fz) > 1e-6) c.yaw = std::atan2(fx, fz);
+      tr.cars.push_back(c);
+      if (k + 1 < specs.size())
+        back += 0.5 * specs[k].carLength + specs[k].couplerGap + 0.5 * specs[k + 1].carLength;
+    }
+    trains.push_back(std::move(tr));
+    return int(trains.size()) - 1;
+  }
+
+  void setThrottle(int id, double t) {
+    if (id < 0 || id >= int(trains.size())) return;
+    trains[size_t(id)].throttle = std::clamp(t, 0.0, 1.0);
+  }
+
+  void setBrake(int id, double b) {
+    if (id < 0 || id >= int(trains.size())) return;
+    trains[size_t(id)].brake = std::clamp(b, 0.0, 1.0);
+  }
+
+  // blast/impact impulse against one bogie; accumulates lateral demand and can detach that bogie immediately
+  void applyBogieImpulse(int trainId, int carIndex, bool frontBogie, double lateralImpulse, double lateralKick = 0.0) {
+    if (trainId < 0 || trainId >= int(trains.size())) return;
+    Train& tr = trains[size_t(trainId)];
+    if (carIndex < 0 || carIndex >= int(tr.cars.size())) return;
+    TrainCar& c = tr.cars[size_t(carIndex)];
+    TrainBogie& b = frontBogie ? c.front : c.rear;
+    if (b.state == TrainMotion::OnTrack) {
+      b.impactLat += std::abs(lateralImpulse);
+      b.lateralKick += lateralKick;
+      if (std::abs(lateralImpulse) > flangeImpulseYield) {
+        double sign = lateralImpulse >= 0 ? 1.0 : -1.0;
+        derailBogie(network(), tr, c, b, sign * (std::abs(lateralKick) > 0.2 ? lateralKick : 2.5), trainId, carIndex);
+      }
+    } else {
+      const double sign = lateralImpulse >= 0 ? 1.0 : -1.0;
+      b.vx += sign * std::abs(lateralImpulse) / std::max(1.0, c.spec.bogieMass) * (-b.derailTz);
+      b.vz += sign * std::abs(lateralImpulse) / std::max(1.0, c.spec.bogieMass) * (b.derailTx);
+      b.impactLat += std::abs(lateralImpulse);
+    }
+  }
+
+  // external blast wave acting on every bogie/car of a train
+  void applyBlast(int trainId, double lateralImpulse, double verticalImpulse = 0.0) {
+    if (trainId < 0 || trainId >= int(trains.size())) return;
+    for (size_t ci = 0; ci < trains[size_t(trainId)].cars.size(); ci++) {
+      applyBogieImpulse(trainId, int(ci), true, lateralImpulse);
+      applyBogieImpulse(trainId, int(ci), false, lateralImpulse);
+      TrainCar& c = trains[size_t(trainId)].cars[ci];
+      for (TrainBogie* b : { &c.front, &c.rear }) {
+        if (b->state == TrainMotion::Derailed) b->vy += verticalImpulse / std::max(1.0, c.spec.bogieMass);
+      }
+    }
+  }
+
+  void derailBogie(const RoadNetwork& net, Train& tr, TrainCar& c, TrainBogie& b, double lateralKick, int trainId,
+                   int carIndex) {
+    if (b.state == TrainMotion::Derailed) return;
+    b.state = TrainMotion::Derailed;
+    if (b.derailReason == 0) b.derailReason = 3;
+    b.derailTx = b.tx;
+    b.derailTz = b.tz;
+    // seed the free rigid body with exact pose/velocity: v*tangent, yaw rate v*kappa, plus lateral kick
+    b.vx = b.speed * b.tx + lateralKick * (-b.tz);
+    b.vz = b.speed * b.tz + lateralKick * (b.tx);
+    b.vy = 0.0;
+    b.yawRate = b.speed * b.curvature;
+    b.rollRate = lateralKick * 0.6;
+    b.lateralKick = lateralKick;
+    c.bodyFree = true;
+    double w = 0;
+    if (b.seg >= 0 && b.seg < int(net.segs.size())) w = railTrackOffset(net.segs[size_t(b.seg)], b.trackIndex);
+    ScrapeMark sc;
+    sc.seg = b.seg;
+    sc.s = b.s;
+    sc.w = w + (lateralKick >= 0 ? 0.4 : -0.4);
+    sc.strength = 1.0;
+    scrapes.push_back(sc);
+    (void)tr; (void)trainId; (void)carIndex;
+  }
+
+  bool gaugeObstacleAt(const RoadNetwork& net, const TrainBogie& b, double railH, int trackIndex) const {
+    const RoadSegment& sg = net.segs[size_t(b.seg)];
+    const double wTrack = railTrackOffset(sg, trackIndex);
+    for (const RigidGaugeObstacle& o : obstacles) {
+      if (o.yTop < railH + 0.1 || o.yBottom > railH + 4.2) continue;
+      const double dx = o.x - b.x, dz = o.z - b.z;
+      // lateral offset from the track centreline near the bogie, plus longitudinal reach of the obstacle
+      const double along = dx * b.tx + dz * b.tz;
+      const double lateral = dx * (-b.tz) + dz * b.tx;
+      (void)wTrack;
+      if (std::abs(along) <= 1.0 + o.radius && std::abs(lateral) <= 1.6 + o.radius) return true;
+    }
+    return false;
+  }
+
+  void step(RoadNetwork& net, double dt, double weatherGrip = 1.0) {
+    if (!(dt > 0) || trains.empty()) return;
+    const int sub = std::max(1, int(std::ceil(dt / 0.02)));
+    const double h = dt / sub;
+    const double grip = std::clamp(adhesion * weatherGrip, 0.08, 0.45);
+    for (size_t ti = 0; ti < trains.size(); ti++) {
+      Train& tr = trains[ti];
+      if (!tr.active) continue;
+      for (int ss = 0; ss < sub; ss++) {
+        tr.time += h;
+        if (tr.brake > 0.01) tr.brakeTime += h;
+        // advance every still-guided car along the path first
+        for (size_t ci = 0; ci < tr.cars.size(); ci++) {
+          TrainCar& c = tr.cars[ci];
+          const bool anyTrack = c.front.state == TrainMotion::OnTrack || c.rear.state == TrainMotion::OnTrack;
+          if (anyTrack) {
+            // gravity along the tangent: -g * dh/ds (climbing slows, descending accelerates)
+            RailPoseSample c0, c1;
+            double grade = 0.0;
+            if (sampleTrainPath(net, tr.path, c.pathArc, tr.trackIndex, c0) &&
+                sampleTrainPath(net, tr.path, c.pathArc + std::min(1.0, c.spec.carLength * 0.1), tr.trackIndex, c1))
+              grade = (c1.h - c0.h) / std::min(1.0, c.spec.carLength * 0.1);
+            double acc = -gravity * grade;
+            const double v = c.speed;
+            if (v > 0.01) acc -= c.spec.rollingResistance * gravity;
+            // traction only from the locomotive; wheel-rail adhesion caps it
+            if (c.spec.locomotive && tr.throttle > 0.0 && tr.brake < 0.05) {
+              const double aTrac = std::min(c.spec.maxTractiveAccel * tr.throttle, grip * gravity * 1.15);
+              acc += aTrac * (c.index == 0 ? 1.0 : 0.0);
+            }
+            // emergency/service brake propagation with a delay down the consist
+            double bf = 0.0;
+            if (tr.brake > 0.01 && !c.spec.locomotive) {
+              const double delay = double(c.index) * 0.12;
+              const double ramp = std::clamp((tr.brakeTime - delay) / 0.25, 0.0, 1.0);
+              bf = tr.brake * ramp * c.spec.brakeDecel;
+            } else if (tr.brake > 0.01 && c.spec.locomotive) {
+              bf = tr.brake * c.spec.brakeDecel;
+            }
+            if (c.handBrake) bf = std::max(bf, 0.6);
+            bf = std::min(bf, grip * gravity * 1.2);
+            acc -= bf * (v > 0.02 ? 1.0 : 0.0);
+            acc += c.couplerAccel;
+            c.couplerAccel = 0.0;
+            double nv = c.speed + acc * h;
+            if (nv < 0.0) nv = 0.0;
+            nv = std::min(nv, c.spec.maxSpeed);
+            const double ds = 0.5 * (c.speed + nv) * h;
+            c.speed = nv;
+            c.pathArc += ds;
+            // map bogies to exact (segmentId, trackIndex, s, direction) through the path
+            auto updateBogie = [&](TrainBogie& b, double arc) {
+              if (b.state == TrainMotion::Derailed) return;
+              RailPoseSample ps;
+              const bool ok = sampleTrainPath(net, tr.path, arc, tr.trackIndex, ps);
+              bool structural = !ok;
+              if (ok) {
+                const RoadSegment& sg = net.segs[size_t(ps.seg)];
+                const int sidx = std::clamp(int(std::llround(ps.s / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+                if (sg.sample[size_t(sidx)].damaged) structural = true;
+                // look ahead one sample for a cut span or missing track
+                const int ahead = std::clamp(sidx + ps.dir, 0, int(sg.sample.size()) - 1);
+                if (sg.sample[size_t(ahead)].damaged) structural = true;
+                b.seg = ps.seg; b.trackIndex = tr.trackIndex; b.direction = ps.dir; b.s = ps.s;
+                b.x = ps.x; b.z = ps.z; b.h = ps.h; b.tx = ps.tx; b.tz = ps.tz; b.curvature = ps.curvature;
+                b.speed = c.speed;
+                if (gaugeObstacleAt(net, b, ps.h, tr.trackIndex)) structural = true;
+                // concrete pier contact while on track: snap flange and derail with the pillar normal kick
+                double qx = b.x, qz = b.z, nx = 0, nz = 0, push = 0;
+                if (net.pushOutOfPillars(qx, qz, ps.h, ps.h + 1.5, b.radius, nx, nz, push)) {
+                  structural = true;
+                  b.lateralKick += 3.0;
+                  b.x = qx; b.z = qz;
+                  b.pillarHits++;
+                }
+              }
+              if (structural) {
+                b.derailReason = 1;
+                derailBogie(net, tr, c, b, (b.curvature >= 0 ? -1.0 : 1.0) * 1.5, int(ti), int(ci));
+                return;
+              }
+              // vertical wheel unloading on crests (and blast impulse)
+              double d2h = 0.0;
+              RailPoseSample a0, a1, a2;
+              if (sampleTrainPath(net, tr.path, arc - 1.0, tr.trackIndex, a0) &&
+                  sampleTrainPath(net, tr.path, arc, tr.trackIndex, a1) &&
+                  sampleTrainPath(net, tr.path, arc + 1.0, tr.trackIndex, a2))
+                d2h = (a2.h - 2.0 * a1.h + a0.h) / 1.0;
+              const double v = c.speed;
+              const double aLat = v * v * std::abs(b.curvature);
+              const double FImp = b.impactLat / std::max(h, 1e-4);
+              const double F_lat = c.spec.bogieMass * aLat + FImp;
+              double V = c.spec.bogieMass * (gravity + v * v * d2h);
+              V = std::max(0.08 * c.spec.bogieMass * gravity, V);
+              const double mu = (weatherGrip < 0.75 ? 0.80 : muClimb);
+              b.impactLat = std::max(0.0, b.impactLat - b.impactLat * std::min(1.0, h * 0.8) - 0.0);
+              if (F_lat / V > mu) {
+                const double kick = (b.curvature >= 0 ? 1.0 : -1.0) * std::min(8.0, 1.0 + aLat * 0.08) + b.lateralKick;
+                b.lateralKick = 0.0;
+                b.derailReason = 2;
+                derailBogie(net, tr, c, b, kick, int(ti), int(ci));
+              }
+            };
+            updateBogie(c.front, c.pathArc + c.spec.bogieSpacing * 0.5);
+            updateBogie(c.rear, c.pathArc - c.spec.bogieSpacing * 0.5);
+          } else {
+            c.speed = 0.0;
+          }
+        }
+        // free rigid-body integration for every derailed bogie, with layered ground/vault/pier contact
+        for (size_t ci = 0; ci < tr.cars.size(); ci++) {
+          TrainCar& c = tr.cars[ci];
+          for (int bi = 0; bi < 2; bi++) {
+            TrainBogie& b = bi == 0 ? c.front : c.rear;
+            if (b.state != TrainMotion::Derailed) continue;
+            b.vy -= gravity * h;
+            b.x += b.vx * h;
+            b.z += b.vz * h;
+            b.h += b.vy * h;
+            b.roll += b.rollRate * h;
+            b.yawRate *= std::max(0.0, 1.0 - 0.4 * h);
+            // pillar contact: push out radially, cancel inward velocity, record an impact impulse
+            double nx = 0, nz = 0, push = 0;
+            double qx = b.x, qz = b.z;
+            if (net.pushOutOfPillars(qx, qz, b.h, b.h + b.bodyHeight, b.radius, nx, nz, push)) {
+              b.x = qx; b.z = qz;
+              const double vin = b.vx * nx + b.vz * nz;
+              if (vin < 0) { b.vx -= nx * vin; b.vz -= nz * vin; }
+              b.pillarHits++;
+              b.impactLat += std::min(30000.0, std::abs(vin) * c.spec.mass * 0.08);
+            }
+            // layered groundAt / vault collider: tunnel floor and hill vault, valley or lower road under a viaduct
+            const double px = b.x, pz = b.z;
+            const double terrainH = planet::height(net.chart.dir(px, pz));
+            SupportInfo sup = net.supportLocal(px, pz, terrainH, b.h, 0.7, false);
+            bool onGround = false;
+            if (b.h <= sup.h + 0.02) {
+              b.h = sup.h;
+              if (b.vy < 0) b.vy = b.vy < -4.0 ? -0.18 * b.vy : 0.0;
+              onGround = true;
+              // anisotropic friction: high sideways ploughing on ballast/soil, low longitudinal sliding
+              const double tx = b.derailTx, tz = b.derailTz;
+              double vLong = b.vx * tx + b.vz * tz;
+              double vLat = b.vx * (-tz) + b.vz * tx;
+              const double dLat = 0.78 * gravity * h;
+              const double dLong = 0.14 * gravity * h;
+              const double aL = std::min(std::abs(vLat), dLat);
+              const double aS = std::min(std::abs(vLong), dLong);
+              if (std::abs(vLat) > 1e-9) vLat -= (vLat > 0 ? aL : -aL);
+              if (std::abs(vLong) > 1e-9) vLong -= (vLong > 0 ? aS : -aS);
+              b.vx = vLong * tx + vLat * (-tz);
+              b.vz = vLong * tz + vLat * tx;
+              b.rollRate *= std::max(0.0, 1.0 - 2.5 * h);
+            }
+            // tunnel vault ceiling and side walls at |w| = W
+            if (sup.deckSeg >= 0 && sup.deckSeg < int(net.segs.size())) {
+              const RoadSegment& sg = net.segs[size_t(sup.deckSeg)];
+              const int sidx = std::clamp(int(std::llround(sup.deckS / std::max(sg.ds, 1e-12))), 0, int(sg.sample.size()) - 1);
+              if (sg.sample[size_t(sidx)].mode == kSurfaceTunnel && !sg.isSubway()) {
+                if (sup.hasCeiling && b.h + b.bodyHeight > sup.ceiling && b.h < sup.ceiling) {
+                  b.h = sup.ceiling - b.bodyHeight;
+                  if (b.vy > 0) b.vy = -0.25 * b.vy;
+                }
+                const Query q = sg.nearest(b.x, b.z);
+                const double W = sg.halfWidth - b.radius;
+                if (q.inside && std::abs(q.w) > W && W > 0) {
+                  double fnx = 0, fnz = 0;
+                  sg.frameAt(q.s, fnx, fnz);
+                  const double side = q.w >= 0 ? W : -W;
+                  const double cxp = b.x - fnx * q.w, czp = b.z - fnz * q.w;
+                  b.x = cxp + fnx * side;
+                  b.z = czp + fnz * side;
+                  const double sn = (q.w >= 0 ? 1.0 : -1.0);
+                  const double vOut = (b.vx * fnx + b.vz * fnz) * sn;
+                  if (vOut > 0) { b.vx -= fnx * sn * vOut * 1.25; b.vz -= fnz * sn * vOut * 1.25; }
+                }
+              }
+            }
+            // subway bore: radial tube push (single track) or box walls and ceiling (double track / station cavern)
+            {
+              double bx = b.x, bz = b.z, bCy = b.h + b.bodyHeight * 0.5, bnx = 0, bnz = 0, bny = 0, bpush = 0;
+              if (net.clampToSubwayBore(bx, bz, bCy, b.radius, b.bodyHeight, bnx, bnz, bny, bpush)) {
+                b.x = bx; b.z = bz; b.h = bCy - b.bodyHeight * 0.5;
+                const double vInto = b.vx * bnx + b.vz * bnz + b.vy * bny;
+                if (vInto < 0) {
+                  b.vx -= bnx * vInto * 1.15;
+                  b.vz -= bnz * vInto * 1.15;
+                  b.vy -= bny * vInto * 0.5;
+                  b.impactLat += std::min(30000.0, std::abs(vInto) * c.spec.mass * 0.05);
+                }
+                ScrapeMark sc;
+                sc.seg = sup.deckSeg;
+                sc.s = sup.deckS;
+                sc.w = sup.deckW;
+                sc.strength = std::min(1.0, sc.strength + bpush * 0.35);
+                if (sc.seg >= 0) scrapes.push_back(sc);
+              }
+            }
+            // valley/road bounce: gentle vertical damping when it lodges in a tunnel or lower deck
+            if (onGround && std::abs(b.vy) < 0.4) b.vy = 0.0;
+          }
+          // car body pose from the two bogie pivot pins (ball-and-socket midpoint and forward axis, zero roll)
+          const bool fTrack = c.front.state == TrainMotion::OnTrack;
+          const bool rTrack = c.rear.state == TrainMotion::OnTrack;
+          c.x = 0.5 * (c.front.x + c.rear.x);
+          c.z = 0.5 * (c.front.z + c.rear.z);
+          c.h = 0.5 * (c.front.h + c.rear.h) + 0.7;
+          const double fx = c.front.x - c.rear.x, fz = c.front.z - c.rear.z;
+          const double fl = std::hypot(fx, fz);
+          if (fl > 1e-4) c.yaw = std::atan2(fx, fz);
+          c.pitch = fl > 1e-4 ? std::atan2(c.front.h - c.rear.h, fl) : c.pitch;
+          c.roll = 0.0;
+          if (c.bodyFree) {
+            c.vx = 0.5 * ((fTrack ? c.front.vx : c.front.vx) + (rTrack ? c.rear.vx : c.rear.vx));
+            c.vz = 0.5 * ((fTrack ? c.front.vx : c.front.vz) + (rTrack ? c.rear.vz : c.rear.vz));
+            const double frontVx = fTrack ? c.front.speed * c.front.tx : c.front.vx;
+            const double frontVz = fTrack ? c.front.speed * c.front.tz : c.front.vz;
+            const double rearVx = rTrack ? c.rear.speed * c.rear.tx : c.rear.vx;
+            const double rearVz = rTrack ? c.rear.speed * c.rear.tz : c.rear.vz;
+            c.vx = 0.5 * (frontVx + rearVx);
+            c.vz = 0.5 * (frontVz + rearVz);
+          }
+        }
+        // breakable couplers: drawgear tension/compression and yaw twist limit; trailing cars get emergency drag
+        for (size_t ci = 0; ci + 1 < tr.cars.size(); ci++) {
+          TrainCar& a = tr.cars[ci];
+          TrainCar& b = tr.cars[ci + 1];
+          if (!a.coupledNext || !b.coupledPrev) continue;
+          const double dx = b.x - a.x, dz = b.z - a.z;
+          const double dist = std::hypot(dx, dz);
+          const double rest = 0.5 * (a.spec.carLength + b.spec.carLength) + 0.5 * (a.spec.couplerGap + b.spec.couplerGap);
+          const bool bothTrack = !a.bodyFree && !b.bodyFree;
+          // while both cars are guided use arc spacing (a curve's chord sagitta must not fake drawgear compression);
+          // once a car is derailed use the true chord distance between body pivots
+          const double delta = bothTrack ? ((a.pathArc - b.pathArc) - rest) : (dist - rest);
+          const double force = couplerStiffness * delta;
+          double twist = b.yaw - a.yaw;
+          while (twist > 3.14159265358979323846) twist -= 2 * 3.14159265358979323846;
+          while (twist < -3.14159265358979323846) twist += 2 * 3.14159265358979323846;
+          const double twistDeg = std::abs(twist) * 180.0 / 3.14159265358979323846;
+          const double limit = std::min(a.spec.drawgearLimit, b.spec.drawgearLimit);
+          if (std::abs(force) > limit || twistDeg > std::max(a.spec.twistBreakDeg, b.spec.twistBreakDeg)) {
+            a.coupledNext = false;
+            b.coupledPrev = false;
+            b.handBrake = true;
+            tr.lengthBrokenCouplers++;
+          } else if (bothTrack || a.bodyFree || b.bodyFree || tr.brake > 0.5) {
+            const double f = std::clamp(force, -limit, limit);
+            b.couplerAccel = std::clamp(f / std::max(1.0, b.spec.mass), -2.5, 2.5);
+            a.couplerAccel = std::clamp(-f / std::max(1.0, a.spec.mass), -2.5, 2.5);
+            b.compression = std::max(0.0, -delta);
+            a.compression = std::max(0.0, -delta);
+          }
+        }
+      }
+      // age and trim flange scrape records
+      for (ScrapeMark& s : scrapes) s.strength = std::max(0.0, s.strength - dt / std::max(1.0, scrapeLife));
+      scrapes.erase(std::remove_if(scrapes.begin(), scrapes.end(), [](const ScrapeMark& s) { return s.strength <= 0.0; }), scrapes.end());
     }
   }
 };

@@ -87,9 +87,10 @@ struct Globals {
   float lavaA[4], lavaB[4], lavaC[4], lavaD[4];
   VkDeviceAddress ROADV;       // road, bank and junction strip vertices (three vec4 each)
   VkDeviceAddress ROADG;       // road terrain-override samples and junction pads (two vec4 each, behind a 2 vec4 header)
+  VkDeviceAddress SNOW;        // local snow track patch (header + delta_h and compaction per texel)
 };
 
-static_assert(sizeof(Globals) == 2832);
+static_assert(sizeof(Globals) == 2840);
 static_assert(offsetof(Globals, TUNV) == offsetof(Globals, CAVE) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, PORTAL) == offsetof(Globals, TUNV) + sizeof(VkDeviceAddress));
 static_assert(offsetof(Globals, tunnelLamp) == offsetof(Globals, PORTAL) + sizeof(VkDeviceAddress));
@@ -107,4 +108,5 @@ static_assert(offsetof(Globals, lavaB) + sizeof(Globals::lavaB) == offsetof(Glob
 static_assert(offsetof(Globals, lavaC) + sizeof(Globals::lavaC) == offsetof(Globals, lavaD));
 static_assert(offsetof(Globals, lavaD) + sizeof(Globals::lavaD) == offsetof(Globals, ROADV));
 static_assert(offsetof(Globals, ROADG) == offsetof(Globals, ROADV) + sizeof(VkDeviceAddress));
-static_assert(offsetof(Globals, ROADG) + sizeof(VkDeviceAddress) == sizeof(Globals));
+static_assert(offsetof(Globals, ROADG) + sizeof(VkDeviceAddress) == offsetof(Globals, SNOW));
+static_assert(offsetof(Globals, SNOW) + sizeof(VkDeviceAddress) == sizeof(Globals));

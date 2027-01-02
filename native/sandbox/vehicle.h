@@ -787,3 +787,4 @@ double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surfa
 #include "wood_raft.h"
 #include "log_cabin.h"
 #include "cave_crawl.h"
+#include "snow_tracks.hpp"

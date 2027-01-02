@@ -19,6 +19,10 @@ struct RoadBuildState {
   int mode = road::kPlaceFreeform;
   int clicks = 0;
   int roadType = 0;  // index into road::roadTypes(), selected with T
+  road::CorridorKind kind = road::CorridorKind::Road;  // R toggles road / rail
+  bool railDouble = false;                             // T toggles rail single / double track
+  road::RailProfile railProfile = road::RailProfile::Mainline;  // V toggles mainline / subway rail
+  bool railStation = false;                                      // C marks the next placed rail nodes as station nodes
   road::V2 pts[3];
   double h[4] = { 0, 0, 0, 0 };
   int nodes[3] = { -1, -1, -1 };
@@ -67,7 +71,49 @@ const char* snapLabel(const road::SnapResult& r) {
 
 road::LaneGraph gRoadLaneGraph;
 road::TrafficWorld gRoadTraffic;
+road::TrainSystem gRailTrains;
 bool gRoadTrafficOn = false;
+
+// spawn the Sapsan on the rail segment nearest the aim point. Tries the full 4-coach consist first, then shorter
+// consists on shorter tracks, through every direction and lead position that fits the rail path.
+int spawnSapsanAt(road::RoadNetwork& net, double aimX, double aimZ) {
+  struct Cand { int seg = -1; double d = 1e300; };
+  std::vector<Cand> cands;
+  for (size_t si = 0; si < net.segs.size(); si++) {
+    const road::RoadSegment& sg = net.segs[si];
+    if (sg.kind != road::CorridorKind::Rail || sg.sample.size() < 2) continue;
+    Cand c;
+    c.seg = int(si);
+    const int n = int(sg.sample.size());
+    const int step = std::max(1, n / 24);
+    for (int i = 0; i < n; i += step)
+      c.d = std::min(c.d, std::hypot(sg.sample[size_t(i)].x - aimX, sg.sample[size_t(i)].z - aimZ));
+    cands.push_back(c);
+  }
+  if (cands.empty()) return -1;
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+  static const int coachCounts[] = { 4, 3, 2, 1, 0 };
+  for (int coaches : coachCounts) {
+    const std::vector<road::TrainSpec> specs = road::sapsanConsist(coaches);
+    for (const Cand& c : cands) {
+      const double len = net.segs[size_t(c.seg)].length;
+      if (len < 16.0) continue;
+      const double tries[] = { len - 10.0, len * 0.75, len * 0.5, len * 0.25, len - 2.0, 10.0 };
+      for (int dir : { 1, -1 }) {
+        for (double leadS : tries) {
+          if (leadS < 1.0 || leadS > len - 0.25) continue;
+          const int id = gRailTrains.addConsist(net, specs, c.seg, 0, leadS, dir, 0.0);
+          if (id >= 0) {
+            gRailTrains.setThrottle(id, 0.45);
+            gRailTrains.setBrake(id, 0.0);
+            return id;
+          }
+        }
+      }
+    }
+  }
+  return -1;
+}
 uint64_t gRoadTrafficSig = 0;
 
 namespace sv = sandbox::vehicle;
@@ -277,6 +323,7 @@ void applyVesselSeaState(Game& game) {
 }
 
 bool startRoadTraffic(const road::RoadNetwork& net, double camX, double camZ) {
+  gRailTrains.clear();
   gRoadTraffic.clear();
   if (!gRoadTraffic.build(net, 0.5, true)) return false;
   gRoadTraffic.setCamera(camX, camZ);
@@ -788,6 +835,33 @@ void Game::updateRoadMesh() {
       q(t0, t1, t2, t3);
     }
   }
+  // high-speed trains: simple Sapsan-inspired bodies at the simulated carriage poses (red locomotive, cream coaches)
+  for (const road::Train& tr : gRailTrains.trains) {
+    for (const road::TrainCar& car : tr.cars) {
+      const double fx = std::sin(car.yaw), fz = std::cos(car.yaw), lx = -fz, lz = fx;
+      const double hb = car.spec.carLength * 0.5, ht = 1.45;
+      const double bot = car.h + 0.35, top = car.h + 3.25;
+      const float bodyKind = car.spec.locomotive ? 19.f : 18.f;
+      auto corner = [&](double f, double t, double h) {
+        const double x = car.x + fx * f + lx * t, z = car.z + fz * f + lz * t;
+        double vx = x, vz = z;
+        if (net.chart.id != W.chart.id) W.chart.at(net.chart.dir(x, z), vx, vz);
+        road::Vertex o;
+        o.x = float(vx); o.y = float(h - W.datum); o.z = float(vz);
+        o.kind = bodyKind; o.nx = 0.f; o.ny = 1.f; o.nz = 0.f; o.edgeDist = -1.f;
+        return o;
+      };
+      const road::Vertex b0 = corner(-hb, -ht, bot), b1 = corner(hb, -ht, bot);
+      const road::Vertex b2 = corner(-hb, ht, bot), b3 = corner(hb, ht, bot);
+      const road::Vertex t0 = corner(-hb, -ht, top), t1 = corner(hb, -ht, top);
+      const road::Vertex t2 = corner(-hb, ht, top), t3 = corner(hb, ht, top);
+      auto q = [&](const road::Vertex& a, const road::Vertex& b, const road::Vertex& c, const road::Vertex& d) {
+        v.push_back(a); v.push_back(b); v.push_back(c);
+        v.push_back(b); v.push_back(d); v.push_back(c);
+      };
+      q(b0, b1, t0, t1); q(b2, b3, t2, t3); q(b0, b2, t0, t2); q(b1, b3, t1, t3); q(t0, t1, t2, t3);
+    }
+  }
   // live road tool preview: pending road geometry lines and the snapped point marker
   if (gRoadPreview.active) {
     auto pv = [&](double x, double h, double z, float kind) {
@@ -870,7 +944,7 @@ void Game::updateRoadMesh() {
 }
 
 // CPU raycast onto H_final in the view chart: march the look ray and bisect the first crossing of the road/terrain surface
-bool Game::roadRaycast(double& outX, double& outZ, float maxDist) const {
+bool Game::roadRaycast(double& outX, double& outZ, float maxDist, bool horizonFallback) const {
   if (!beach.live() || planet::body != 0 || planet::columnWorld() || planet::foreign) return false;
   const planet::D3 up = W.chart.dir(eye.x, eye.z);
   planet::D3 cx, cz;
@@ -880,11 +954,14 @@ bool Game::roadRaycast(double& outX, double& outZ, float maxDist) const {
   const double dy = cx.y * f.x + up.y * f.y + cz.y * f.z;
   const double dz = cx.z * f.x + up.z * f.y + cz.z * f.z;
   const double ox = eye.x, oy = eye.y + W.datum, oz = eye.z;
-  auto surface = [&](double x, double z) {
+  auto surface = [&](double x, double z, double rayY) {
     const planet::D3 n = W.chart.dir(x, z);
-    return road::height(n, planet::height(n));
+    return road::support(n, planet::height(n), rayY, 0.7).h;
   };
-  auto above = [&](double t) { return oy + dy * t - surface(ox + dx * t, oz + dz * t); };
+  auto above = [&](double t) {
+    const double ry = oy + dy * t;
+    return ry - surface(ox + dx * t, oz + dz * t, ry);
+  };
   const double step = 0.35;
   double tPrev = 0, fPrev = above(0);
   if (fPrev <= 0) {
@@ -909,6 +986,25 @@ bool Game::roadRaycast(double& outX, double& outZ, float maxDist) const {
     fPrev = ft;
   }
   (void)fPrev;
+  if (horizonFallback) {
+    // Cursor toward the horizon: the look ray never meets the ground within reach. Project the horizontal look
+    // direction onto the view chart and take the farthest reachable point, so the preview and the placed segment
+    // keep extending toward the cursor instead of stopping at "aim at the ground".
+    const planet::D3 hdir{ cx.x * dx + cz.x * dz, cx.y * dx + cz.y * dz, cx.z * dx + cz.z * dz };
+    double hx = 0, hz = 0;
+    W.chart.at(hdir, hx, hz);
+    double hl = std::hypot(hx, hz);
+    if (hl < 1e-5) {
+      hx = std::sin(yaw);
+      hz = std::cos(yaw);
+      hl = std::hypot(hx, hz);
+    }
+    if (hl > 1e-6) {
+      outX = ox + (hx / hl) * double(maxDist);
+      outZ = oz + (hz / hl) * double(maxDist);
+      return true;
+    }
+  }
   return false;
 }
 
@@ -920,14 +1016,24 @@ void Game::updateRoadPreview() {
   char info[200] = {};
   bool active = false;
   double rx = 0, rz = 0;
-  const bool aimed = roadRaycast(rx, rz);
+  const bool aimed = roadRaycast(rx, rz, 140.f, true);  // horizon fallback keeps the endpoint following the cursor
   const road::V2 raw{ rx, rz };
   const road::SnapSettings& snap = gRoadBuild.snap;
   const double elev = gRoadBuild.elev;
   const int mode = gRoadBuild.mode;
+  const bool railKind = gRoadBuild.kind == road::CorridorKind::Rail;
+  const bool railSubway = railKind && gRoadBuild.railProfile == road::RailProfile::Subway;
+  const int corridorFilter = int(gRoadBuild.kind);
+  const double trackHalfWidth = gRoadBuild.railDouble ? 4.4 : 2.35;
+  const double buildWidth = railKind ? ((railSubway && gRoadBuild.railStation) ? trackHalfWidth + road::kSubwayPlatformWidth : trackHalfWidth)
+                                     : road::roadTypeAt(gRoadBuild.roadType).halfWidth;
   const road::RoadType& selType = road::roadTypeAt(gRoadBuild.roadType);
-  char typeLabel[64] = {};
-  snprintf(typeLabel, sizeof typeLabel, "%s %d+%d", selType.name, selType.forward, selType.backward);
+  char typeLabel[96] = {};
+  if (railKind)
+    snprintf(typeLabel, sizeof typeLabel, "%s %s%s", railSubway ? "subway" : "mainline",
+             gRoadBuild.railDouble ? "double-track" : "single-track", gRoadBuild.railStation ? " station" : "");
+  else
+    snprintf(typeLabel, sizeof typeLabel, "%s %d+%d", selType.name, selType.forward, selType.backward);
   auto terrainOf = [&](road::V2 p) { return planet::height(net.chart.dir(p.x, p.z)); };
   auto pointH = [&](const road::SnapResult& r) {
     if (r.onNode && r.node >= 0 && r.node < int(net.nodes.size())) return net.nodes[size_t(r.node)].h;
@@ -991,13 +1097,14 @@ void Game::updateRoadPreview() {
   };
 
   if (!aimed) {
-    snprintf(info, sizeof info, "Road preview: aim at the ground within reach.");
+    snprintf(info, sizeof info, "%s preview: aim at the ground or toward the horizon.", railKind ? "Rail" : "Road");
   } else if (mode == road::kUpgradeRoad || mode == road::kDeleteRoad) {
     active = true;
     const int hit = net.segmentAt(raw, 2.5);
     road::SnapSettings ts = snap;
     ts.nodes = false; ts.segments = true; ts.angles = false; ts.guidelines = false; ts.grid = false;
-    const road::SnapResult r = hit >= 0 ? net.snapQuery(raw, ts) : net.snapQuery(raw, snap, nullptr);
+    const road::SnapResult r = hit >= 0 ? net.snapQuery(raw, ts, nullptr, true, corridorFilter)
+                                        : net.snapQuery(raw, snap, nullptr, true, corridorFilter);
     const double h = pointH(r);
     addMarker(r.p, h);
     if (hit >= 0) {
@@ -1022,11 +1129,18 @@ void Game::updateRoadPreview() {
       addLine(lp, lh, kind);
       addLine(rp, rh, kind);
       if (mode == road::kUpgradeRoad) {
-        const int count = road::roadTypeCount();
-        const int nextType = (sg.type + 1 + count) % count;
-        const road::RoadType& nt = road::roadTypeAt(nextType);
-        snprintf(info, sizeof info, "upgrade | seg %d -> %s %d+%d (%.1f m) | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f)",
-                 hit, nt.name, nt.forward, nt.backward, nt.halfWidth * 2.0, snapLabel(r), r.p.x, r.p.z, h, elev);
+        if (railKind && sg.kind == road::CorridorKind::Rail) {
+          const bool toDouble = sg.trackCount < 2;
+          snprintf(info, sizeof info, "rail upgrade | seg %d -> %s (%.1f m) | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f)",
+                   hit, toDouble ? "double track" : "single track", toDouble ? 4.4 * 2.0 : 2.35 * 2.0, snapLabel(r), r.p.x,
+                   r.p.z, h, elev);
+        } else {
+          const int count = road::roadTypeCount();
+          const int nextType = (sg.type + 1 + count) % count;
+          const road::RoadType& nt = road::roadTypeAt(nextType);
+          snprintf(info, sizeof info, "upgrade | seg %d -> %s %d+%d (%.1f m) | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f)",
+                   hit, nt.name, nt.forward, nt.backward, nt.halfWidth * 2.0, snapLabel(r), r.p.x, r.p.z, h, elev);
+        }
       } else {
         snprintf(info, sizeof info, "delete | segment %d length %.1f m | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f)",
                  hit, sg.length, snapLabel(r), r.p.x, r.p.z, h, elev);
@@ -1038,13 +1152,13 @@ void Game::updateRoadPreview() {
   } else if (mode == road::kPlaceFreeform || mode == road::kPlaceStraight) {
     active = true;
     if (gRoadBuild.clicks == 0) {
-      const road::SnapResult r = net.snapQuery(raw, snap, nullptr);
+      const road::SnapResult r = net.snapQuery(raw, snap, nullptr, true, corridorFilter);
       const double h = pointH(r);
       addMarker(r.p, h);
       snprintf(info, sizeof info, "%s %s | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f offset) | click start",
                roadModeName(mode), typeLabel, snapLabel(r), r.p.x, r.p.z, h, elev);
     } else {
-      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0]);
+      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], true, corridorFilter);
       const double h1 = pointH(r);
       const road::V2 p0 = gRoadBuild.pts[0], p3 = r.p;
       const double h0 = gRoadBuild.h[0];
@@ -1063,7 +1177,7 @@ void Game::updateRoadPreview() {
           p1 = p0 + t0 * handle;
           p2 = p3 + t1 * handle;
         }
-        len = addCurve(p0, p1, p2, p3, h0, h1, 9, selType.halfWidth);
+        len = addCurve(p0, p1, p2, p3, h0, h1, 9, buildWidth);
       }
       addMarker(p0, h0);
       addMarker(p3, h1);
@@ -1078,23 +1192,23 @@ void Game::updateRoadPreview() {
   } else if (mode == road::kPlaceCurved) {
     active = true;
     if (gRoadBuild.clicks == 0) {
-      const road::SnapResult r = net.snapQuery(raw, snap, nullptr);
+      const road::SnapResult r = net.snapQuery(raw, snap, nullptr, true, corridorFilter);
       const double h = pointH(r);
       addMarker(r.p, h);
       snprintf(info, sizeof info, "curved %s | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f offset) | click start",
                typeLabel, snapLabel(r), r.p.x, r.p.z, h, elev);
     } else if (gRoadBuild.clicks == 1) {
-      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false);
+      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false, corridorFilter);
       const road::V2 p0 = gRoadBuild.pts[0];
       const double h0 = gRoadBuild.h[0], hb = terrainOf(r.p) + elev;
       const double len = road::len2(r.p - p0);
-      addSeg(p0, h0, r.p, hb, 9, selType.halfWidth);
+      addSeg(p0, h0, r.p, hb, 9, buildWidth);
       addMarker(p0, h0);
       addMarker(r.p, hb);
       snprintf(info, sizeof info, "curved %s | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f offset) | bend %.1f m | click bend",
                typeLabel, snapLabel(r), r.p.x, r.p.z, hb, elev, len);
     } else {
-      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0]);
+      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], true, corridorFilter);
       const road::V2 p0 = gRoadBuild.pts[0], bend = gRoadBuild.pts[1], p3 = r.p;
       const double h0 = gRoadBuild.h[0], h1 = pointH(r), hb = terrainOf(bend) + elev;
       const double dl = road::len2(p3 - p0);
@@ -1102,7 +1216,7 @@ void Game::updateRoadPreview() {
       if (dl >= 1.0) {
         const road::V2 p1 = p0 + (bend - p0) * (2.0 / 3.0);
         const road::V2 p2 = p3 + (bend - p3) * (2.0 / 3.0);
-        len = addCurve(p0, p1, p2, p3, h0, h1, 9, selType.halfWidth);
+        len = addCurve(p0, p1, p2, p3, h0, h1, 9, buildWidth);
       }
       addMarker(p0, h0);
       addMarker(bend, hb);
@@ -1112,14 +1226,17 @@ void Game::updateRoadPreview() {
     }
   } else if (mode == road::kPlaceGrid) {
     active = true;
-    if (gRoadBuild.clicks == 0) {
-      const road::SnapResult r = net.snapQuery(raw, snap, nullptr);
+    if (railKind) {
+      addMarker(raw, terrainOf(raw) + elev);
+      snprintf(info, sizeof info, "rail: grid is for roads; use 1 freeform, 2 straight, 3 curved or 6 delete | R road/rail");
+    } else if (gRoadBuild.clicks == 0) {
+      const road::SnapResult r = net.snapQuery(raw, snap, nullptr, true, 0);
       const double h = pointH(r);
       addMarker(r.p, h);
       snprintf(info, sizeof info, "grid %s | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f offset) | click corner",
                typeLabel, snapLabel(r), r.p.x, r.p.z, h, elev);
     } else if (gRoadBuild.clicks == 1) {
-      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false);
+      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false, 0);
       const road::V2 a = gRoadBuild.pts[0];
       const double h0 = gRoadBuild.h[0], hb = terrainOf(r.p) + elev;
       const double w = road::len2(r.p - a);
@@ -1129,7 +1246,7 @@ void Game::updateRoadPreview() {
       snprintf(info, sizeof info, "grid %s | snap: %s | point %.1f, %.1f | elevation %.1f m (%+.1f offset) | width %.1f m | click width",
                typeLabel, snapLabel(r), r.p.x, r.p.z, hb, elev, w);
     } else {
-      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false);
+      const road::SnapResult r = net.snapQuery(raw, snap, &gRoadBuild.pts[0], false, 0);
       const road::V2 a = gRoadBuild.pts[0], b = gRoadBuild.pts[1];
       const road::V2 w = b - a;
       const double wl = road::len2(w);
@@ -1164,6 +1281,8 @@ void Game::updateRoadPreview() {
   uint64_t sig = 1469598103934665603ull;
   auto mix = [&](int64_t v) { sig = (sig ^ uint64_t(v)) * 1099511628211ull; };
   mix(mode); mix(gRoadBuild.clicks); mix(active ? 1 : 0); mix(gRoadBuild.roadType);
+  mix(int(gRoadBuild.kind)); mix(gRoadBuild.railDouble ? 1 : 0);
+  mix(int(gRoadBuild.railProfile)); mix(gRoadBuild.railStation ? 1 : 0);
   mix(int64_t(std::llround(elev * 1000)));
   mix((snap.nodes ? 1 : 0) | (snap.segments ? 2 : 0) | (snap.angles ? 4 : 0) | (snap.grid ? 8 : 0) | (snap.guidelines ? 16 : 0));
   for (const RoadPreviewLine& l : lines) {
@@ -1190,7 +1309,7 @@ void Game::updateRoadPreview() {
   updateRoadMesh();
 }
 
-// road placement and edit tool (F6) and the marking editor (F8). In road mode keys 1-6 select freeform, straight, curved,
+// road placement and edit tool (Shift+T) and the marking editor (F8). In road mode keys 1-6 select freeform, straight, curved,
 // grid, upgrade and delete, T cycles the road type, PageUp/PageDown change the elevation offset, [ and ] change the elevation
 // step, G/H/J toggle grid, angle and guideline snapping, LMB applies the tool, RMB clears the pending points, F7 cycles
 // junction markings.
@@ -1333,7 +1452,7 @@ void Game::roadTool(float dt) {
         sp.kind = want;
         sp.x = double(eye.x) + std::sin(yaw) * 4.0;
         sp.z = double(eye.z) + std::cos(yaw) * 4.0;
-        sp.y = groundAt(float(sp.x), float(sp.z));
+        sp.y = groundAt(float(sp.x), float(sp.z), eye.y - 1.60f, 0.7f);
         sp.heading = double(yaw);
         gSpawns.push_back(std::move(sp));
         made = true;
@@ -1402,7 +1521,7 @@ void Game::roadTool(float dt) {
                         std::min(1.0, std::fabs(sp.speed) / 3.0) * (sp.speed >= 0.0 ? 1.0 : -1.0);
           sp.x += std::sin(sp.heading) * sp.speed * double(dt);
           sp.z += std::cos(sp.heading) * sp.speed * double(dt);
-          sp.y = groundAt(float(sp.x), float(sp.z));
+          sp.y = groundAt(float(sp.x), float(sp.z), float(sp.y), 0.7f);
         }
       }
     }
@@ -1458,8 +1577,9 @@ void Game::roadTool(float dt) {
     return;
   }
   (void)dt;
-  if (in.hit[VK_F6]) {
-    in.hit[VK_F6] = false;
+  const bool toolToggle = in.hit['T'] && in.key[VK_SHIFT] != 0;
+  if (toolToggle) {
+    in.hit['T'] = false;
     if (plays() || editing || menuOpen || planet::body != 0 || planet::columnWorld() || planet::foreign || !beach.live()) {
       roadToolOn = false;
       gRoadEdit.on = false;
@@ -1482,6 +1602,10 @@ void Game::roadTool(float dt) {
       gRoadBuild.clicks = 0;
       gRoadBuild.mode = road::kPlaceFreeform;
       gRoadBuild.roadType = 0;
+      gRoadBuild.kind = road::CorridorKind::Road;
+      gRoadBuild.railDouble = false;
+      gRoadBuild.railProfile = road::RailProfile::Mainline;
+      gRoadBuild.railStation = false;
       gRoadBuild.elev = 0;
       gRoadBuild.elevStep = 3;
       gRoadPreview.active = false;
@@ -1492,9 +1616,9 @@ void Game::roadTool(float dt) {
       updateRoadMesh();
       roadToolPrevL = in.left;
       roadToolPrevR = in.right;
-      tell(roadToolOn ? "Road tool on: 1 freeform, 2 straight, 3 curved, 4 grid, 5 upgrade, 6 delete; T road type; PgUp/PgDn elevation; [ ] step; G grid snap, H angle snap, J guideline snap; RMB clears; F7 markings; F8 marking editor; F6 exits."
-                      : "Road tool off.",
-           6.f);
+      tell(roadToolOn ? "Road/rail tool on (Shift+T exits): 1-6 modes; R road/rail; T type/track; V mainline/subway; C station node; B spawn Sapsan; PgUp/PgDn depth/elevation; [ ] step; G/H/J snap; RMB clears; F7 markings; F8 marking editor."
+                      : "Road/rail tool off.",
+           8.f);
     }
   }
   if (!roadToolOn) {
@@ -1575,6 +1699,48 @@ void Game::roadTool(float dt) {
     }
     road::RoadNetwork& net = road::network();
     const bool shift = in.key[VK_SHIFT] != 0;
+    const bool railKind = gRoadBuild.kind == road::CorridorKind::Rail;
+    const int corridorFilter = int(gRoadBuild.kind);
+    // R switches construction between car roads and railways
+    if (in.hit['R']) {
+      in.hit['R'] = false;
+      gRoadBuild.kind = railKind ? road::CorridorKind::Road : road::CorridorKind::Rail;
+      gRoadBuild.clicks = 0;
+      gRoadBuild.nodes[0] = gRoadBuild.nodes[1] = gRoadBuild.nodes[2] = -1;
+      roadHasStart = false;
+      roadToolInfo[0] = 0;
+      gRoadPreview.sig = 0;
+      updateRoadPreview();
+      tell(gRoadBuild.kind == road::CorridorKind::Rail
+               ? "Rail mode: 1 freeform, 2 straight, 3 curved; T single/double track; LMB places rail; R returns to roads."
+               : "Road mode: 1-4 place roads, 5 upgrades, 6 deletes; T road type; R switches to rail.",
+           4.f);
+    }
+    // B spawns the Sapsan on the rail segment nearest the cursor / aim point
+    if (in.hit['B']) {
+      in.hit['B'] = false;
+      double bx = 0, bz = 0;
+      if (!roadRaycast(bx, bz, 140.f, true)) {
+        bx = double(eye.x);
+        bz = double(eye.z);
+      }
+      if (net.chart.id != W.chart.id) {
+        double lx = 0, lz = 0;
+        net.chart.at(W.chart.dir(bx, bz), lx, lz);
+        bx = lx;
+        bz = lz;
+      }
+      const int id = spawnSapsanAt(net, bx, bz);
+      if (id < 0) {
+        tell("Sapsan: no rail track fits yet. Press R for rail, build with 1/2/3, then press B.", 4.f);
+      } else {
+        updateRoadMesh();
+        char t[140];
+        snprintf(t, sizeof t, "Sapsan spawned on the nearest rail (train %d, %d cars).", id,
+                 int(gRailTrains.trains[size_t(id)].cars.size()));
+        tell(t, 3.f);
+      }
+    }
     // mode selection
     for (int k = 0; k < 6; k++) {
       const char ch = char('1' + k);
@@ -1595,29 +1761,66 @@ void Game::roadTool(float dt) {
         tell(t, 4.f);
       }
     }
-    // road type: cycles the lane layouts used for new segments and the preview outline
+    // road type for roads; single / double track for railways
     if (in.hit['T']) {
       in.hit['T'] = false;
-      gRoadBuild.roadType = (gRoadBuild.roadType + 1) % road::roadTypeCount();
-      const road::RoadType& rt = road::roadTypeAt(gRoadBuild.roadType);
-      char t[140];
-      snprintf(t, sizeof t, "Road type: %s (%d+%d lanes, %.1f m wide).", rt.name, rt.forward, rt.backward,
-               rt.halfWidth * 2.0);
-      tell(t, 2.5f);
+      if (railKind) {
+        gRoadBuild.railDouble = !gRoadBuild.railDouble;
+        char t[140];
+        snprintf(t, sizeof t, "Rail track: %s (%.1f m wide, 1.435 m gauge).",
+                 gRoadBuild.railDouble ? "double track" : "single track",
+                 gRoadBuild.railDouble ? 8.8 : 4.7);
+        tell(t, 2.5f);
+      } else {
+        gRoadBuild.roadType = (gRoadBuild.roadType + 1) % road::roadTypeCount();
+        const road::RoadType& rt = road::roadTypeAt(gRoadBuild.roadType);
+        char t[140];
+        snprintf(t, sizeof t, "Road type: %s (%d+%d lanes, %.1f m wide).", rt.name, rt.forward, rt.backward,
+                 rt.halfWidth * 2.0);
+        tell(t, 2.5f);
+      }
+    }
+    // rail profile: mainline surface rail or subway with tighter curves, steeper grades and deep bores
+    if (in.hit['V']) {
+      in.hit['V'] = false;
+      if (!railKind) {
+        tell("Rail profile: press R for rail mode first.", 2.5f);
+      } else {
+        gRoadBuild.railProfile = gRoadBuild.railProfile == road::RailProfile::Subway ? road::RailProfile::Mainline
+                                                                                    : road::RailProfile::Subway;
+        const bool sub = gRoadBuild.railProfile == road::RailProfile::Subway;
+        tell(sub ? "Rail profile: Subway (R>=80 m, max grade 4.5%, 1.435 m gauge). PgDn sets depth; C marks a station node; B spawns a train."
+                 : "Rail profile: Mainline (R>=180 m, max grade 3.0%, 1.435 m gauge).",
+             4.5f);
+      }
+    }
+    // station node tag for the next rail placement (subway underground nodes become platform caverns)
+    if (in.hit['C']) {
+      in.hit['C'] = false;
+      if (!railKind) {
+        tell("Station node: press R for rail mode first.", 2.5f);
+      } else {
+        gRoadBuild.railStation = !gRoadBuild.railStation;
+        tell(gRoadBuild.railStation ? "Station node: ON (new rail nodes are StationNodes). Place a subway line below ground."
+                                   : "Station node: OFF.",
+             3.5f);
+      }
     }
     // elevation offset and step
     if (in.hit[VK_PRIOR]) {
       in.hit[VK_PRIOR] = false;
       gRoadBuild.elev = std::clamp(gRoadBuild.elev + gRoadBuild.elevStep, -30.0, 60.0);
-      char t[100];
-      snprintf(t, sizeof t, "Road elevation offset: %+.1f m (step %.1f m).", gRoadBuild.elev, gRoadBuild.elevStep);
+      char t[120];
+      snprintf(t, sizeof t, "%s elevation offset: %+.1f m (step %.1f m).", railKind ? "Rail" : "Road", gRoadBuild.elev,
+               gRoadBuild.elevStep);
       tell(t, 2.5f);
     }
     if (in.hit[VK_NEXT]) {
       in.hit[VK_NEXT] = false;
       gRoadBuild.elev = std::clamp(gRoadBuild.elev - gRoadBuild.elevStep, -30.0, 60.0);
-      char t[100];
-      snprintf(t, sizeof t, "Road elevation offset: %+.1f m (step %.1f m).", gRoadBuild.elev, gRoadBuild.elevStep);
+      char t[120];
+      snprintf(t, sizeof t, "%s elevation offset: %+.1f m (step %.1f m).", railKind ? "Rail" : "Road", gRoadBuild.elev,
+               gRoadBuild.elevStep);
       tell(t, 2.5f);
     }
     auto cycleStep = [&](int dir) {
@@ -1674,16 +1877,27 @@ void Game::roadTool(float dt) {
       roadHasStart = false;
     };
     if (pressL) {
+      const bool subRail = railKind && gRoadBuild.railProfile == road::RailProfile::Subway;
+      const double railLimitGrade = subRail ? road::kSubwayMaxGrade : road::kRailMaxGrade;
+      const bool forcedUnder = subRail && gRoadBuild.elev <= -road::kSubwayPortalDepth;
       double x = 0, z = 0;
-      if (!roadRaycast(x, z)) {
-        tell("Road tool: aim at the ground within reach.", 2.5f);
+      if (!roadRaycast(x, z, 140.f, true)) {
+        tell("Road/rail tool: aim at the ground or toward the horizon.", 2.5f);
       } else {
         const road::V2 raw{ x, z };
         const int mode = gRoadBuild.mode;
         if (mode == road::kUpgradeRoad) {
           const int hitSeg = net.segmentAt(raw, 2.5);
-          if (hitSeg < 0) {
-            tell("Upgrade: aim at a road segment.", 2.5f);
+          if (hitSeg < 0 || net.segs[size_t(hitSeg)].kind != gRoadBuild.kind) {
+            tell(railKind ? "Upgrade: aim at a rail segment." : "Upgrade: aim at a road segment.", 2.5f);
+          } else if (railKind) {
+            const bool toDouble = net.segs[size_t(hitSeg)].trackCount < 2;
+            net.setRailDoubleTrack(hitSeg, toDouble);
+            updateRoadMesh();
+            char t[140];
+            snprintf(t, sizeof t, "Rail upgrade: segment %d -> %s (%.1f m wide).", hitSeg,
+                     toDouble ? "double track" : "single track", toDouble ? 8.8 : 4.7);
+            tell(t, 2.5f);
           } else if (shift) {
             net.reverseSegment(hitSeg);
             updateRoadMesh();
@@ -1706,7 +1920,7 @@ void Game::roadTool(float dt) {
           int removed = 0;
           if (shift) {
             removed = net.deleteSegmentsAtNode(raw, 5.0);
-            if (removed <= 0) tell("Delete: aim near a road node.", 2.5f);
+            if (removed <= 0) tell(railKind ? "Delete: aim near a rail node." : "Delete: aim near a road node.", 2.5f);
             else {
               gRoadEdit.node = -1;
               updateRoadMesh();
@@ -1716,8 +1930,8 @@ void Game::roadTool(float dt) {
             }
           } else {
             const int hitSeg = net.segmentAt(raw, 2.5);
-            if (hitSeg < 0) {
-              tell("Delete: aim at a road segment.", 2.5f);
+            if (hitSeg < 0 || net.segs[size_t(hitSeg)].kind != gRoadBuild.kind) {
+              tell(railKind ? "Delete: aim at a rail segment." : "Delete: aim at a road segment.", 2.5f);
             } else {
               net.deleteSegment(hitSeg);
               gRoadEdit.node = -1;
@@ -1729,7 +1943,7 @@ void Game::roadTool(float dt) {
           }
         } else if (mode == road::kPlaceFreeform || mode == road::kPlaceStraight) {
           if (gRoadBuild.clicks == 0) {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr, true, corridorFilter);
             gRoadBuild.pts[0] = r.p;
             gRoadBuild.h[0] = heightFor(r);
             gRoadBuild.nodes[0] = r.node;
@@ -1737,29 +1951,53 @@ void Game::roadTool(float dt) {
             roadHasStart = true;
             roadStartX = r.p.x;
             roadStartZ = r.p.z;
-            char t[140];
-            snprintf(t, sizeof t, "Road %s: start set (%s snap, elev %+.1f m). Aim and click end.", roadModeName(mode), snapLabel(r), gRoadBuild.elev);
+            char t[160];
+            snprintf(t, sizeof t, "%s %s: start set (%s snap, elev %+.1f m). Aim and click end.", railKind ? "Rail" : "Road",
+                     railKind ? (gRoadBuild.railDouble ? "double" : "single") : roadModeName(mode), snapLabel(r),
+                     gRoadBuild.elev);
             tell(t, 2.5f);
           } else {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0]);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], true, corridorFilter);
             const double h1 = heightFor(r);
-            const int id = net.placeSegment(gRoadBuild.pts[0], r.p, 3.5, 0.10, 1.5, roadMarkPreset, gRoadBuild.h[0], h1,
-                                           &gRoadBuild.snap, mode == road::kPlaceStraight, gRoadBuild.roadType);
-            if (id < 0) {
-              tell("Road tool: both clicks hit the same node. Pick another end.", 3.f);
-              resetPending();
+            if (railKind) {
+              const int id = net.placeRailSegment(gRoadBuild.pts[0], r.p, gRoadBuild.railDouble, railLimitGrade, 1.5,
+                                                 gRoadBuild.h[0], h1, &gRoadBuild.snap, mode == road::kPlaceStraight,
+                                                 gRoadBuild.railProfile, forcedUnder, gRoadBuild.railStation);
+              if (id < 0) {
+                const char* msg = subRail
+                                      ? "Rail: could not place (same node, grade above 4.5%, or curve below 80 m radius). Pick another end."
+                                      : "Rail: could not place (same node, grade above 3.0%, or curve below 180 m radius). Pick another end.";
+                tell(msg, 3.5f);
+                resetPending();
+              } else {
+                updateRoadMesh();
+                resetPending();
+                char t[180];
+                snprintf(t, sizeof t, "Rail %s %s%s: segment %d added (%s snap, elev %+.1f m, %d nodes, %d segments).",
+                         subRail ? "subway" : "mainline", gRoadBuild.railDouble ? "double" : "single",
+                         gRoadBuild.railStation ? " station" : "", id, snapLabel(r), gRoadBuild.elev, int(net.nodes.size()),
+                         int(net.segs.size()));
+                tell(t, 2.5f);
+              }
             } else {
-              updateRoadMesh();  // rebuilds the strip mesh and ROADG samples into their staging buffers
-              resetPending();
-              char t[140];
-              snprintf(t, sizeof t, "Road %s: segment %d added (%s snap, %d nodes, %d segments).", roadModeName(mode), id, snapLabel(r),
-                       int(net.nodes.size()), int(net.segs.size()));
-              tell(t, 2.5f);
+              const int id = net.placeSegment(gRoadBuild.pts[0], r.p, 3.5, 0.10, 1.5, roadMarkPreset, gRoadBuild.h[0], h1,
+                                             &gRoadBuild.snap, mode == road::kPlaceStraight, gRoadBuild.roadType);
+              if (id < 0) {
+                tell("Road tool: both clicks hit the same node. Pick another end.", 3.f);
+                resetPending();
+              } else {
+                updateRoadMesh();  // rebuilds the strip mesh and ROADG samples into their staging buffers
+                resetPending();
+                char t[140];
+                snprintf(t, sizeof t, "Road %s: segment %d added (%s snap, %d nodes, %d segments).", roadModeName(mode), id, snapLabel(r),
+                         int(net.nodes.size()), int(net.segs.size()));
+                tell(t, 2.5f);
+              }
             }
           }
         } else if (mode == road::kPlaceCurved) {
           if (gRoadBuild.clicks == 0) {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr, true, corridorFilter);
             gRoadBuild.pts[0] = r.p;
             gRoadBuild.h[0] = heightFor(r);
             gRoadBuild.nodes[0] = r.node;
@@ -1767,36 +2005,46 @@ void Game::roadTool(float dt) {
             roadHasStart = true;
             roadStartX = r.p.x;
             roadStartZ = r.p.z;
-            char t[140];
-            snprintf(t, sizeof t, "Road curved: start set (%s snap, elev %+.1f m). Click bend.", snapLabel(r), gRoadBuild.elev);
+            char t[160];
+            snprintf(t, sizeof t, "%s curved: start set (%s snap, elev %+.1f m). Click bend.", railKind ? "Rail" : "Road",
+                     snapLabel(r), gRoadBuild.elev);
             tell(t, 2.5f);
           } else if (gRoadBuild.clicks == 1) {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false, corridorFilter);
             gRoadBuild.pts[1] = r.p;
             gRoadBuild.clicks = 2;
             char t[100];
-            snprintf(t, sizeof t, "Road curved: bend set (%s snap). Click end.", snapLabel(r));
+            snprintf(t, sizeof t, "%s curved: bend set (%s snap). Click end.", railKind ? "Rail" : "Road", snapLabel(r));
             tell(t, 2.5f);
           } else {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0]);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], true, corridorFilter);
             const double h1 = heightFor(r);
-            const int id = net.placeCurved(gRoadBuild.pts[0], gRoadBuild.pts[1], r.p, 3.5, 0.10, 1.5, roadMarkPreset,
-                                           gRoadBuild.h[0], h1, &gRoadBuild.snap, gRoadBuild.roadType);
+            const int id = railKind
+                               ? net.placeRailCurved(gRoadBuild.pts[0], gRoadBuild.pts[1], r.p, gRoadBuild.railDouble,
+                                                     railLimitGrade, 1.5, gRoadBuild.h[0], h1, &gRoadBuild.snap,
+                                                     gRoadBuild.railProfile, forcedUnder, gRoadBuild.railStation)
+                               : net.placeCurved(gRoadBuild.pts[0], gRoadBuild.pts[1], r.p, 3.5, 0.10, 1.5, roadMarkPreset,
+                                                 gRoadBuild.h[0], h1, &gRoadBuild.snap, gRoadBuild.roadType);
             if (id < 0) {
-              tell("Road curved: could not place the curve. Pick another end.", 3.f);
+              const char* railMsg = subRail
+                                        ? "Rail curved: curve too tight (minimum radius 80 m) or could not place. Pick another end."
+                                        : "Rail curved: curve too tight (minimum radius 180 m) or could not place. Pick another end.";
+              tell(railKind ? railMsg : "Road curved: could not place the curve. Pick another end.", 3.5f);
               resetPending();
             } else {
               updateRoadMesh();
               resetPending();
-              char t[140];
-              snprintf(t, sizeof t, "Road curved: segment %d added (%s snap, %d nodes, %d segments).", id, snapLabel(r),
-                       int(net.nodes.size()), int(net.segs.size()));
+              char t[160];
+              snprintf(t, sizeof t, "%s curved: segment %d added (%s snap, %d nodes, %d segments).", railKind ? "Rail" : "Road", id,
+                       snapLabel(r), int(net.nodes.size()), int(net.segs.size()));
               tell(t, 2.5f);
             }
           }
         } else if (mode == road::kPlaceGrid) {
-          if (gRoadBuild.clicks == 0) {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr);
+          if (railKind) {
+            tell("Rail: grid is for roads. Use 1 freeform, 2 straight, 3 curved, or 6 delete; R returns to roads.", 4.f);
+          } else if (gRoadBuild.clicks == 0) {
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, nullptr, true, 0);
             gRoadBuild.pts[0] = r.p;
             gRoadBuild.h[0] = heightFor(r);
             gRoadBuild.nodes[0] = r.node;
@@ -1808,7 +2056,7 @@ void Game::roadTool(float dt) {
             snprintf(t, sizeof t, "Road grid: corner set (%s snap, elev %+.1f m). Click width.", snapLabel(r), gRoadBuild.elev);
             tell(t, 2.5f);
           } else if (gRoadBuild.clicks == 1) {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false, 0);
             gRoadBuild.pts[1] = r.p;
             gRoadBuild.h[1] = planet::height(net.chart.dir(r.p.x, r.p.z)) + gRoadBuild.elev;
             gRoadBuild.clicks = 2;
@@ -1816,7 +2064,7 @@ void Game::roadTool(float dt) {
             snprintf(t, sizeof t, "Road grid: width set (%s snap). Click length side.", snapLabel(r));
             tell(t, 2.5f);
           } else {
-            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false);
+            const road::SnapResult r = net.snapQuery(raw, gRoadBuild.snap, &gRoadBuild.pts[0], false, 0);
             const road::V2 a = gRoadBuild.pts[0], b = gRoadBuild.pts[1];
             const road::V2 w = b - a;
             const double wl = road::len2(w);
@@ -2199,6 +2447,19 @@ void Game::roadTool(float dt) {
 // crosswalk bars and respawn at the next edge when their route ends
 void Game::roadTraffic(float dt) {
   if (gVesselDemo.on) return;
+  // rail trains keep simulating even when road traffic is off; wet/snow weather lowers wheel-rail grip
+  {
+    road::RoadNetwork& rnet = road::network();
+    if (!gRailTrains.trains.empty() && !rnet.segs.empty()) {
+      double grip = 1.0;
+      if (beach.live() && beach.liveFrames > 4) {
+        const float* st = beach.stateAt(1);
+        if (st && st[1] > 0.0f) grip = 0.85;
+      }
+      gRailTrains.step(rnet, dt, grip);
+      updateRoadMesh();
+    }
+  }
   if (in.hit[VK_F10]) {
     in.hit[VK_F10] = false;
     if (plays() || editing || menuOpen || planet::body != 0 || planet::columnWorld() || planet::foreign || !beach.live()) {

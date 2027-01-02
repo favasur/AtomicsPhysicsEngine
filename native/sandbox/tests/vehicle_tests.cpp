@@ -18,10 +18,12 @@
 #include "vehicle.h"
 #include "cave_crawl.h"
 #include "clay_forming.h"
+#include "homestead_materials.h"
 #include "global_wind.h"
 #include "log_cabin.h"
 #include "weather_events.h"
 #include "wood_raft.h"
+#include "snow_tracks.hpp"
 #include "../engine/road.h"
 #ifdef near
 #undef near
@@ -1826,6 +1828,1002 @@ void testClayDepositsAndProspecting() {
         "surface clue prospecting is deterministic");
 }
 
+void testHomesteadMasonryMaterials() {
+  using namespace sandbox::homestead;
+  using namespace sandbox::clay;
+
+  const WallMaterialProps adobe = make_wall_material(WallMaterialKind::Adobe, 0.20f);
+  const WallMaterialProps adobeBare = make_wall_material(WallMaterialKind::Adobe, 0.0f);
+  const WallMaterialProps hemp = make_wall_material(WallMaterialKind::Hempcrete, 0.0f);
+  const WallMaterialProps concrete = make_wall_material(WallMaterialKind::Concrete, 0.60f);
+  const WallMaterialProps daub = make_wall_material(WallMaterialKind::WattleAndDaub, 0.0f);
+  check(adobe.kind == WallMaterialKind::Adobe && adobe.dry_density_kg_m3 > 1400.0f &&
+            adobe.dry_density_kg_m3 < 1800.0f && adobe.load_bearing_factor == 1.0f && adobe.cure_days_full == 6.0f,
+        "adobe is a self-supporting sun-dried masonry material");
+  check(adobe.conductivity_w_mk < adobeBare.conductivity_w_mk &&
+            adobe.rain_erosion_rate < adobeBare.rain_erosion_rate,
+        "straw lowers adobe conductivity and rain erosion");
+  check(hemp.kind == WallMaterialKind::Hempcrete && hemp.dry_density_kg_m3 > 275.0f &&
+            hemp.dry_density_kg_m3 < 460.0f && hemp.conductivity_w_mk > 0.06f &&
+            hemp.conductivity_w_mk < 0.13f && hemp.vapor_breathability > 0.8f &&
+            hemp.load_bearing_factor == 0.0f && hemp.cure_days_full == 28.0f,
+        "hempcrete is an ultralight, breathable, non-load-bearing infill");
+  check(near(concrete.dry_density_kg_m3, 2360.0f, 0.5f) &&
+            near(concrete.conductivity_w_mk, 1.84f, 0.005f) && concrete.load_bearing_factor > 1.0f &&
+            concrete.vapor_breathability < 0.1f && concrete.rain_erosion_rate < 0.01f &&
+            concrete.cure_days_full == 28.0f,
+        "concrete is a dense, weatherproof hydraulic structural material");
+  const WallMaterialProps concreteLean = make_wall_material(WallMaterialKind::Concrete, 0.45f);
+  const WallMaterialProps concreteRich = make_wall_material(WallMaterialKind::Concrete, 0.70f);
+  check(concreteRich.dry_density_kg_m3 > concreteLean.dry_density_kg_m3 &&
+            concreteRich.conductivity_w_mk > concreteLean.conductivity_w_mk &&
+            daub.kind == WallMaterialKind::WattleAndDaub && daub.load_bearing_factor > 0.0f,
+        "concrete density and conductivity scale with aggregate fraction");
+
+  const float dr = 20.0f;
+  const float lossDry = wall_heat_loss_w_m2(adobe, 0.30f, 0.10f, dr);
+  const float lossWet = wall_heat_loss_w_m2(adobe, 0.30f, 0.80f, dr);
+  const float lossThick = wall_heat_loss_w_m2(adobe, 0.45f, 0.10f, dr);
+  const float lossHemp = wall_heat_loss_w_m2(hemp, 0.30f, 0.10f, dr);
+  const float lossConcrete = wall_heat_loss_w_m2(concrete, 0.30f, 0.10f, dr);
+  check(lossDry > 0.0f && lossWet > lossDry && lossThick < lossDry,
+        "wall heat loss rises with moisture and falls with thickness");
+  check(lossConcrete > lossDry * 3.0f && lossConcrete > lossHemp * 20.0f,
+        "concrete conducts heat much faster than adobe and hempcrete");
+  check(wall_heat_capacity_j_m2k(adobe, 0.30f) > wall_heat_capacity_j_m2k(hemp, 0.30f) * 2.5f,
+        "adobe stores far more heat per square metre than hempcrete");
+
+  const float lossStateFresh = wall_heat_loss_state_w_m2(make_wall_state(WallMaterialKind::Adobe, 0.2f, 0.30f, 0.5f), dr);
+  WallState curedWall = make_wall_state(WallMaterialKind::Adobe, 0.2f, 0.30f, 0.5f);
+  curedWall.cure_fraction = 1.0f;
+  check(wall_heat_loss_state_w_m2(curedWall, dr) < lossStateFresh,
+        "binder cure state changes wall heat loss");
+
+  check(BrickLengthM == 0.5f && BrickWidthM > 0.0f && BrickHeightM > 0.0f && BrickVolumeM3 > 0.0f,
+        "every new brick is 0.5 metres long");
+  const Brick adobeBrick = make_brick(WallMaterialKind::Adobe, 0.20f, 0.55f);
+  const Brick hempBrick = make_brick(WallMaterialKind::Hempcrete, 0.0f, 0.50f);
+  const Brick concreteBrick = make_brick(WallMaterialKind::Concrete, 0.60f, 0.55f);
+  check(adobeBrick.length_m == 0.5f && hempBrick.length_m == 0.5f && concreteBrick.length_m == 0.5f,
+        "adobe, hempcrete and concrete bricks all share the 0.5 m length");
+  check(brick_dry_mass_kg(adobeBrick) > brick_dry_mass_kg(hempBrick) * 4.0f &&
+            brick_dry_mass_kg(concreteBrick) > brick_dry_mass_kg(adobeBrick),
+        "brick masses follow their dry densities");
+
+  Brick adobeCured = adobeBrick;
+  advance_brick_cure(adobeCured, 28.0f, 0.0f, 0.5f, 6.0 * 86400.0);
+  Brick hempCured = hempBrick;
+  advance_brick_cure(hempCured, 16.0f, 0.0f, 0.0f, 28.0 * 86400.0);
+  Brick concreteWet = concreteBrick;
+  advance_brick_cure(concreteWet, 16.0f, 1.0f, 0.0f, 28.0 * 86400.0);
+  check(adobeCured.cure_fraction > 0.9f && adobeCured.moisture < adobeBrick.moisture,
+        "adobe sun-dries and hardens over its cure time");
+  check(hempCured.cure_fraction > 0.25f && hempCured.cure_fraction < 1.0f,
+        "hempcrete carbonates gradually over weeks");
+  check(concreteWet.cure_fraction > 0.8f && concreteWet.rain_erosion < 0.05f,
+        "concrete hydrates in wet weather and resists rain");
+
+  Brick adobeExposed = make_brick(WallMaterialKind::Adobe, 0.2f, 0.55f);
+  Brick adobeSheltered = make_brick(WallMaterialKind::Adobe, 0.2f, 0.55f);
+  Brick concreteExposed = make_brick(WallMaterialKind::Concrete, 0.60f, 0.55f);
+  advance_brick_cure(adobeExposed, 12.0f, 1.0f, 0.0f, 10.0 * 3600.0);
+  advance_brick_cure(adobeSheltered, 12.0f, 1.0f, 1.0f, 10.0 * 3600.0);
+  advance_brick_cure(concreteExposed, 12.0f, 1.0f, 0.0f, 10.0 * 3600.0);
+  check(adobeExposed.rain_erosion > adobeSheltered.rain_erosion &&
+            adobeExposed.rain_erosion > concreteExposed.rain_erosion * 20.0f &&
+            adobeExposed.moisture > adobeSheltered.moisture,
+        "bare adobe erodes and wets in storms while eaves and concrete resist");
+
+  // Masonry plugs into the existing continuous HeightfieldSlab and F/LMB/RMB molding input.
+  const uint64_t id = 77;
+  ClayMass slab = make_masonry_lump(id, Vec3{ 10.0f, 2.0f, -4.0f }, 0.020f, WallMaterialKind::Adobe, 0.20f, 0.65f);
+  check(slab.masonry && slab.kind == ClayFormKind::HeightfieldSlab && slab.slab.half_extent >= 0.25f &&
+            slab.wall_kind == WallMaterialKind::Adobe && near(compute_slab_volume(slab.slab), 0.020, 1e-4),
+        "adobe mix starts as a continuous 0.5 m brick-frame slab");
+  check(near(masonry_props(slab).conductivity_w_mk, adobe.conductivity_w_mk, 1e-6f),
+        "slab material properties follow the clay mix ratio");
+
+  MoldingController ctrl;
+  MoldingInput toggle;
+  toggle.toggle_mode_pressed = true;
+  toggle.pointing_at_clay = true;
+  toggle.target_clay_id = id;
+  step_molding(ctrl, slab, toggle);
+  check(ctrl.active && ctrl.active_clay_id == id, "F enters molding mode on the masonry slab");
+  const float volBefore = compute_slab_volume(slab.slab);
+  const float heightBefore = slab.slab.h[HeightfieldSlab::kGrid * 32 + 32];
+  MoldingInput press;
+  press.cursor_board_xz = Vec2{ 0.04f, 0.0f };
+  press.tool_radius = 0.03f;
+  press.pressure = 0.8f;
+  press.lmb_held = true;
+  press.dt = 1.0f / 60.0f;
+  for (int i = 0; i < 8; i++) step_molding(ctrl, slab, press);
+  check(ctrl.action == MoldingAction::PressLocal &&
+            std::fabs(compute_slab_volume(slab.slab) - volBefore) < volBefore * 0.03f,
+        "holding LMB presses the mix while conserving slab volume");
+  press.lmb_held = false;
+  press.rmb_held = true;
+  press.cursor_board_xz = Vec2{ 0.08f, 0.02f };
+  step_molding(ctrl, slab, press);
+  check(ctrl.action == MoldingAction::PinchRaise && std::isfinite(slab.slab.moisture) &&
+            std::fabs(compute_slab_volume(slab.slab) - volBefore) < volBefore * 0.03f,
+        "holding RMB pinches and raises the mix in the same input path");
+  (void)heightBefore;
+
+  advance_masonry_cure(slab, 26.0f, 0.0f, 0.5f, 3.0 * 86400.0);
+  check(slab.cure_fraction > 0.0f && slab.slab.moisture < 0.65f,
+        "shaped masonry slabs dry and cure using moisture and weather");
+  Brick cast;
+  check(cast_masonry_brick(slab, cast) && cast.length_m == 0.5f &&
+            cast.material.kind == WallMaterialKind::Adobe &&
+            near(cast.cure_fraction, slab.cure_fraction, 1e-6f),
+        "a shaped slab strips into a 0.5 m adobe brick with its cure state");
+  ClayMass tooSmall = make_masonry_lump(id + 1, Vec3{}, 0.001f, WallMaterialKind::Hempcrete, 0.0f);
+  Brick unused;
+  check(!cast_masonry_brick(tooSmall, unused) && tooSmall.wall_kind == WallMaterialKind::Hempcrete,
+        "a brick needs enough mix volume before it can be stripped");
+  ClayMass hempSlab = make_masonry_lump(id + 2, Vec3{}, 0.012f, WallMaterialKind::Hempcrete, 0.05f, 0.55f);
+  Brick hempCast;
+  check(cast_masonry_brick(hempSlab, hempCast) && hempCast.length_m == 0.5f &&
+            hempCast.material.kind == WallMaterialKind::Hempcrete &&
+            hempCast.material.load_bearing_factor == 0.0f,
+        "hempcrete mix strips into a 0.5 m non-load-bearing brick");
+
+  // Indoor microclimate: wall thickness, moisture and cure state update room air temperature.
+  auto roomFor = [](float start_c) {
+    RoomClimate room;
+    room.air_temp_c = start_c;
+    room.volume_m3 = 48.0f;
+    room.wall_area_m2 = 30.0f;
+    room.air_changes_per_hour = 0.5f;
+    room.heating_w = 300.0f;
+    room.wall_mass_share = 0.25f;
+    return room;
+  };
+  WallState adobeDry = make_wall_state(WallMaterialKind::Adobe, 0.20f, 0.30f, 0.15f);
+  adobeDry.cure_fraction = 1.0f;
+  WallState adobeWet = adobeDry;
+  adobeWet.moisture = 0.85f;
+  RoomClimate warmRoom = roomFor(18.0f);
+  step_indoor_microclimate(warmRoom, adobeDry, 0.0f, 3600.0);
+  check(std::isfinite(warmRoom.air_temp_c) && warmRoom.air_temp_c < 18.0f && warmRoom.air_temp_c > 0.0f,
+        "a heated room cools toward a temperature between the room and the outside");
+  RoomClimate hotRoom = roomFor(18.0f);
+  hotRoom.heating_w = 5000.0f;
+  step_indoor_microclimate(hotRoom, adobeDry, 0.0f, 3600.0);
+  check(hotRoom.air_temp_c > warmRoom.air_temp_c,
+        "more heater power raises the room temperature");
+  RoomClimate wetRoom = roomFor(18.0f);
+  step_indoor_microclimate(wetRoom, adobeWet, 0.0f, 3600.0);
+  check(wetRoom.air_temp_c < warmRoom.air_temp_c,
+        "a damp wall loses more heat and leaves the room colder");
+  WallState adobeFresh = adobeDry;
+  adobeFresh.cure_fraction = 0.0f;
+  RoomClimate freshRoom = roomFor(18.0f);
+  step_indoor_microclimate(freshRoom, adobeFresh, 0.0f, 3600.0);
+  check(freshRoom.air_temp_c < warmRoom.air_temp_c,
+        "an uncured wall is less insulating than a cured wall at the same moisture");
+  WallState thinWall = make_wall_state(WallMaterialKind::Adobe, 0.20f, 0.12f, 0.15f);
+  thinWall.cure_fraction = 1.0f;
+  RoomClimate thinRoom = roomFor(18.0f);
+  step_indoor_microclimate(thinRoom, thinWall, 0.0f, 3600.0);
+  check(thinRoom.air_temp_c < warmRoom.air_temp_c,
+        "a thin wall loses more heat and gives a colder room than a thick wall");
+  WallState hempInsulated = make_wall_state(WallMaterialKind::Hempcrete, 0.0f, 0.30f, 0.15f);
+  hempInsulated.cure_fraction = 1.0f;
+  WallState concreteWall = make_wall_state(WallMaterialKind::Concrete, 0.60f, 0.30f, 0.15f);
+  concreteWall.cure_fraction = 1.0f;
+  RoomClimate hempRoom = roomFor(18.0f);
+  RoomClimate concreteRoom = roomFor(18.0f);
+  step_indoor_microclimate(hempRoom, hempInsulated, 0.0f, 3600.0);
+  step_indoor_microclimate(concreteRoom, concreteWall, 0.0f, 3600.0);
+  check(hempRoom.air_temp_c > warmRoom.air_temp_c && concreteRoom.air_temp_c < warmRoom.air_temp_c,
+        "hempcrete keeps the room warmer and concrete makes it colder than adobe");
+  RoomClimate steadyRoom = roomFor(18.0f);
+  for (int i = 0; i < 96; i++) step_indoor_microclimate(steadyRoom, adobeDry, 0.0f, 3600.0);
+  const float expected = 300.0f / (room_wall_heat_loss_coeff_w_k(steadyRoom, adobeDry) +
+                                  room_ventilation_loss_coeff_w_k(steadyRoom));
+  check(std::fabs(steadyRoom.air_temp_c - expected) < 0.5f && steadyRoom.air_temp_c > 0.0f,
+        "the room approaches the steady temperature set by wall loss and heater power");
+  RoomClimate coldRoom = roomFor(10.0f);
+  coldRoom.heating_w = 0.0f;
+  step_indoor_microclimate(coldRoom, adobeDry, 0.0f, 86400.0 * 365.0);
+  check(coldRoom.air_temp_c >= -0.01f && coldRoom.air_temp_c < 0.05f,
+        "a long cold step settles at outside temperature without overshoot");
+  const float beforeBadDt = coldRoom.air_temp_c;
+  step_indoor_microclimate(coldRoom, adobeDry, -20.0f, 0.0);
+  step_indoor_microclimate(coldRoom, adobeDry, -20.0f, -5.0);
+  check(coldRoom.air_temp_c == beforeBadDt, "zero or negative time does not change room temperature");
+}
+
+void testSnowTracks() {
+  using namespace sandbox::snow;
+  check(near(snow_density_kg_m3(0.0f, 0.0f), 120.0, 1e-4) && near(snow_density_kg_m3(18.0f, 72.0f), 450.0, 1e-4),
+        "snow density spans fresh powder (120) to wind-packed crust (450 kg/m3)");
+
+  const float fresh = sink_depth_m(780.0f, 0.025f, 120.0f, 0.45f);
+  const float packed = sink_depth_m(780.0f, 0.025f, 450.0f, 0.45f);
+  const float board = sink_depth_m(780.0f, 0.35f, 120.0f, 0.45f);
+  const float ice = sink_depth_m(780.0f, 0.025f, 917.0f, 0.45f);
+  check(fresh > 0.18f && fresh < 0.40f, "a boot plunges mid-shin into fresh powder");
+  check(packed > 0.0f && packed < fresh * 0.4f, "wind-packed snow resists the boot and sinks much less");
+  check(board < fresh * 0.25f, "a snowboard spreads the load and sinks less than a boot");
+  check(ice == 0.0f, "hard ice stops the foot");
+  check(sink_depth_m(780.0f, 0.025f, 120.0f, 0.10f) <= 0.10f, "sink clamps to shallow snow depth");
+  check(near(surface_height(10.0f, 0.30f, -0.90f), 10.0f, 1e-6),
+        "a deep carve never digs below the ground in shallow snow");
+  check(near(surface_height(10.0f, 0.30f, 0.05f), 10.35f, 1e-6), "berms raise the snow surface");
+
+  static SnowTrackPatch patch;
+  patch.recenter({ 0.0f, 0.0f });
+  const float cell = patch.cell_size;
+  const Vec2 c{ 0.5f * cell, 0.5f * cell };
+  patch.stamp_step(c, { 0.0f, 1.0f }, 0.40f, 0.35f, 0.45f, 0.25f, 0.65f);
+  check(patch.sample_delta_h(c) < -0.20f, "a footprint carves a trough near the target sink");
+  check(patch.sample_compaction(c) > 0.8f, "the pressed floor becomes compacted");
+  check(patch.sample_delta_h({ 10.0f, 10.0f }) == 0.0f, "untouched snow outside the footprint keeps delta_h = 0");
+  check(patch.sample_compaction({ 10.0f, 10.0f }) == 0.0f, "untouched powder stays loose");
+
+  double carved = 0.0, berm = 0.0, front_berm = 0.0, rear_berm = 0.0;
+  bool finite = true;
+  const double area = double(cell) * double(cell);
+  for (std::size_t z = 0; z < SnowTrackPatch::kRes; ++z) {
+    const float pz = (float(patch.origin_iz) + float(z) + 0.5f) * cell;
+    for (std::size_t x = 0; x < SnowTrackPatch::kRes; ++x) {
+      const SnowTexel& t = patch.cells[z * SnowTrackPatch::kRes + x];
+      if (!std::isfinite(t.delta_h) || !std::isfinite(t.compaction)) finite = false;
+      if (t.delta_h < 0.0f) carved += -double(t.delta_h) * area;
+      else if (t.delta_h > 0.0f) {
+        berm += double(t.delta_h) * area;
+        if (pz > c.z) front_berm += double(t.delta_h) * area;
+        else rear_berm += double(t.delta_h) * area;
+      }
+    }
+  }
+  check(finite, "patch values stay finite");
+  check(carved > 0.02 && near(berm, carved * 0.65, carved * 0.02 + 1e-4),
+        "berm volume is pack_ratio (0.65) times the carved volume: local volume is conserved");
+  check(front_berm > rear_berm * 1.01, "berms lean slightly forward along the movement direction");
+  check(near(patch.total_delta_volume_m3(), -carved + berm, 1e-5),
+        "total patch volume equals the compacted loss of the footprint");
+
+  const Vec3 n_flat = surface_normal(patch, { -5.0f, -5.0f }, 0.45f);
+  const Vec3 n_edge = surface_normal(patch, { c.x + 0.35f, c.z }, 0.45f);
+  check(near(n_flat.y, 1.0, 1e-4) && near(std::sqrt(n_edge.x * n_edge.x + n_edge.y * n_edge.y + n_edge.z * n_edge.z), 1.0, 1e-4),
+        "surface normals from finite differences are unit length and flat away from tracks");
+  check(std::fabs(n_edge.x) > 0.01f, "the trough wall tilts the surface normal");
+  const Vec3 n_slope = surface_normal(patch, { 2.0f, 2.0f }, [](Vec2 q) { return 0.6f + 0.10f * q.x; });
+  check(n_slope.x < -0.05f, "untouched snow depth slope still tilts the surface normal");
+
+  const SnowShadeParams packedShade = shade_from_compaction(1.0f);
+  check(packedShade.roughness_scale < 1.0f && packedShade.glitter_scale < 0.5f && packedShade.blue_bounce > 1.0f,
+        "compaction tightens roughness, suppresses glitter and cools the bounce");
+
+  static SnowTrackPatch feel;
+  feel.recenter({ 0.0f, 0.0f });
+  const ContactSample powder = feel.sample_contact(c, 0.45f, 780.0f, 0.025f, 120.0f);
+  feel.stamp_contact(c, { 0.0f, 1.0f }, 0.40f, 0.35f, 0.45f, 780.0f, 0.025f, 120.0f, 0.65f);
+  const ContactSample track = feel.sample_contact(c, 0.45f, 780.0f, 0.025f, 120.0f);
+  check(powder.drag_factor > 0.7f && powder.speed_scale < 0.85f,
+        "untouched deep powder gives strong drag and sink delay");
+  check(track.drag_factor < powder.drag_factor * 0.5f && track.speed_scale > powder.speed_scale &&
+            track.speed_scale > 1.0f,
+        "walking back in a compacted track feels firmer and faster");
+
+  static SnowTrackPatch storm = patch;
+  const float dh0 = storm.sample_delta_h(c);
+  const float comp0 = storm.sample_compaction(c);
+  storm.relax_snowfall(10.0f, 0.05f);
+  check(near(storm.sample_delta_h(c), dh0 * std::exp(-0.5f), 1e-5),
+        "snowfall relaxes track depth by exp(-snowfall_rate * dt)");
+  check(storm.sample_compaction(c) < comp0 && storm.sample_compaction(c) > comp0 * std::exp(-0.08f),
+        "compaction fades slower than the depth during snowfall");
+  storm.relax_snowfall(-1.0f, 0.05f);
+  storm.relax_snowfall(1.0f, -0.05f);
+  check(std::isfinite(storm.sample_delta_h(c)), "invalid snowfall steps are ignored");
+
+  static SnowTrackPatch scene;
+  scene.recenter({ 0.0f, 0.0f });
+  const float world_before = scene.sample_delta_h(c);
+  static SnowTrackPatch scroll = scene;
+  scroll.stamp_step(c, { 0.0f, 1.0f }, 0.40f, 0.35f, 0.45f, 0.25f, 0.65f);
+  const float locked0 = scroll.sample_delta_h(c);
+  scroll.recenter({ 2.31f, -1.77f });
+  check(near(scroll.sample_delta_h(c), locked0, 1e-5), "whole-texel recentering keeps existing tracks locked in world space");
+  check(world_before == 0.0f && scroll.sample_delta_h({ 60.0f, 60.0f }) == 0.0f,
+        "new area uncovered after scrolling starts as untouched snow");
+
+  static SnowTrackPatch boardTrack;
+  boardTrack.recenter({ 0.0f, 0.0f });
+  boardTrack.stamp_sweep({ -2.0f, 0.0f }, { 2.0f, 0.0f }, 0.60f, 0.10f, 0.40f, 0.12f, 0.65f);
+  bool continuous = true;
+  for (int i = -4; i <= 4; ++i)
+    if (boardTrack.sample_delta_h({ 0.5f * float(i), 0.0625f }) > -0.02f) continuous = false;
+  check(continuous, "a ski or snowboard sweep leaves a continuous carved groove");
+  check(boardTrack.sample_delta_h({ 0.0f, 2.0f }) == 0.0f, "the sweep does not carve far outside the board line");
+
+  static SnowTrackPatch boardFeel;
+  boardFeel.recenter({ 0.0f, 0.0f });
+  const ContactSample boardPowder =
+      boardFeel.sample_contact({ 0.0f, 0.0f }, 0.40f, kRiderWeightN, kSnowboardAreaM2, 120.f);
+  boardFeel.stamp_sweep({ -2.0f, 0.0f }, { 2.0f, 0.0f }, kSnowboardHalfLen, kSnowboardHalfWidth, 0.40f, 0.06f,
+                        kSnowboardPackRatio);
+  const ContactSample boardPacked =
+      boardFeel.sample_contact({ 0.0f, 0.0f }, 0.40f, kRiderWeightN, kSnowboardAreaM2, 120.f);
+  check(boardPowder.speed_scale > powder.speed_scale + 0.08f && boardPowder.speed_scale < 0.95f,
+        "a snowboard spreads the load and glides faster than boots in deep powder");
+  check(boardPacked.speed_scale > boardPowder.speed_scale + 0.08f &&
+            boardPacked.drag_factor < boardPowder.drag_factor * 0.5f,
+        "a compacted snowboard groove is faster and firmer than fresh powder");
+
+  check(float_to_half(0.0f) == 0x0000u && float_to_half(1.0f) == 0x3C00u && float_to_half(-0.5f) == 0xB800u,
+        "float_to_half matches reference RG16F encodings");
+  std::vector<std::uint16_t> rg(SnowTrackPatch::kRes * SnowTrackPatch::kRes * 2);
+  patch.write_rg16f(rg.data());
+  bool wrote_negative_depth = false, wrote_compaction = false;
+  for (std::size_t i = 0; i < patch.cells.size(); ++i) {
+    if (rg[2 * i] & 0x8000u) wrote_negative_depth = true;
+    if (rg[2 * i + 1] != 0) wrote_compaction = true;
+  }
+  check(wrote_negative_depth && wrote_compaction, "RG16F upload buffer carries trough depth in R and compaction in G");
+
+  static SnowTrackPatch big;
+  big.recenter({ 0.0f, 0.0f });
+  big.cells[0].delta_h = 0.0f;
+  big.clear();
+  check(big.sample_delta_h({ 0.0f, 0.0f }) == 0.0f && big.total_delta_volume_m3() == 0.0,
+        "clear removes all tracks and volume");
+  // Huge recenter jump (more than the whole patch) discards the old window cleanly.
+  big.recenter({ 1000.0f, 1000.0f });
+  check(big.sample_delta_h({ 1000.0f, 1000.0f }) == 0.0f, "a jump beyond the patch width resets the window");
+}
+
+void testElevatedRoadBridges() {
+  const planet::Chart chart = planet::Chart::of({ 0, 0, 1 });
+  auto terrain = [&](const planet::Chart& c, double x, double z) { return planet::height(c.dir(x, z)); };
+  auto straight = [&](road::RoadNetwork& net, road::V2 a, road::V2 b, double W, double lift, double maxGrade) {
+    const double ha = terrain(net.chart, a.x, a.z) + lift;
+    const double hb = terrain(net.chart, b.x, b.z) + lift;
+    const int n0 = net.addNode(a, ha);
+    const int n1 = net.addNode(b, hb);
+    return net.addSegment(n0, n1, a + (b - a) * (1.0 / 3.0), a + (b - a) * (2.0 / 3.0), W, maxGrade, 1.5, 0);
+  };
+
+  // A grade-separated crossing: the upper deck is 7 m above the lower road but below the 8 m terrain bridge rule, so
+  // only pairwise crossing detection can promote it.
+  road::RoadNetwork net;
+  net.chart = chart;
+  net.body = 0;
+  const int lower = straight(net, { -35, 0 }, { 35, 0 }, 4.0, 0.0, 0.10);
+  const int upper = straight(net, { 0, -35 }, { 0, 35 }, 3.5, 7.0, 0.0005);
+  (void)net.build();
+  const road::RoadSegment& up = net.segs[size_t(upper)];
+  const road::RoadSegment& lo = net.segs[size_t(lower)];
+  const road::Sample& upMid = up.sample[up.sample.size() / 2];
+  const road::Sample& loMid = lo.sample[lo.sample.size() / 2];
+  check(upMid.h - loMid.h >= road::kMinClearance,
+        "the test upper deck clears the lower road by at least the UK headroom");
+  check(!up.bridgeSpans.empty() && upMid.mode == road::kSurfaceBridge &&
+            static_cast<road::SpanKind>(upMid.mode) == road::SpanKind::Bridge,
+        "an elevated crossing promotes the upper span to SpanKind::Bridge");
+  bool merged = true;
+  for (size_t k = 1; k < up.bridgeSpans.size(); k++)
+    if (up.bridgeSpans[k].s0 <= up.bridgeSpans[k - 1].s1 + 1e-6) merged = false;
+  check(merged && loMid.mode != road::kSurfaceBridge,
+        "bridge intervals merge and the lower road stays on the fill surface");
+  const double ht = terrain(chart, 0, 0);
+  const double groundH = net.finalLocal(0, 0, false);
+  check(std::fabs(groundH - loMid.h) < 0.2 && groundH < upMid.h - 5.0,
+        "H_final keeps the lowest road flat under an overpass and ignores the bridge deck");
+  const road::SupportInfo under = net.supportLocal(0, 0, ht, loMid.h + 0.4, 0.7);
+  const road::SupportInfo onDeck = net.supportLocal(0, 0, ht, upMid.h, 0.7);
+  check(std::fabs(under.h - loMid.h) < 0.25 && !under.onBridge &&
+            onDeck.onBridge && std::fabs(onDeck.h - upMid.h) < 0.05,
+        "layered support picks the lower road under the deck and the deck at deck height");
+  check(under.hasCeiling && std::fabs(under.ceiling - (upMid.h - road::kSlabThickness)) < 0.05,
+        "the overhead ceiling sits at deck height minus slab thickness");
+  check(!onDeck.hasCeiling, "a body standing on the deck has no ceiling from its own deck");
+
+  // Portal gantry: the pier candidate inside the lower road corridor becomes two columns outside its footprint with a
+  // crossbeam under the deck underside.
+  bool portalOk = false, normalPier = false;
+  for (const road::RoadSegment::BridgePier& p : up.piers) {
+    if (p.portal) {
+      const double beamTop = upMid.h - road::kSlabThickness;
+      const road::V2 c1 = p.p + p.axis * p.halfSpan;
+      const road::V2 c2 = p.p - p.axis * p.halfSpan;
+      const road::Query q1 = lo.nearest(c1.x, c1.z);
+      const road::Query q2 = lo.nearest(c2.x, c2.z);
+      const double clear = lo.halfWidth + road::kPierShoulderMargin;
+      portalOk = p.halfSpan >= clear && std::fabs(p.top - beamTop) < 0.25 &&
+                 std::fabs(p.beamBottom - (p.top - road::kPierBeamDepth)) < 0.02 &&
+                 std::fabs(q1.w) >= clear - 0.05 && std::fabs(q2.w) >= clear - 0.05 &&
+                 p.bottom < p.beamBottom && p.bottom2 < p.beamBottom;
+    } else {
+      normalPier = p.top < upMid.h && p.bottom < p.top;
+    }
+  }
+  check(portalOk, "a pier inside the lower road footprint becomes a portal gantry outside the traffic corridor");
+  check(normalPier || !up.piers.empty(), "bridge spans generate piers down to the solid surface below");
+
+  // No promotion below the clearance threshold.
+  road::RoadNetwork low;
+  low.chart = chart;
+  low.body = 0;
+  (void)straight(low, { -35, 0 }, { 35, 0 }, 4.0, 0.0, 0.10);
+  const int lowUpper = straight(low, { 0, -35 }, { 0, 35 }, 3.5, 4.4, 0.0005);
+  (void)low.build();
+  const road::RoadSegment& lu = low.segs[size_t(lowUpper)];
+  bool anyBridge = false;
+  for (const road::Sample& s : lu.sample) if (s.mode == road::kSurfaceBridge) anyBridge = true;
+  check(!anyBridge, "a crossing with less than kMinClearance headroom stays on the fill profile");
+
+  // Three stacked decks: sorted layers select the right support with one generic rule.
+  road::RoadNetwork stack;
+  stack.chart = chart;
+  stack.body = 0;
+  (void)straight(stack, { -35, 0 }, { 35, 0 }, 4.0, 0.0, 0.10);
+  const int sMid = straight(stack, { -35, -18 }, { 35, 18 }, 3.5, 6.2, 0.0005);
+  const int sTop = straight(stack, { 0, -35 }, { 0, 35 }, 3.5, 12.4, 0.0005);
+  (void)stack.build();
+  const road::RoadSegment& topSeg = stack.segs[size_t(sTop)];
+  const road::RoadSegment& midSeg = stack.segs[size_t(sMid)];
+  const double topH = topSeg.sample[topSeg.sample.size() / 2].h;
+  const double midH = midSeg.sample[midSeg.sample.size() / 2].h;
+  const double lowH = stack.segs[0].sample[stack.segs[0].sample.size() / 2].h;
+  const road::SupportInfo sLow = stack.supportLocal(0, 0, ht, lowH + 0.3, 0.7);
+  const road::SupportInfo sMidInfo = stack.supportLocal(0, 0, ht, midH + 0.3, 0.7);
+  const road::SupportInfo sTopInfo = stack.supportLocal(0, 0, ht, topH + 0.3, 0.7);
+  check(topH - midH >= 5.3 && midH - lowH >= 5.3 && midSeg.bridgeSpans.size() > 0 && topSeg.bridgeSpans.size() > 0,
+        "a three-level stack promotes every upper adjacent deck to bridge");
+  check(std::fabs(sLow.h - lowH) < 0.3 && std::fabs(sMidInfo.h - midH) < 0.1 &&
+            std::fabs(sTopInfo.h - topH) < 0.1 && !sLow.onBridge && sMidInfo.onBridge && sTopInfo.onBridge,
+        "layered support selects low, middle or top deck by body height");
+  check(sLow.hasCeiling && std::fabs(sLow.ceiling - (midH - road::kSlabThickness)) < 0.1,
+        "under stacked decks the lowest overhead underside is the middle deck");
+
+  // Parapet clamp at |w| = W.
+  road::clear();
+  road::RoadNetwork& gnet = road::network();
+  gnet = net;
+  planet::D3 edgeCand = gnet.chart.dir(upMid.nx * (up.halfWidth + 0.4) + upMid.x, upMid.nz * (up.halfWidth + 0.4) + upMid.z);
+  planet::D3 clamped;
+  const bool clampedOk = road::clampToParapet(edgeCand, upMid.h, 0.7, 0.35, clamped);
+  double cx = 0, cz = 0;
+  if (clampedOk) gnet.chart.at(clamped, cx, cz);
+  check(clampedOk && std::fabs(std::hypot(cx - upMid.x, cz - upMid.z) - (up.halfWidth - 0.35)) < 0.05,
+        "lateral motion at a bridge parapet clamps inside |w| = W");
+  road::clear();
+
+  // Shallow-angle slip merge: no wide convex pad, a triangular painted gore instead.
+  road::RoadNetwork slip;
+  slip.chart = chart;
+  slip.body = 0;
+  const double th = 10.0 * 3.14159265358979323846 / 180.0;
+  const road::V2 origin{ 0, 0 };
+  const double h0 = terrain(chart, 0, 0);
+  const int n0 = slip.addNode(origin, h0);
+  const int na = slip.addNode({ 80, 0 }, terrain(chart, 80, 0));
+  const int nb = slip.addNode({ 80 * std::cos(th), 80 * std::sin(th) },
+                              terrain(chart, 80 * std::cos(th), 80 * std::sin(th)));
+  const int sa = slip.addSegment(n0, na, origin + (road::V2{ 80, 0 } - origin) * (1.0 / 3.0),
+                                 origin + (road::V2{ 80, 0 } - origin) * (2.0 / 3.0), 3.5, 0.10, 1.5, 0);
+  (void)slip.addSegment(n0, nb, origin + (road::V2{ 80 * std::cos(th), 80 * std::sin(th) } - origin) * (1.0 / 3.0),
+                        origin + (road::V2{ 80 * std::cos(th), 80 * std::sin(th) } - origin) * (2.0 / 3.0), 3.5, 0.10, 1.5, 0);
+  (void)slip.build();
+  check(slip.nodes[0].shallowMerge && slip.pads.empty(),
+        "a slip merge shallower than 20 degrees skips the wide convex junction pad");
+  bool goreOk = slip.gores.size() == 1 && slip.gores[0].seg == sa &&
+                std::fabs(road::cross2(slip.gores[0].pts[1] - slip.gores[0].pts[0],
+                                       slip.gores[0].pts[2] - slip.gores[0].pts[0])) > 1.0;
+  check(goreOk, "the shallow merge leaves a triangular gore zone at the shared node deck height");
+  double bb[4] = {};
+  (void)slip.gpuSamples(chart, 0.0, bb);
+  const std::vector<road::GpuSample> marks = slip.gpuMarks(chart, 0.0);
+  bool fillerHeader = false, threeVerts = false;
+  int verts = 0;
+  for (const road::GpuSample& m : marks) {
+    if (std::fabs(m.code + 14.f) < 1e-3f) {
+      fillerHeader = std::fabs(m.x - float(road::kFillChevron)) < 1e-3f && int(m.z + 0.5f) == 3;
+      verts = 0;
+    } else if (std::fabs(m.code + 15.f) < 1e-3f) {
+      verts++;
+      if (verts == 3) threeVerts = true;
+    }
+  }
+  check(fillerHeader && threeVerts, "the gore carries a MarkFiller chevron record for its asphalt patch");
+}
+
+void testPillarsRailTunnelsAndTrains() {
+  const planet::Chart chart = planet::Chart::of({ 0, 0, 1 });
+  auto terrain = [&](double x, double z) { return planet::height(chart.dir(x, z)); };
+  const double h0 = terrain(0, 0);
+  auto vline = [](road::V2 a, road::V2 b, double f) { return a + (b - a) * f; };
+
+  // ---- concrete pillar records + radial body collision ----
+  road::RoadNetwork bridge;
+  bridge.chart = chart;
+  bridge.body = 0;
+  auto straightRoad = [&](road::RoadNetwork& net, road::V2 a, road::V2 b, double W, double lift, double maxGrade) {
+    const int na = net.addNode(a, terrain(a.x, a.z) + lift);
+    const int nb = net.addNode(b, terrain(b.x, b.z) + lift);
+    return net.addSegment(na, nb, vline(a, b, 1.0 / 3.0), vline(a, b, 2.0 / 3.0), W, maxGrade, 1.5, 0);
+  };
+  const int lowerRoad = straightRoad(bridge, { -35, 0 }, { 35, 0 }, 4.0, 0.0, 0.10);
+  const int upperRoad = straightRoad(bridge, { 0, -35 }, { 0, 35 }, 3.5, 7.0, 0.0005);
+  bridge.build();
+  check(lowerRoad >= 0 && upperRoad >= 0 && !bridge.pillars.empty(),
+        "bridge construction emits concrete pillar records for piers and portal columns");
+  int portalColumns = 0;
+  for (const road::RoadSegment::BridgePier& p : bridge.segs[size_t(upperRoad)].piers) if (p.portal) portalColumns += 2;
+  int portalRecords = 0;
+  bool concreteOk = true, verticalOk = true;
+  for (const road::Pillar& p : bridge.pillars) {
+    if (p.material != 0 || p.radius < 0.4) concreteOk = false;
+    if (p.yTop <= p.yBottom) verticalOk = false;
+    for (const road::RoadSegment::BridgePier& pr : bridge.segs[size_t(upperRoad)].piers)
+      if (pr.portal && (std::hypot(p.cx - (pr.p + pr.axis * pr.halfSpan).x, p.cz - (pr.p + pr.axis * pr.halfSpan).z) < 0.01 ||
+                        std::hypot(p.cx - (pr.p - pr.axis * pr.halfSpan).x, p.cz - (pr.p - pr.axis * pr.halfSpan).z) < 0.01))
+        portalRecords++;
+  }
+  check(concreteOk && verticalOk, "every pillar record is a concrete cylinder with a valid vertical span");
+  check(portalColumns == 0 || portalRecords >= portalColumns,
+        "a portal gantry stores both of its columns as separate vertical cylinders");
+  road::clear();
+  road::RoadNetwork& gnet = road::network();
+  gnet = bridge;
+  const road::Pillar& testPillar = gnet.pillars[0];
+  const double bodyR = 0.35;
+  const double yMid = 0.5 * (testPillar.yBottom + testPillar.yTop);
+  const road::V2 start{ testPillar.cx + testPillar.radius + 0.2, testPillar.cz };
+  planet::D3 pushed, normal;
+  double push = 0;
+  const bool hitPillar = road::resolvePillarSphere(gnet.chart.dir(start.x, start.z), yMid - 0.5, yMid + 0.5, bodyR,
+                                                   pushed, normal, push);
+  double px = 0, pz = 0;
+  if (hitPillar) gnet.chart.at(pushed, px, pz);
+  check(hitPillar && push > 0.05 && std::hypot(px - testPillar.cx, pz - testPillar.cz) >= testPillar.radius + bodyR - 0.02,
+        "a body overlapping a pillar is pushed radially outward to radius + body radius");
+  check(planet::dot(normal, gnet.chart.X) > 0.8,
+        "pillar impact returns the radial outward normal for velocity cancellation");
+  planet::D3 pushed2, normal2;
+  double push2 = 0;
+  const bool missAbove = road::resolvePillarSphere(gnet.chart.dir(start.x, start.z), testPillar.yTop + 0.5,
+                                                    testPillar.yTop + 1.5, bodyR, pushed2, normal2, push2);
+  check(!missAbove, "a body whose vertical span clears the pillar top has no contact");
+  road::clear();
+
+  // ---- corridor kinds, separate graphs, level crossing and rail geometry limits ----
+  road::RoadNetwork rails;
+  rails.chart = chart;
+  rails.body = 0;
+  const int rn0 = rails.addNode({ -30, 0 }, h0);
+  const int rn1 = rails.addNode({ 30, 0 }, h0);
+  const int railN0 = rails.addRailNode({ 0, -30 }, h0);
+  const int railN1 = rails.addRailNode({ 0, 30 }, h0);
+  const int badRoadOnRail = rails.addSegment(railN0, railN1, { 0, -10 }, { 0, 10 }, 3.5, 0.10, 1.5, -1,
+                                             road::CorridorKind::Road);
+  const int badRailOnRoad = rails.addRailSegment(rn0, rn1, { -10, 0 }, { 10, 0 }, false, 0.05);
+  check(badRoadOnRail < 0 && badRailOnRoad < 0,
+        "road and rail graphs reject automatic node merging unless a CrossingNode is built");
+  const int cross = rails.addCrossingNode({ 0, 0 }, h0);
+  const int roadSouthN = rails.addNode({ 0, 40 }, h0);
+  const int railEastN = rails.addRailNode({ 40, 0 }, h0);
+  const int crossRoad = rails.addSegment(cross, roadSouthN, { 0, 13 }, { 0, 27 }, 3.5, 0.10, 1.5, 0);
+  const int crossRail = rails.addRailSegment(cross, railEastN, { 13, 0 }, { 27, 0 }, false, 0.03);
+  const int crossRailWest = rails.addRailSegment(railN0, cross, { 0, -20 }, { 0, -10 }, false, 0.03);
+  check(crossRoad >= 0 && crossRail >= 0 && crossRailWest >= 0 && rails.nodes[size_t(cross)].crossingNode &&
+            rails.nodes[size_t(cross)].kind == road::CorridorKind::Road,
+        "a CrossingNode accepts both road and rail endpoints at one shared height");
+  // tight rail bend rejected; single/double widths and grade clamp accepted
+  const int tightA = rails.addRailNode({ 100, 0 }, h0), tightB = rails.addRailNode({ 100, 15 }, h0);
+  const int tight = rails.addRailSegment(tightA, tightB, { 102, 2 }, { 102, 12 }, false, 0.03);
+  check(tight < 0, "rail placement rejects curves tighter than kRailMinRadius");
+  const int straightA = rails.addRailNode({ -120, -20 }, h0), straightB = rails.addRailNode({ -20, -20 }, h0);
+  const int railSingle = rails.addRailSegment(straightA, straightB, { -87, -20 }, { -53, -20 }, false, 0.10);
+  const int doubleA = rails.addRailNode({ -120, -30 }, h0), doubleB = rails.addRailNode({ -20, -30 }, h0);
+  const int railDouble = rails.addRailSegment(doubleA, doubleB, { -87, -30 }, { -53, -30 }, true, 0.10);
+  rails.build();
+  const road::RoadSegment& singleSeg = rails.segs[size_t(railSingle)];
+  const road::RoadSegment& doubleSeg = rails.segs[size_t(railDouble)];
+  check(singleSeg.kind == road::CorridorKind::Rail && std::fabs(singleSeg.halfWidth - 2.35) < 1e-6 &&
+            singleSeg.trackCount == 1 && doubleSeg.trackCount == 2 && std::fabs(doubleSeg.halfWidth - 4.4) < 1e-6,
+        "rail segments carry CorridorKind::Rail with single W 2.35 m and double W 4.4 m");
+  check(singleSeg.maxGrade <= road::kRailMaxGrade + 1e-9 && doubleSeg.maxGrade <= road::kRailMaxGrade + 1e-9,
+        "rail placement clamps longitudinal grade to kRailMaxGrade (3 percent)");
+  bool gradeOk = true;
+  for (const road::RoadSegment* sg : { &singleSeg, &doubleSeg })
+    for (size_t i = 1; i < sg->sample.size(); i++)
+      if (std::fabs(sg->sample[i].h - sg->sample[i - 1].h) / std::max(1e-6, sg->ds) > 0.035) gradeOk = false;
+  check(gradeOk, "built rail profiles never exceed the 3.5 percent grade envelope");
+  bool crossingMark = false;
+  for (const road::Pad& pd : rails.pads)
+    if (road::len2(pd.c - rails.nodes[size_t(cross)].p) < 1e-9 && (pd.marks & 32u)) crossingMark = true;
+  check(crossingMark, "the level-crossing node pad is flagged for flangeway panels and warning stripes");
+  check(!rails.railLinks.empty(), "rail nodes store directed turn-link records between connected rail edges");
+  check(std::fabs(road::railTrackOffset(doubleSeg, 0) + 1.9) < 1e-6 && std::fabs(road::railTrackOffset(doubleSeg, 1) - 1.9) < 1e-6,
+        "double track offsets the two track centres by +-1.9 m");
+  // ROADV emits the rail bed with the special negative kind consumed by road.frag
+  road::clear();
+  road::network() = rails;
+  std::vector<road::Vertex> railMesh;
+  road::buildMesh(chart, 0.0, railMesh);
+  bool railBaVert = false;
+  for (const road::Vertex& v : railMesh)
+    if (v.kind < -0.5f && std::isfinite(v.halfWidth) && v.halfWidth > 2.0f) railBaVert = true;
+  check(railBaVert, "ROADV carries rail bed vertices with the negative rail kind for road.frag ballast shading");
+  road::clear();
+
+  // ---- tunnel classification, intact hill, vault support, portal cutout and tall shell ----
+  road::RoadNetwork roadTun;
+  roadTun.chart = chart;
+  roadTun.body = 0;
+  const int rtA = roadTun.addNode({ -10, 0 }, h0 - 8.5);
+  const int rtB = roadTun.addNode({ 10, 0 }, h0 - 8.5);
+  const int rtSeg = roadTun.addSegment(rtA, rtB, { -3.333, 0 }, { 3.333, 0 }, 3.5, 0.10, 1.5, 0);
+  roadTun.build();
+  const road::RoadSegment& tunSeg = roadTun.segs[size_t(rtSeg)];
+  const road::Sample& tunMid = tunSeg.sample[tunSeg.sample.size() / 2];
+  check(tunMid.mode == road::kSurfaceTunnel && static_cast<road::SpanKind>(tunMid.mode) == road::SpanKind::Tunnel,
+        "deep overburden classifies the road span as SpanKind::Tunnel");
+  const double hillH = roadTun.finalLocal(0, 0, false);
+  check(std::fabs(hillH - h0) < 0.8 && hillH > tunMid.h + 5.0,
+        "H_final leaves the natural hill intact above a tunnel instead of cutting a trench");
+  const road::SupportInfo inTunnel = roadTun.supportLocal(0, 0, h0, tunMid.h + 0.5, 0.7, false);
+  check(inTunnel.onTunnel && std::fabs(inTunnel.h - tunMid.h) < 0.05 && inTunnel.hasCeiling &&
+            std::fabs(inTunnel.ceiling - (tunMid.h + road::kRoadTunnelClearance)) < 0.05,
+        "a body inside a tunnel rides h(s) and sees the vault ceiling at 5.3 m clearance");
+  const road::SupportInfo onHill = roadTun.supportLocal(0, 0, h0, h0, 0.7, false);
+  check(!onHill.onTunnel && onHill.h > tunMid.h + 5.0,
+        "a body on the hillside above the bore is not captured by the tunnel floor");
+  // Ground -> Tunnel transition creates an arch mouth cutout mask
+  road::RoadNetwork portalNet;
+  portalNet.chart = chart;
+  portalNet.body = 0;
+  const int pn0 = portalNet.addNode({ -60, 0 }, h0);
+  const int pn1 = portalNet.addNode({ 60, 0 }, h0 - 8.5);
+  const int pseg = portalNet.addSegment(pn0, pn1, { -20, 0 }, { 20, 0 }, 3.5, 0.10, 1.5, 0);
+  portalNet.build();
+  bool anyTun = false;
+  for (const road::Sample& s : portalNet.segs[size_t(pseg)].sample) if (s.mode == road::kSurfaceTunnel) anyTun = true;
+  check(anyTun && !portalNet.portalCutouts.empty(),
+        "a Ground-to-Tunnel transition records an arch-mouth portal cutout");
+  std::vector<std::pair<int64_t, int64_t>> mouthCells;
+  check(portalNet.tunnelMouthCells(0.5, mouthCells) && !mouthCells.empty(),
+        "portal cutout masks stamp terrain opening cells only around the tunnel mouth");
+  // double-track rail needs 6.5 m overburden while a road at the same depth already tunnels
+  road::RoadNetwork railShallow;
+  railShallow.chart = chart;
+  railShallow.body = 0;
+  const int rsh0 = railShallow.addRailNode({ -2, 0 }, h0 - 6.3);
+  const int rsh1 = railShallow.addRailNode({ 2, 0 }, h0 - 6.3);
+  const int rshSeg = railShallow.addRailSegment(rsh0, rsh1, { -0.67, 0 }, { 0.67, 0 }, true, 0.03);
+  railShallow.build();
+  bool railTunnelled = false;
+  for (const road::Sample& s : railShallow.segs[size_t(rshSeg)].sample) if (s.mode == road::kSurfaceTunnel) railTunnelled = true;
+  road::RoadNetwork roadShallow;
+  roadShallow.chart = chart;
+  roadShallow.body = 0;
+  const int rshRoad0 = roadShallow.addNode({ -2, 0 }, h0 - 6.3);
+  const int rshRoad1 = roadShallow.addNode({ 2, 0 }, h0 - 6.3);
+  const int rshRoadSeg = roadShallow.addSegment(rshRoad0, rshRoad1, { -0.67, 0 }, { 0.67, 0 }, 3.5, 0.10, 1.5, 0);
+  roadShallow.build();
+  bool roadTunnelled = false;
+  for (const road::Sample& s : roadShallow.segs[size_t(rshRoadSeg)].sample) if (s.mode == road::kSurfaceTunnel) roadTunnelled = true;
+  check(!railTunnelled && roadTunnelled && road::kRailTunnelDepth > road::RoadSegment::kTunnelDepth &&
+            std::fabs(road::kTunnelHysteresis - 1.5) < 1e-9,
+        "double-track rail needs 6.5 m overburden while a road tunnels at 6.0 m, with a 1.5 m hysteresis band");
+  // tunnel side walls at |w| = W and tall vault shell in ROADV
+  road::clear();
+  road::RoadNetwork& gt = road::network();
+  gt = roadTun;
+  const road::V2 wallTry = { tunMid.x, tunMid.z + tunSeg.halfWidth + 0.6 };
+  planet::D3 clampedT, dirT = gt.chart.dir(wallTry.x, wallTry.z);
+  const bool tunClamp = road::clampToParapet(dirT, tunMid.h + 0.5, 0.7, 0.35, clampedT);
+  double tcx = 0, tcz = 0;
+  if (tunClamp) gt.chart.at(clampedT, tcx, tcz);
+  check(tunClamp && std::fabs(std::fabs(tcz - tunMid.z) - (tunSeg.halfWidth - 0.35)) < 0.06,
+        "lateral motion inside a tunnel clamps against the side wall at |w| = W");
+  std::vector<road::Vertex> tunMesh;
+  road::buildMesh(chart, 0.0, tunMesh);
+  double shellMaxY = -1e30;
+  int shellVerts = 0;
+  for (const road::Vertex& v : tunMesh) {
+    if (v.kind > 4.5f && v.kind < 5.5f) { shellMaxY = std::max(shellMaxY, double(v.y)); shellVerts++; }
+  }
+  check(shellVerts > 20 && shellMaxY >= tunMid.h + 5.0,
+        "ROADV emits an inward-facing vaulted tunnel bore reaching the 5.3 m+ clearance height");
+  road::clear();
+
+  // ---- high-speed train consist, path-following, turn links and Sapsan specs ----
+  auto straightRail = [&](road::RoadNetwork& net, road::V2 a, road::V2 b, double ha, double hb) {
+    const int no0 = net.addRailNode(a, ha);
+    const int no1 = net.addRailNode(b, hb);
+    return net.addRailSegment(no0, no1, vline(a, b, 1.0 / 3.0), vline(a, b, 2.0 / 3.0), false, 0.03);
+  };
+  road::RoadNetwork straight;
+  straight.chart = chart;
+  straight.body = 0;
+  const int trainA = straight.addRailNode({ -100, 0 }, h0);
+  const int trainB = straight.addRailNode({ 0, 0 }, h0);
+  const int trainC = straight.addRailNode({ 100, 0 }, h0);
+  const int sr0 = straight.addRailSegment(trainA, trainB, { -66.667, 0 }, { -33.333, 0 }, false, 0.03);
+  const int sr1 = straight.addRailSegment(trainB, trainC, { 33.333, 0 }, { 66.667, 0 }, false, 0.03);
+  straight.build();
+  const std::vector<road::TrainSpec> sapsan = road::sapsanConsist(3);
+  const road::TrainSpec loco = road::sapsanLocomotive(), coach = road::sapsanCoach();
+  check(loco.locomotive && loco.mass >= 80000.0 && loco.mass <= 120000.0 && coach.mass >= 35000.0 &&
+            coach.mass <= 50000.0 && loco.maxSpeed >= 80.0 && loco.rollingResistance >= 0.002 &&
+            loco.rollingResistance <= 0.004 && coach.rollingResistance <= 0.004,
+        "Sapsan locomotive/coach specs use realistic masses, rolling resistance and 300+ km/h speed capability");
+  road::TrainSystem trains;
+  check(trains.adhesion >= 0.25 && trains.adhesion <= 0.35 && sapsan.size() == 4,
+        "wheel-rail adhesion is capped in the 0.25-0.35 band and the Sapsan consist chains a locomotive and coaches");
+  const int tid = trains.addConsist(straight, sapsan, sr0, 0, 88.0, 1, 70.0);
+  check(tid >= 0 && trains.trains.size() == 1 && trains.trains[0].cars.size() == 4,
+        "a Sapsan consist spawns on the rail graph with two bogies per carriage");
+  road::Train& trn = trains.trains[0];
+  const double arc0 = trn.cars[0].pathArc;
+  check(std::fabs((arc0 - trn.cars[1].pathArc) -
+                      (0.5 * trn.cars[0].spec.carLength + trn.cars[0].spec.couplerGap + 0.5 * trn.cars[1].spec.carLength)) < 0.02 &&
+            trn.cars[0].pathArc > trn.cars[1].pathArc && trn.cars[1].pathArc > trn.cars[2].pathArc,
+        "coupled carriages chain along arc length s_k = s_0 - k * (carLength + couplerGap)");
+  const double bodyMidX = 0.5 * (trn.cars[0].front.x + trn.cars[0].rear.x);
+  check(trn.cars[0].front.state == road::TrainMotion::OnTrack && trn.cars[0].rear.state == road::TrainMotion::OnTrack &&
+            std::fabs(trn.cars[0].x - bodyMidX) < 0.05 && trn.cars[0].front.seg == sr0 &&
+            trn.cars[0].front.trackIndex == 0 && trn.cars[0].front.direction == 1,
+        "each bogie is tracked by (segmentId, trackIndex, s, direction) and the body sits at its bogie midpoint");
+  trains.setThrottle(tid, 0.6);
+  trains.step(straight, 1.0, 1.0);
+  check(trn.cars[0].pathArc > arc0 + 60.0 && trn.cars[0].front.seg == sr1 && trn.cars[0].front.state == road::TrainMotion::OnTrack &&
+            trn.cars[0].rear.state == road::TrainMotion::OnTrack,
+        "the train advances at high speed across a rail node through the stored turn links without jitter or derailment");
+  const int brokenBefore = trn.lengthBrokenCouplers;
+  check(brokenBefore == 0, "straight high-speed running keeps all couplers intact");
+
+  // ---- grade gravity: heavy train accelerates downhill ----
+  road::RoadNetwork slope;
+  slope.chart = chart;
+  slope.body = 0;
+  const int slSeg = straightRail(slope, { -10, 0 }, { 10, 0 }, h0 + 0.3, h0 - 0.3);
+  slope.build();
+  road::TrainSystem slopeSys;
+  const int slTrain = slopeSys.addConsist(slope, { road::sapsanLocomotive() }, slSeg, 0, 10.0, 1, 0.0);
+  check(slTrain >= 0, "the gravity test train spawns on the sloped rail");
+  if (slTrain >= 0) {
+    slopeSys.step(slope, 0.5, 1.0);
+    check(slopeSys.trains[0].cars[0].speed > 0.05,
+          "grade gravity (-g * dh/ds) accelerates the train downhill with no throttle");
+  }
+
+  // ---- Nadal flange climb: high speed on a tight curve derails, low speed stays on track ----
+  const double R = 200.0, kArc = 0.5522847498 * R;
+  road::RoadNetwork curve;
+  curve.chart = chart;
+  curve.body = 0;
+  const int cA = curve.addRailNode({ 100, -100 }, h0);
+  const int cB = curve.addRailNode({ -100, 100 }, h0);
+  const int cSeg = curve.addRailSegment(cA, cB, { 100, -100 + kArc }, { -100 + kArc, 100 }, false, 0.03);
+  curve.build();
+  check(cSeg >= 0, "a 200 m radius curve passes the minimum rail radius check");
+  road::TrainSystem fastSys;
+  const int fastId = fastSys.addConsist(curve, { road::sapsanLocomotive() }, cSeg, 0, 120.0, 1, 75.0);
+  check(fastId >= 0, "fast train spawns on the curved rail");
+  if (fastId >= 0) {
+    fastSys.step(curve, 0.2, 1.0);
+    const road::TrainBogie& fb = fastSys.trains[0].cars[0].front;
+    check(fb.state == road::TrainMotion::Derailed, "Nadal ratio L/V above mu_climb detaches the bogie from the rails");
+    check(std::hypot(fb.vx, fb.vz) > 5.0 && std::fabs(fb.yawRate) > 1e-4 &&
+              !fastSys.scrapes.empty() && fastSys.trains[0].cars[0].bodyFree,
+          "derailment seeds the free body with v*tangent, v*kappa yaw rate, a lateral kick and a ballast scrape mark");
+  }
+  road::TrainSystem slowSys;
+  const int slowId = slowSys.addConsist(curve, { road::sapsanLocomotive() }, cSeg, 0, 120.0, 1, 20.0);
+  if (slowId >= 0) {
+    slowSys.step(curve, 0.3, 1.0);
+    check(slowSys.trains[0].cars[0].front.state == road::TrainMotion::OnTrack &&
+              slowSys.trains[0].cars[0].rear.state == road::TrainMotion::OnTrack,
+          "the same curve at low speed stays inside the flange-climb limit");
+  }
+
+  // ---- two-stage bogie detachment, breakable coupler, anisotropic derailed friction ----
+  road::RoadNetwork longRail;
+  longRail.chart = chart;
+  longRail.body = 0;
+  const int lrA = longRail.addRailNode({ -100, 0 }, h0);
+  const int lrB = longRail.addRailNode({ 0, 0 }, h0);
+  const int lrC = longRail.addRailNode({ 100, 0 }, h0);
+  const int lr0 = longRail.addRailSegment(lrA, lrB, { -66.667, 0 }, { -33.333, 0 }, false, 0.03);
+  (void)longRail.addRailSegment(lrB, lrC, { 33.333, 0 }, { 66.667, 0 }, false, 0.03);
+  longRail.build();
+  road::TrainSystem couplerSys;
+  const int cid = couplerSys.addConsist(longRail, road::sapsanConsist(2), lr0, 0, 80.0, 1, 30.0);
+  check(cid >= 0, "coupler test consist spawns");
+  if (cid >= 0) {
+    road::Train& ct = couplerSys.trains[0];
+    couplerSys.applyBogieImpulse(cid, 0, true, couplerSys.flangeImpulseYield * 2.0, 45.0);
+    check(ct.cars[0].front.state == road::TrainMotion::Derailed && ct.cars[0].rear.state == road::TrainMotion::OnTrack &&
+              ct.cars[0].bodyFree,
+          "an external impulse detaches the front bogie while the rear bogie stays guided on the steel rails");
+    couplerSys.step(longRail, 0.8, 1.0);
+    check(ct.lengthBrokenCouplers >= 1 && !ct.cars[0].coupledNext && !ct.cars[1].coupledPrev && ct.cars[1].handBrake,
+          "yaw twist past the drawgear limit snaps the coupler and leaves trailing cars on emergency brake drag");
+  }
+  road::TrainSystem frictionSys;
+  const int fid = frictionSys.addConsist(longRail, { road::sapsanLocomotive() }, lr0, 0, 80.0, 1, 15.0);
+  if (fid >= 0) {
+    road::Train& ft = frictionSys.trains[0];
+    frictionSys.applyBogieImpulse(fid, 0, true, frictionSys.flangeImpulseYield * 2.0, 10.0);
+    frictionSys.applyBogieImpulse(fid, 0, false, frictionSys.flangeImpulseYield * 2.0, 10.0);
+    frictionSys.step(longRail, 1.0, 1.0);
+    const road::TrainBogie& db = ft.cars[0].front;
+    const double vLong = db.vx * db.derailTx + db.vz * db.derailTz;
+    const double vLat = db.vx * (-db.derailTz) + db.vz * db.derailTx;
+    check(db.state == road::TrainMotion::Derailed && std::fabs(vLong) > 5.0 &&
+              std::fabs(vLat) < 0.35 * std::fabs(vLong),
+          "derailed bogies lose lateral velocity quickly to ballast ploughing but keep longitudinal sliding momentum");
+  }
+  // blast impulse and loading-gauge / damaged-span structural triggers
+  road::TrainSystem blastSys;
+  const int blankId = blastSys.addConsist(longRail, { road::sapsanLocomotive() }, lr0, 0, 80.0, 1, 20.0);
+  if (blankId >= 0) {
+    blastSys.applyBlast(blankId, blastSys.flangeImpulseYield * 1.5, 0.0);
+    check(blastSys.trains[0].cars[0].front.state == road::TrainMotion::Derailed &&
+              blastSys.trains[0].cars[0].rear.state == road::TrainMotion::Derailed,
+          "a blast impulse above the flange yield threshold derails bogies immediately");
+  }
+  road::RoadNetwork obstacleRail;
+  obstacleRail.chart = chart;
+  obstacleRail.body = 0;
+  const int obA = obstacleRail.addRailNode({ -100, 0 }, h0);
+  const int obB = obstacleRail.addRailNode({ 0, 0 }, h0);
+  const int obC = obstacleRail.addRailNode({ 100, 0 }, h0);
+  const int ob0 = obstacleRail.addRailSegment(obA, obB, { -66.667, 0 }, { -33.333, 0 }, false, 0.03);
+  (void)obstacleRail.addRailSegment(obB, obC, { 33.333, 0 }, { 66.667, 0 }, false, 0.03);
+  obstacleRail.build();
+  road::TrainSystem obstacleSys;
+  const int oid = obstacleSys.addConsist(obstacleRail, { road::sapsanLocomotive() }, ob0, 0, 40.0, 1, 20.0);
+  if (oid >= 0) {
+    const road::RoadSegment& os = obstacleRail.segs[size_t(ob0)];
+    const road::Sample& os60 = os.sample[size_t(std::llround(60.0 / os.ds))];
+    obstacleSys.obstacles.push_back({ os60.x, os60.z, 0.5, os60.h - 0.5, os60.h + 2.0 });
+    obstacleSys.step(obstacleRail, 1.2, 1.0);
+    check(obstacleSys.trains[0].cars[0].front.state == road::TrainMotion::Derailed,
+          "a rigid body inside the 1.6 m x 4.2 m loading gauge derails the train");
+  }
+  obstacleRail.damageSpan(ob0, 70.0, 90.0);
+  road::TrainSystem damagedSys;
+  const int did = damagedSys.addConsist(obstacleRail, { road::sapsanLocomotive() }, ob0, 0, 40.0, 1, 20.0);
+  if (did >= 0) {
+    damagedSys.step(obstacleRail, 2.0, 1.0);
+    check(damagedSys.trains[0].cars[0].front.state == road::TrainMotion::Derailed,
+          "a damaged or cut span ahead detaches the bogie instead of letting it ride missing track");
+  }
+
+  // ---- in-game rail placement helpers + Sapsan spawn on placed rail ----
+  road::RoadNetwork placeNet;
+  placeNet.chart = chart;
+  placeNet.body = 0;
+  const road::V2 ra{ -120, 60 }, rb{ 20, 60 }, rc{ 20, 160 };
+  const int roadAtStart = placeNet.addNode(ra, terrain(ra.x, ra.z));  // road node at the same spot must not be snapped
+  const int placedRail = placeNet.placeRailSegment(ra, rb, false, road::kRailMaxGrade, 1.5, terrain(ra.x, ra.z),
+                                                   terrain(rb.x, rb.z), nullptr, true);
+  check(placedRail >= 0 && placeNet.segs[size_t(placedRail)].kind == road::CorridorKind::Rail &&
+            placeNet.segs[size_t(placedRail)].trackCount == 1 &&
+            placeNet.nodes[size_t(placeNet.segs[size_t(placedRail)].node0)].kind == road::CorridorKind::Rail &&
+            placeNet.segs[size_t(placedRail)].node0 != roadAtStart,
+        "rail placement creates rail nodes, keeps single track and does not snap to a road node");
+  if (placedRail >= 0) {
+    const bool doubled = placeNet.setRailDoubleTrack(placedRail, true);
+    check(doubled && placeNet.segs[size_t(placedRail)].trackCount == 2 &&
+              std::fabs(placeNet.segs[size_t(placedRail)].halfWidth - 4.4) < 1e-6,
+          "rail upgrade toggles a segment between single and double track");
+    const int curvedRail = placeNet.placeRailCurved(rb, road::V2{ 25, 110 }, rc, false, road::kRailMaxGrade, 1.5,
+                                                    terrain(rb.x, rb.z), terrain(rc.x, rc.z), nullptr);
+    check(curvedRail >= 0 && placeNet.segs[size_t(curvedRail)].kind == road::CorridorKind::Rail,
+          "curved rail placement adds a rail segment that joins the existing rail node");
+    road::TrainSystem spawnSys;
+    const int sid = spawnSys.addConsist(placeNet, road::sapsanConsist(4), placedRail, 0, 129.0, 1, 0.0);
+    check(sid >= 0 && spawnSys.trains[0].cars.size() == 5,
+          "a full four-coach Sapsan consist spawns on a placed rail segment");
+  }
+
+  // ---- subway profile, deep bores, station caverns, platform support and mesh lights ----
+  {
+    road::RoadNetwork subNet;
+    subNet.chart = chart;
+    subNet.body = 0;
+    const double hA = terrain(-100, 120) - 12.0, hB = terrain(100, 120) - 12.0;
+    const int sn0 = subNet.addRailNode({ -100, 120 }, hA, road::RailProfile::Subway, true, -12.0);
+    const int sn1 = subNet.addRailNode({ 100, 120 }, hB, road::RailProfile::Subway, false, -12.0);
+    const int subSeg = subNet.addRailSegment(sn0, sn1, { -33.333, 120 }, { 33.333, 120 }, false,
+                                             road::kSubwayMaxGrade, false, road::RailProfile::Subway, false);
+    subNet.build();
+    check(subSeg >= 0 && std::fabs(subNet.nodes[size_t(sn0)].elevationOffset + 12.0) < 0.05,
+          "subway RailProfile places a deep rail segment with a stored negative node elevationOffset");
+    if (subSeg >= 0) {
+      const road::RoadSegment& ssg = subNet.segs[size_t(subSeg)];
+      const road::Sample& smid = ssg.sample[ssg.sample.size() / 2];
+      const road::Sample& ssta = ssg.sample[std::min(20, int(ssg.sample.size()) - 1)];
+      bool allTunnel = true;
+      for (const road::Sample& s : ssg.sample) if (s.mode != road::kSurfaceTunnel) allTunnel = false;
+      check(allTunnel && ssg.railProfile == road::RailProfile::Subway,
+            "a deep subway segment is entirely kSurfaceTunnel with RailProfile::Subway");
+      check(ssg.subwayStation && std::fabs(ssg.platformHalfWidth - (ssg.halfWidth + road::kSubwayPlatformWidth)) < 1e-6 &&
+                std::fabs(ssg.platformS1 - road::kSubwayPlatformLength) < 1.0,
+            "a subterranean StationNode expands the rail into a platform cavern (half width + 3.4 m per side)");
+      check(std::fabs(subNet.finalLocal(0, 120, false) - terrain(0, 120)) < 0.8 && smid.h < smid.terrain - 10.0,
+            "the terrain surface stays intact above the subway bore (no accidental pits)");
+      const double platH = subNet.supportLocal(-80, 124, terrain(-80, 124), ssta.h + road::kSubwayPlatformHeight, 0.7, false).h;
+      check(std::fabs(platH - (ssta.h + road::kSubwayPlatformHeight)) < 0.05,
+            "a walking body on the station platform rides the deck 1.05 m above the rail head");
+      const road::SupportInfo inSub = subNet.supportLocal(0, 120, terrain(0, 120), smid.h + 0.5, 0.7, false);
+      check(inSub.onTunnel && std::fabs(inSub.h - smid.h) < 0.05 && inSub.hasCeiling &&
+                std::fabs(inSub.ceiling - (smid.h + road::kSubwayBoreCenter + road::kSubwayBoreRadius)) < 0.05,
+            "a body inside the subway bore rides h(s) with the circular crown ceiling, not the terrain overhead");
+      const double solid = subNet.solidBelowLocal(0, 120, smid.h + 0.5);
+      check(std::fabs(solid - smid.h) < 0.05,
+            "solidBelowLocal accepts the kSurfaceTunnel floor when bodyY is inside [h(s)-0.5, h(s)+boreHeight]");
+      double bx = 0, bz = 123.0, cy = smid.h + road::kSubwayBoreCenter, nx = 0, nz = 0, ny = 0, push = 0;
+      const bool clamped = subNet.clampToSubwayBore(bx, bz, cy, 0.8, 1.8, nx, nz, ny, push);
+      const double radial = std::hypot(bz - 120.0, cy - (smid.h + road::kSubwayBoreCenter));
+      check(clamped && radial <= road::kSubwayBoreRadius - 0.8 + 1e-5,
+            "the subway bore clamp pushes a derailed body radially inward against the tube radius");
+      bool shaftCut = false;
+      for (const road::PortalCutout& pc : subNet.portalCutouts) if (pc.shaft) shaftCut = true;
+      check(shaftCut, "a deep station node records an angled stair/escalator shaft opening in the portal cutout mask");
+      road::clear();
+      road::network() = subNet;
+      std::vector<road::Vertex> subMesh;
+      road::buildMesh(chart, 0.0, subMesh);
+      bool hasLiner = false, hasPlatform = false, hasLight = false, hasSubRail = false;
+      for (const road::Vertex& v : subMesh) {
+        if (std::fabs(v.kind - 30.f) < 0.5f) hasLiner = true;
+        if (std::fabs(v.kind - 31.f) < 0.5f) hasPlatform = true;
+        if (std::fabs(v.kind - 32.f) < 0.5f) hasLight = true;
+        if (v.kind < -2.5f) hasSubRail = true;
+      }
+      check(hasLiner && hasPlatform && hasLight && hasSubRail,
+            "ROADV emits subway bore liner, platform decks, emissive strip lights and subway rail bed vertices");
+      road::clear();
+    }
+    // tighter subway curve radius: ~100 m arc accepted by Subway, rejected by Mainline
+    road::RoadNetwork curveNet;
+    curveNet.chart = chart;
+    curveNet.body = 0;
+    const road::V2 c0{ 400, 400 }, c3{ 500, 500 };
+    const int cn0 = curveNet.addRailNode(c0, terrain(c0.x, c0.z), road::RailProfile::Subway);
+    const int cn1 = curveNet.addRailNode(c3, terrain(c3.x, c3.z), road::RailProfile::Subway);
+    const int mainCurve = curveNet.addRailSegment(cn0, cn1, { 455.23, 400 }, { 500, 444.77 }, false,
+                                                  road::kRailMaxGrade, false, road::RailProfile::Mainline);
+    const int subCurve = curveNet.addRailSegment(cn0, cn1, { 455.23, 400 }, { 500, 444.77 }, false,
+                                                 road::kSubwayMaxGrade, false, road::RailProfile::Subway);
+    check(mainCurve < 0 && subCurve >= 0 && curveNet.segs[size_t(subCurve)].maxGrade <= road::kSubwayMaxGrade + 1e-9,
+          "Subway accepts a ~100 m radius curve that Mainline rejects and clamps grade to 4.5 percent");
+    // subway portal ramp: surface fill opens into a bore and records a portal cutout
+    road::RoadNetwork rampNet;
+    rampNet.chart = chart;
+    rampNet.body = 0;
+    const road::V2 r0{ -150, -200 }, r1{ 150, -200 };
+    const double rh0 = terrain(r0.x, r0.z), rh1 = terrain(r1.x, r1.z) - 10.0;
+    const int rn0 = rampNet.addRailNode(r0, rh0, road::RailProfile::Subway, false, 0.0);
+    const int rn1 = rampNet.addRailNode(r1, rh1, road::RailProfile::Subway, false, rh1 - terrain(r1.x, r1.z));
+    const int rampSeg = rampNet.addRailSegment(rn0, rn1, { -50, -200 }, { 50, -200 }, false,
+                                               road::kSubwayMaxGrade, false, road::RailProfile::Subway, false);
+    rampNet.build();
+    bool anyFill = false, anyBore = false;
+    if (rampSeg >= 0) {
+      for (const road::Sample& s : rampNet.segs[size_t(rampSeg)].sample) {
+        if (s.mode == road::kSurfaceFill) anyFill = true;
+        if (s.mode == road::kSurfaceTunnel) anyBore = true;
+      }
+    }
+    check(rampSeg >= 0 && anyFill && anyBore && !rampNet.portalCutouts.empty(),
+          "a subway portal ramp surfaces through a fill transition and records a portal cutout mouth");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1837,6 +2835,8 @@ int main() {
   testVehicleCoreFixes();
   testKinematicAlongLane();
   testRoadTier1LaneFollower();
+  testElevatedRoadBridges();
+  testPillarsRailTunnelsAndTrains();
   testSteeringRateAckermannAndSpeedSensitivity();
   testGripRollingResistanceAndBrakeClamp();
   testDrivetrainReverseAndAutomaticHysteresis();
@@ -1862,6 +2862,8 @@ int main() {
   testCaveCrawlPassages();
   testGlobalWindAndWeatherEvents();
   testClayDepositsAndProspecting();
+  testHomesteadMasonryMaterials();
+  testSnowTracks();
   std::printf("vehicle_tests: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -885,10 +885,13 @@ static bool curioCabinUse(Game& G, bool doIt, std::string& words) {
   return true;
 }
 
+static bool curioGravelUse(Game& G, bool doIt, std::string& words);
+
 // Dig clay where the continuous clay deposit field has a shallow seam. The legacy river/swamp dig stays as fallback.
 static bool curioClayUse(Game& G, bool doIt, std::string& words) {
   using S = Survival;
   S& s = *G.surv;
+  if (curioGravelUse(G, doIt, words)) return true;
   if (G.pitch >= -0.6f) return false;
   const Vec3 e = G.eye, d = G.fwd();
   Vec3 hit{};
@@ -933,6 +936,908 @@ static bool curioClayUse(Game& G, bool doIt, std::string& words) {
   }
   return true;
 }
+// ---- Brick making: items lie in piles on the ground; B combines a matching pile into a brick ----
+// The 0.5 m bricks cure in the weather. E picks up a cured brick and keeps it; Q puts the chosen
+// carried item (or a stored brick) back on the ground.
+
+enum class SurvRaw : uint8_t {
+  Clay = 0,
+  Sand,
+  Fibre,
+  LimestonePowder,
+  Gravel,
+  Count = 5
+};
+static constexpr int kSurvRawCount = int(SurvRaw::Count);
+static constexpr int kSurvBrickRecipes = 3;
+
+struct SurvBrickRecipe {
+  sandbox::homestead::WallMaterialKind kind;
+  int need[kSurvRawCount];
+  int water;
+  float mixRatio;
+  const char* name;
+};
+
+static const SurvBrickRecipe& survBrickRecipe(int i) {
+  static const SurvBrickRecipe R[kSurvBrickRecipes] = {
+      { sandbox::homestead::WallMaterialKind::Adobe, { 1, 1, 1, 0, 0 }, 0, 0.20f, "Adobe brick" },
+      { sandbox::homestead::WallMaterialKind::Hempcrete, { 0, 0, 1, 1, 0 }, 1, 0.0f, "Hempcrete brick" },
+      { sandbox::homestead::WallMaterialKind::Concrete, { 1, 2, 0, 2, 3 }, 0, 0.60f, "Concrete brick" },
+  };
+  return R[std::clamp(i, 0, kSurvBrickRecipes - 1)];
+}
+
+struct SurvPile {
+  uint64_t id = 0, chart = 0, seed = 0;
+  Vec3 pos{};  // chart-local base centre on the ground
+  int count[kSurvRawCount] = {};
+  int water = 0;
+};
+
+struct SurvBrick {
+  uint64_t id = 0, chart = 0, seed = 0;
+  Vec3 pos{};  // chart-local base centre on the ground
+  sandbox::homestead::Brick brick{};
+};
+
+struct SurvLimestone {
+  uint64_t key = 0, chart = 0, seed = 0;
+  Vec3 pos{};
+  float size = 1.0f, turn = 0.0f;
+  int left = 0;
+  sandbox::homestead::LimestoneKind kind = sandbox::homestead::LimestoneKind::ShelfGrainstone;
+};
+
+struct SurvClayState {
+  std::vector<SurvPile> piles;
+  std::vector<SurvBrick> bricks;
+  std::vector<SurvLimestone> lime;
+  std::vector<sandbox::homestead::Brick> stored;  // cured bricks taken up with E
+  std::unordered_map<uint64_t, int> limeUsed;     // pieces broken from an outcrop, by key
+  int powder = 0, gravel = 0;
+  int sel = 0;  // 0..4 raw item, 5..7 brick kind
+  uint64_t nextId = 1;
+  uint64_t seed = ~uint64_t(0);
+  double lastLived = -1.0;
+  bool tookQ = false;
+  uint64_t limeChart = 0, limeSeed = ~uint64_t(0);
+  float limeX = 1e9f, limeZ = 1e9f;
+};
+SurvClayState gSurvClay;
+
+static const char* survRawName(int r) {
+  switch (SurvRaw(std::clamp(r, 0, kSurvRawCount - 1))) {
+    case SurvRaw::Clay: return "Clay";
+    case SurvRaw::Sand: return "Sand";
+    case SurvRaw::Fibre: return "Fibre";
+    case SurvRaw::LimestonePowder: return "Limestone powder";
+    case SurvRaw::Gravel: return "Gravel";
+    default: return "Clay";
+  }
+}
+
+static const char* survBrickKindTitle(sandbox::homestead::WallMaterialKind kind) {
+  switch (kind) {
+    case sandbox::homestead::WallMaterialKind::Adobe: return "Adobe brick";
+    case sandbox::homestead::WallMaterialKind::Hempcrete: return "Hempcrete brick";
+    case sandbox::homestead::WallMaterialKind::Concrete: return "Concrete brick";
+    default: return "Brick";
+  }
+}
+
+static int survSelCount() { return kSurvRawCount + kSurvBrickRecipes; }
+
+static int survRawStock(const Game& G, int r) {
+  using S = Survival;
+  const S& s = *G.surv;
+  if (s.creative) return 999;
+  switch (SurvRaw(std::clamp(r, 0, kSurvRawCount - 1))) {
+    case SurvRaw::Clay: return s.have[S::CLAY];
+    case SurvRaw::Sand: return s.have[S::SAND];
+    case SurvRaw::Fibre: return s.have[S::FIBRE];
+    case SurvRaw::LimestonePowder: return gSurvClay.powder;
+    case SurvRaw::Gravel: return gSurvClay.gravel;
+    default: return 0;
+  }
+}
+
+static bool survRawTake(Game& G, int r, int n) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (s.creative) return true;
+  if (survRawStock(G, r) < n) return false;
+  switch (SurvRaw(std::clamp(r, 0, kSurvRawCount - 1))) {
+    case SurvRaw::Clay: s.have[S::CLAY] -= n; break;
+    case SurvRaw::Sand: s.have[S::SAND] -= n; break;
+    case SurvRaw::Fibre: s.have[S::FIBRE] -= n; break;
+    case SurvRaw::LimestonePowder: gSurvClay.powder -= n; break;
+    case SurvRaw::Gravel: gSurvClay.gravel -= n; break;
+    default: break;
+  }
+  return true;
+}
+
+static int survStoredCount(sandbox::homestead::WallMaterialKind kind) {
+  int n = 0;
+  for (const sandbox::homestead::Brick& b : gSurvClay.stored)
+    if (b.material.kind == kind) n++;
+  return n;
+}
+
+static int survSelStock(const Game& G, int sel) {
+  if (G.surv->creative) return 999;
+  if (sel < kSurvRawCount) return survRawStock(G, sel);
+  return survStoredCount(survBrickRecipe(sel - kSurvRawCount).kind);
+}
+
+static std::string survSelLabel(int sel) {
+  if (sel < kSurvRawCount) return survRawName(sel);
+  return survBrickRecipe(sel - kSurvRawCount).name;
+}
+
+static bool survPileEmpty(const SurvPile& p) {
+  if (p.water > 0) return false;
+  for (int r = 0; r < kSurvRawCount; r++)
+    if (p.count[r] > 0) return false;
+  return true;
+}
+
+static std::string survPileContents(const SurvPile& p) {
+  std::string out;
+  for (int r = 0; r < kSurvRawCount; r++) {
+    if (!p.count[r]) continue;
+    if (!out.empty()) out += ", ";
+    out += std::to_string(p.count[r]) + " " + survRawName(r);
+  }
+  if (p.water > 0) {
+    if (!out.empty()) out += ", ";
+    out += std::to_string(p.water) + " Water";
+  }
+  if (out.empty()) out = "empty";
+  return out;
+}
+
+static int survPileNear(const Game& G, float maxDist) {
+  int best = -1;
+  float bestD = maxDist;
+  for (int i = 0; i < (int)gSurvClay.piles.size(); i++) {
+    const SurvPile& p = gSurvClay.piles[i];
+    if (p.chart != G.W.chart.id || p.seed != planet::worldSeed) continue;
+    if (std::fabs(p.pos.y - G.eye.y) > 2.9f) continue;
+    const float d = std::hypot(p.pos.x - G.eye.x, p.pos.z - G.eye.z);
+    if (d > bestD) continue;
+    bestD = d;
+    best = i;
+  }
+  return best;
+}
+
+static bool survPileHasRecipe(const SurvPile& p, int recipe) {
+  const SurvBrickRecipe& r = survBrickRecipe(recipe);
+  if (p.water < r.water) return false;
+  for (int i = 0; i < kSurvRawCount; i++)
+    if (p.count[i] < r.need[i]) return false;
+  return true;
+}
+
+static void survPileConsume(SurvPile& p, int recipe) {
+  const SurvBrickRecipe& r = survBrickRecipe(recipe);
+  p.water = std::max(0, p.water - r.water);
+  for (int i = 0; i < kSurvRawCount; i++) p.count[i] = std::max(0, p.count[i] - r.need[i]);
+}
+
+static bool survPileMissing(const SurvPile& p, int recipe, std::string& why) {
+  const SurvBrickRecipe& r = survBrickRecipe(recipe);
+  why.clear();
+  for (int i = 0; i < kSurvRawCount; i++) {
+    const int d = r.need[i] - p.count[i];
+    if (d <= 0) continue;
+    if (!why.empty()) why += ", ";
+    why += std::to_string(d) + " " + survRawName(i);
+  }
+  if (p.water < r.water) {
+    if (!why.empty()) why += ", ";
+    why += "water (pour from a vessel)";
+  }
+  return why.empty();
+}
+
+static bool survClayGroundAt(const Game& G, Vec3& at) {
+  if (G.pitch > -0.15f || G.surv->inCave) return false;
+  const Vec3 e = G.eye, d = G.fwd();
+  for (float t = 0.7f; t < 2.6f; t += 0.12f) {
+    const Vec3 p = Game::add(e, d, t);
+    const float g = G.groundAt(p.x, p.z);
+    if (p.y <= g + 0.02f) {
+      at = { p.x, g + 0.004f, p.z };
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool survDropGroundAt(const Game& G, Vec3& at) {
+  if (survClayGroundAt(G, at)) return true;
+  if (G.surv->inCave) return false;
+  const Vec3 f = G.fwd();
+  const float l = std::hypot(f.x, f.z);
+  if (l < 1e-4f) return false;
+  const float x = G.eye.x + f.x / l * 1.15f, z = G.eye.z + f.z / l * 1.15f;
+  at = { x, G.groundAt(x, z) + 0.004f, z };
+  return true;
+}
+
+static void survPlaceRawAt(Game& G, int raw, const Vec3& at) {
+  int near_ = -1;
+  float best = 1.0f;
+  for (int i = 0; i < (int)gSurvClay.piles.size(); i++) {
+    const SurvPile& p = gSurvClay.piles[i];
+    if (p.chart != G.W.chart.id || p.seed != planet::worldSeed) continue;
+    if (std::fabs(p.pos.y - at.y) > 1.2f) continue;
+    const float d = std::hypot(p.pos.x - at.x, p.pos.z - at.z);
+    if (d < best) best = d, near_ = i;
+  }
+  if (near_ < 0) {
+    SurvPile p;
+    p.id = gSurvClay.nextId++;
+    p.chart = G.W.chart.id;
+    p.seed = planet::worldSeed;
+    p.pos = at;
+    gSurvClay.piles.push_back(p);
+    near_ = (int)gSurvClay.piles.size() - 1;
+  }
+  gSurvClay.piles[near_].count[raw]++;
+  G.sound.thud = 0.2f * G.loud();
+}
+
+static bool survPlaceStoredBrickAt(Game& G, int recipe, const Vec3& at) {
+  using S = Survival;
+  S& s = *G.surv;
+  const SurvBrickRecipe& r = survBrickRecipe(recipe);
+  sandbox::homestead::Brick b;
+  if (!s.creative) {
+    int pick = -1;
+    for (int i = 0; i < (int)gSurvClay.stored.size(); i++)
+      if (gSurvClay.stored[i].material.kind == r.kind) {
+        pick = i;
+        break;
+      }
+    if (pick < 0) return false;
+    b = gSurvClay.stored[pick];
+    gSurvClay.stored.erase(gSurvClay.stored.begin() + pick);
+  } else {
+    b = sandbox::homestead::make_brick(r.kind, r.mixRatio, 0.03f, 1.0f);
+  }
+  SurvBrick sb;
+  sb.id = gSurvClay.nextId++;
+  sb.chart = G.W.chart.id;
+  sb.seed = planet::worldSeed;
+  sb.pos = at;
+  sb.brick = b;
+  gSurvClay.bricks.push_back(sb);
+  G.sound.thud = 0.25f * G.loud();
+  return true;
+}
+
+static void survTellSel(Game& G) {
+  const std::string msg =
+      std::string("Place: ") + survSelLabel(gSurvClay.sel) + " (" + std::to_string(survSelStock(G, gSurvClay.sel)) + ")";
+  G.tell(msg.c_str(), 2.f);
+}
+
+static void survPlaceSelected(Game& G) {
+  Vec3 at{};
+  if (!survDropGroundAt(G, at)) return;
+  if (gSurvClay.sel < kSurvRawCount) {
+    const int raw = gSurvClay.sel;
+    if (survSelStock(G, gSurvClay.sel) <= 0) {
+      const std::string msg = std::string("You have no ") + survRawName(raw) + ".";
+      G.tell(msg.c_str(), 1.8f);
+      return;
+    }
+    if (survRawTake(G, raw, 1)) survPlaceRawAt(G, raw, at);
+    return;
+  }
+  const int recipe = gSurvClay.sel - kSurvRawCount;
+  if (survSelStock(G, gSurvClay.sel) <= 0) {
+    const std::string msg = std::string("You have no cured ") + survBrickRecipe(recipe).name + ".";
+    G.tell(msg.c_str(), 2.f);
+    return;
+  }
+  survPlaceStoredBrickAt(G, recipe, at);
+}
+
+// B combines the nearest pile when it holds a full recipe. Creative mode makes a brick for nothing.
+static bool curioCombinePiles(Game& G) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (s.inCave || menuOpen || editing) return false;
+  const int at = survPileNear(G, 3.2f);
+  if (at < 0) return false;
+  SurvPile& p = gSurvClay.piles[at];
+  int pick = -1;
+  for (int i = 0; i < kSurvBrickRecipes; i++)
+    if (survPileHasRecipe(p, i)) {
+      pick = i;
+      break;
+    }
+  if (pick < 0) {
+    if (s.creative) {
+      pick = gSurvClay.sel >= kSurvRawCount ? gSurvClay.sel - kSurvRawCount : 0;
+    } else {
+      std::string why, bestWhy;
+      int best = 0;
+      size_t bestLen = (size_t)-1;
+      for (int i = 0; i < kSurvBrickRecipes; i++) {
+        survPileMissing(p, i, why);
+        if (why.size() < bestLen) bestLen = why.size(), best = i, bestWhy = why;
+      }
+      const std::string msg = std::string("Not enough for a ") + survBrickRecipe(best).name + ". Need " + bestWhy + ".";
+      G.tell(msg.c_str(), 3.f);
+      return true;
+    }
+  }
+  const SurvBrickRecipe& r = survBrickRecipe(pick);
+  const Vec3 base = p.pos;
+  if (!s.creative) survPileConsume(p, pick);
+  const bool empty = survPileEmpty(p);
+  SurvBrick sb;
+  sb.id = gSurvClay.nextId++;
+  sb.chart = G.W.chart.id;
+  sb.seed = planet::worldSeed;
+  const float a = float((sb.id * 2654435761u) % 628u) / 100.f;
+  const float rad = 0.14f + 0.06f * float(sb.id % 3u);
+  sb.pos = { base.x + std::cos(a) * rad, base.y, base.z + std::sin(a) * rad };
+  sb.pos.y = G.groundAt(sb.pos.x, sb.pos.z) + 0.004f;
+  sb.brick = sandbox::homestead::make_brick(r.kind, r.mixRatio, 0.65f, 0.0f);
+  gSurvClay.bricks.push_back(sb);
+  if (!s.creative && empty) gSurvClay.piles.erase(gSurvClay.piles.begin() + at);
+  G.sound.thud = 0.45f * G.loud();
+  G.jerk(0.02f);
+  const std::string msg = std::string("You make a 0.5 m ") + sandbox::homestead::wall_material_name(r.kind) +
+                          " brick. Leave it to cure.";
+  G.tell(msg.c_str(), 3.f);
+  return true;
+}
+
+// Q places the chosen item on the floor; R chooses what Q places (with an empty hand).
+static void curioClayControls(Game& G, float dt, const Input& mine) {
+  using S = Survival;
+  S& s = *G.surv;
+  (void)dt;
+  gSurvClay.tookQ = false;
+  const bool live = !menuOpen && !editing && !G.cine && !s.inCave;
+  if (!live || s.building >= 0 || s.making >= 0 || s.hand >= 0) return;
+  if (mine.hit['R']) {
+    gSurvClay.sel = (gSurvClay.sel + 1) % survSelCount();
+    survTellSel(G);
+    return;
+  }
+  if (mine.hit['Q']) {
+    survPlaceSelected(G);
+    gSurvClay.tookQ = true;
+  }
+}
+
+static bool curioClayTookQ() { return gSurvClay.tookQ; }
+
+// E on gravel ground: a small shovel-less dig, like sand.
+static bool curioGravelUse(Game& G, bool doIt, std::string& words) {
+  using S = Survival;
+  S& s = *G.surv;
+  if (G.pitch > -0.6f || G.footing() != synth::Steps::GRAVEL) return false;
+  words = "E  dig gravel";
+  if (doIt && s.clayIn <= 0) {
+    s.clayIn = 0.6f;
+    gSurvClay.gravel++;
+    G.jerk(0.03f);
+    G.sound.rock = 0.3f * G.loud();
+    const std::string msg = std::string("+1 Gravel (") + std::to_string(gSurvClay.gravel) + ")";
+    G.tell(msg.c_str(), 2.f);
+  }
+  return true;
+}
+
+// ---- Limestone outcrops ----
+// Natural limestone is mostly shallow warm marine carbonate (shelves, reefs, lagoons, ooid shoals) within
+// about 40 degrees of the equator, away from muddy river mouths. Small tufa/travertine deposits form at
+// freshwater springs, lake shores and marshes. The fields in LimestoneDepositType hold these settings.
+
+static uint64_t survMix64(uint64_t h) {
+  h ^= h >> 30;
+  h *= 0xbf58476d1ce4e5b9ull;
+  h ^= h >> 27;
+  h *= 0x94d049bb133111ebull;
+  h ^= h >> 31;
+  return h;
+}
+
+static uint64_t survLimeHash(int ix, int iz, uint64_t seed) {
+  const uint64_t h = seed ^ (uint64_t(uint32_t(ix)) * 0x9e3779b97f4a7c15ull) ^
+                     (uint64_t(uint32_t(iz)) * 0xc2b2ae3d27d4eb4full);
+  return survMix64(h);
+}
+
+static double survUnit(uint64_t h, int k) {
+  const uint64_t v = survMix64(h ^ (uint64_t(k + 1) * 0x9e3779b97f4a7c15ull));
+  return double(v >> 11) * (1.0 / 9007199254740992.0);
+}
+
+static void survLimeAround(Game& G) {
+  using sandbox::homestead::LimestoneKind;
+  using sandbox::homestead::limestoneDepositType;
+  gSurvClay.lime.clear();
+  gSurvClay.limeChart = G.W.chart.id;
+  gSurvClay.limeSeed = planet::worldSeed;
+  gSurvClay.limeX = G.eye.x;
+  gSurvClay.limeZ = G.eye.z;
+  if (G.surv->inCave) return;
+  static constexpr float kCell = 8.0f, kRadius = 42.0f;
+  const int r = int(std::ceil(kRadius / kCell));
+  const int cx = (int)std::floor(G.eye.x / kCell), cz = (int)std::floor(G.eye.z / kCell);
+  auto slopeAt = [&](float x, float z) {
+    const float h0 = G.groundAt(x, z), hx = G.groundAt(x + 1.2f, z), hz = G.groundAt(x, z + 1.2f);
+    return std::hypot(hx - h0, hz - h0) / 1.2f;
+  };
+  for (int dz = -r; dz <= r; dz++)
+    for (int dx = -r; dx <= r; dx++) {
+      const int ix = cx + dx, iz = cz + dz;
+      const uint64_t h = survLimeHash(ix, iz, planet::worldSeed);
+      const float x = (ix + 0.15f + 0.70f * float(survUnit(h, 0))) * kCell;
+      const float z = (iz + 0.15f + 0.70f * float(survUnit(h, 1))) * kCell;
+      if (std::hypot(x - G.eye.x, z - G.eye.z) > kRadius) continue;
+      const double roll = survUnit(h, 2);
+      if (roll > 0.24) continue;  // most cells have no outcrop
+      const planet::D3 n = G.W.chart.dir(x, z);
+      const double y = planet::height(n, true);
+      if (!(y > 0.4 && y < 60.0)) continue;
+      const double lat = std::fabs(n.y);
+      const bool warm = planet::clime(n).cold < 0.5 && lat <= 0.643;  // within about 40 degrees
+      planet::D3 grad;
+      const double v = planet::noise(21, n, &grad);
+      const double away = planet::R * std::fabs(v) / std::max(std::sqrt(planet::dot(grad, grad)), 1.0);
+      const bool nearRiver = planet::riverGate(n) > 0.5 && away < 14.0;
+      if (nearRiver) continue;
+      const double slope = slopeAt(x, z);
+      LimestoneKind kind;
+      bool made = false;
+      if (warm) {
+        const int pickT = int(survUnit(h, 3) * 3.0);
+        const LimestoneKind marine[3] = { LimestoneKind::ShelfGrainstone, LimestoneKind::ReefTalus,
+                                          LimestoneKind::LagoonalMud };
+        kind = marine[std::clamp(pickT, 0, 2)];
+        const auto& t = limestoneDepositType(kind);
+        if (y >= t.minHeightM && y <= t.maxHeightM && lat <= t.maxAbsLatDeg * 0.0174532925 && slope <= t.maxSlopeDeg * 0.0174532925 && roll < 0.16)
+          made = true;
+      }
+      if (!made) {
+        kind = LimestoneKind::TufaTravertine;
+        const auto& t = limestoneDepositType(kind);
+        const bool wet = planet::swamp(n, 99) > 0.35 || planet::oasis(n) > 0.55;
+        if (wet && y >= t.minHeightM && y <= t.maxHeightM && lat <= t.maxAbsLatDeg * 0.0174532925 &&
+            slope <= t.maxSlopeDeg * 0.0174532925 && roll < 0.12)
+          made = true;
+      }
+      if (!made) continue;
+      const uint64_t key = survMix64(h ^ (uint64_t(G.W.chart.id) * 0xc2b2ae3d27d4eb4full));
+      const int total = 6 + int(survUnit(h, 4) * 5.0);
+      const auto it = gSurvClay.limeUsed.find(key);
+      const int used = it == gSurvClay.limeUsed.end() ? 0 : it->second;
+      if (used >= total) continue;
+      SurvLimestone rock;
+      rock.key = key;
+      rock.chart = G.W.chart.id;
+      rock.seed = planet::worldSeed;
+      rock.pos = { x, G.groundAt(x, z) + 0.02f, z };
+      rock.size = 0.8f + 0.45f * float(survUnit(h, 5));
+      rock.turn = float(survUnit(h, 6) * 6.2831853);
+      rock.left = total - used;
+      rock.kind = kind;
+      gSurvClay.lime.push_back(rock);
+    }
+}
+
+static int survLimeLookedAt(const Game& G) {
+  static constexpr float kReach = 3.2f;
+  int best = -1;
+  float bestMiss = 1e9f;
+  const Vec3 e = G.eye, d = G.fwd();
+  const float dd = dot(d, d);
+  if (dd <= 1e-9f) return -1;
+  for (int i = 0; i < (int)gSurvClay.lime.size(); i++) {
+    const SurvLimestone& r = gSurvClay.lime[i];
+    if (r.chart != G.W.chart.id || r.seed != planet::worldSeed) continue;
+    const Vec3 c{ r.pos.x, r.pos.y + 0.22f * r.size, r.pos.z };
+    const Vec3 rel = Game::add(c, e, -1);
+    const float dist = leng(rel);
+    const float t = std::clamp(dot(rel, d) / dd, 0.f, kReach + 0.5f);
+    const Vec3 q = Game::add(e, d, t);
+    const float miss = leng(Game::add(q, c, -1));
+    if (dist > kReach + 0.5f || t < 0.1f) continue;
+    if (miss > std::max(0.18f, r.size * 0.45f + 0.12f)) continue;
+    if (miss < bestMiss) bestMiss = miss, best = i;
+  }
+  return best;
+}
+
+static int survBrickLookedAt(const Game& G) {
+  static constexpr float kReach = 3.2f;
+  int best = -1;
+  float bestMiss = 1e9f;
+  const Vec3 e = G.eye, d = G.fwd();
+  const float dd = dot(d, d);
+  if (dd <= 1e-9f) return -1;
+  for (int i = 0; i < (int)gSurvClay.bricks.size(); i++) {
+    const SurvBrick& sb = gSurvClay.bricks[i];
+    if (sb.chart != G.W.chart.id || sb.seed != planet::worldSeed) continue;
+    const Vec3 c{ sb.pos.x, sb.pos.y + sb.brick.height_m * 0.5f, sb.pos.z };
+    const Vec3 rel = Game::add(c, e, -1);
+    const float dist = leng(rel);
+    const float t = std::clamp(dot(rel, d) / dd, 0.f, kReach + 0.5f);
+    const Vec3 q = Game::add(e, d, t);
+    const float miss = leng(Game::add(q, c, -1));
+    if (dist > kReach + 0.5f || t < 0.1f) continue;
+    if (miss > std::max(0.12f, sb.brick.length_m * 0.5f + 0.08f)) continue;
+    if (miss < bestMiss) bestMiss = miss, best = i;
+  }
+  return best;
+}
+
+static bool curioBrickUse(Game& G, bool doIt, std::string& words) {
+  const int at = survBrickLookedAt(G);
+  if (at < 0) return false;
+  SurvBrick& sb = gSurvClay.bricks[at];
+  const sandbox::homestead::Brick& b = sb.brick;
+  const int pct = int(std::clamp(b.cure_fraction, 0.f, 1.f) * 100.f + 0.5f);
+  const char* title = survBrickKindTitle(b.material.kind);
+  char buf[160];
+  if (b.cure_fraction < 0.99f) {
+    if (b.material.kind == sandbox::homestead::WallMaterialKind::Concrete)
+      snprintf(buf, sizeof buf, "%s (0.5 m): cured %d%%. It hardens in wet air.", title, pct);
+    else if (b.material.kind == sandbox::homestead::WallMaterialKind::Hempcrete)
+      snprintf(buf, sizeof buf, "%s (0.5 m): cured %d%%. It hardens in air.", title, pct);
+    else
+      snprintf(buf, sizeof buf, "%s (0.5 m): cured %d%%. It dries in air and softens in rain.", title, pct);
+    words = buf;
+    if (doIt) G.tell("Let the brick cure first.", 2.f);
+    return true;
+  }
+  words = std::string("E  pick up the ") + title;
+  if (doIt) {
+    gSurvClay.stored.push_back(b);
+    gSurvClay.bricks.erase(gSurvClay.bricks.begin() + at);
+    G.sound.thud = 0.3f * G.loud();
+    const std::string msg = std::string("You pick up the ") + title + ".";
+    G.tell(msg.c_str(), 2.f);
+  }
+  return true;
+}
+
+static bool curioLimestoneUse(Game& G, bool doIt, std::string& words) {
+  using S = Survival;
+  const int at = survLimeLookedAt(G);
+  if (at < 0) return false;
+  SurvLimestone& r = gSurvClay.lime[at];
+  S& s = *G.surv;
+  const bool pick = s.hand >= 0 && S::tool(s.hand).mine > 0;
+  const auto& type = sandbox::homestead::limestoneDepositType(r.kind);
+  if (!pick) {
+    words = std::string(type.name) + " outcrop. A pickaxe breaks it into powder";
+    return true;
+  }
+  words = std::string("E  break ") + type.name + " into powder";
+  if (doIt) {
+    gSurvClay.powder++;
+    gSurvClay.limeUsed[r.key]++;
+    r.left--;
+    G.jerk(0.03f);
+    G.sound.rock = 0.55f * G.loud();
+    const std::string msg = std::string("+1 Limestone powder (") + std::to_string(gSurvClay.powder) + ")";
+    G.tell(msg.c_str(), 2.f);
+    if (r.left <= 0) gSurvClay.lime.erase(gSurvClay.lime.begin() + at);
+  }
+  return true;
+}
+
+static bool survIsVesselShape(int shape) {
+  using S = Survival;
+  return shape == S::H_JUG || shape == S::H_BOWL || shape == S::H_CUPS || shape == S::H_POT;
+}
+
+static const char* survVesselName(int shape) {
+  using S = Survival;
+  switch (shape) {
+    case S::H_JUG: return "jug";
+    case S::H_BOWL: return "bowl";
+    case S::H_CUPS: return "clay cup";
+    case S::H_POT: return "pot";
+    default: return "vessel";
+  }
+}
+
+static bool curioVesselUse(Game& G, Survival::Thing& t, bool doIt, std::string& words) {
+  if (!survIsVesselShape(t.shape)) return false;
+  const char* name = survVesselName(t.shape);
+  if (t.a) {
+    const int at = survPileNear(G, 3.4f);
+    if (at < 0) {
+      words = std::string("Full ") + name + ". Bring it to the pile and press E to pour";
+      return true;
+    }
+    SurvPile& p = gSurvClay.piles[at];
+    words = std::string("E  pour water from the ") + name + " on the pile";
+    if (doIt) {
+      p.water++;
+      t.a = 0;
+      G.sound.splash = 0.4f * G.loud();
+      const std::string msg = std::string("You pour water on the pile (") + std::to_string(p.water) + " water).";
+      G.tell(msg.c_str(), 2.4f);
+    }
+    return true;
+  }
+  const float* w = G.beach.stateAt(9);
+  if (w[3] > 0.f && std::hypot(w[0] - G.eye.x, w[2] - G.eye.z) < 2.8f) {
+    words = std::string("E  fill the ") + name + " with water";
+    if (doIt) {
+      t.a = 1;
+      G.sound.splash = 0.35f * G.loud();
+      const std::string msg = std::string("The ") + name + " is full of water.";
+      G.tell(msg.c_str(), 2.f);
+    }
+    return true;
+  }
+  return false;
+}
+
+static void curioClayHousekeeping(Game& G, float dt) {
+  using S = Survival;
+  const S& s = *G.surv;
+  if (gSurvClay.seed != planet::worldSeed || s.lived + 1e-3 < gSurvClay.lastLived) {
+    gSurvClay = SurvClayState{};
+    gSurvClay.seed = planet::worldSeed;
+  }
+  gSurvClay.seed = planet::worldSeed;
+  gSurvClay.lastLived = s.lived;
+  const float step = std::clamp(dt, 0.f, 0.5f);
+  if (step <= 0.f) return;
+  const double height = std::max(0.0, double(G.eye.y + G.W.datum));
+  const float temp = G.airTempC(G.under(), height);
+  const float rain = std::clamp(G.sky.rain, 0.f, 1.f);
+  for (SurvBrick& sb : gSurvClay.bricks) {
+    if (sb.chart != G.W.chart.id || sb.seed != planet::worldSeed) continue;
+    const float shelter = G.coveredAt(sb.pos) ? 1.f : 0.f;
+    sandbox::homestead::advance_brick_cure(sb.brick, temp, rain, shelter, double(step));
+  }
+  if (s.inCave) {
+    if (!gSurvClay.lime.empty() || gSurvClay.limeChart != 0) {
+      gSurvClay.lime.clear();
+      gSurvClay.limeChart = 0;
+    }
+    return;
+  }
+  if (gSurvClay.limeChart != G.W.chart.id || gSurvClay.limeSeed != planet::worldSeed ||
+      std::hypot(G.eye.x - gSurvClay.limeX, G.eye.z - gSurvClay.limeZ) > 5.f)
+    survLimeAround(G);
+}
+
+static void curioClayPrompt(Game& G, std::string& prompt) {
+  using S = Survival;
+  const S& s = *G.surv;
+  if (s.inCave || s.building >= 0 || s.making >= 0) return;
+  const int pileIdx = survPileNear(G, 3.2f);
+  Vec3 ground{};
+  const bool onGround = survClayGroundAt(G, ground);
+  std::string line;
+  if (pileIdx >= 0) {
+    const SurvPile& p = gSurvClay.piles[pileIdx];
+    int pick = -1;
+    for (int i = 0; i < kSurvBrickRecipes; i++)
+      if (survPileHasRecipe(p, i)) {
+        pick = i;
+        break;
+      }
+    if (pick >= 0) {
+      line = std::string("B  make ") + survBrickRecipe(pick).name + (s.creative ? " (free in creative)" : "");
+    } else if (s.creative) {
+      const int k = gSurvClay.sel >= kSurvRawCount ? gSurvClay.sel - kSurvRawCount : 0;
+      line = std::string("B  make ") + survBrickRecipe(k).name + " (free in creative)";
+    } else {
+      std::string why, bestWhy;
+      int best = 0;
+      size_t bestLen = (size_t)-1;
+      for (int i = 0; i < kSurvBrickRecipes; i++) {
+        survPileMissing(p, i, why);
+        if (why.size() < bestLen) bestLen = why.size(), best = i, bestWhy = why;
+      }
+      line = std::string("B  ") + survBrickRecipe(best).name + " needs " + bestWhy;
+    }
+    line += "   Pile: " + survPileContents(p);
+  }
+  if (s.hand < 0 && (onGround || pileIdx >= 0 || prompt.empty())) {
+    if (!line.empty()) line += "   ";
+    line += "Q  place " + survSelLabel(gSurvClay.sel) + " (" + std::to_string(survSelStock(G, gSurvClay.sel)) + ")";
+    line += "   R  choose";
+  }
+  if (line.empty()) return;
+  if (!prompt.empty()) prompt += "   ";
+  prompt += line;
+}
+
+// ---- local sliding snow track patch around the player ----
+// Only the deformation lives here: snow_depth comes from the elevation/weather snow formula and the base planet
+// surface is never changed. The patch scrolls in whole texels as the player walks.
+static float curioSnowDepthAt(Game& G, float x, float z) {
+  if ((G.surv && G.surv->inCave) || planet::body || G.bubble || planet::columnWorld()) return 0.f;
+  const planet::D3 n = G.W.chart.dir(x, z);
+  const double h = std::max(0.0, double(G.groundAt(x, z)) + G.W.datum);
+  const float temp = G.airTempC(n, h);
+  const float frost = float(sandbox::seasons::snowFraction(temp));
+  if (frost <= 0.01f) return 0.f;
+  const float cold = std::clamp((4.f - temp) / 12.f, 0.f, 1.f);
+  return frost * (0.10f + 0.34f * cold);
+}
+
+static void curioSnowTick(Game& G, float dt) {
+  if (G.surv && G.surv->inCave) {
+    G.snowDepthHere = 0.f;
+    return;
+  }
+  gSnowTracks.recenter({ G.eye.x, G.eye.z });
+  const float snowDepth = curioSnowDepthAt(G, G.eye.x, G.eye.z);
+  G.snowDepthHere = snowDepth;
+  if (snowDepth <= 0.01f) return;
+  const double height = std::max(0.0, double(G.eye.y + G.W.datum));
+  const float frost = float(sandbox::seasons::snowFraction(G.airTempC(G.under(), height)));
+  const float snowfallRate = 0.035f * frost * std::clamp(G.sky.rain, 0.f, 1.f);
+  if (snowfallRate > 1e-4f) gSnowTracks.relax_snowfall(std::clamp(dt, 0.f, 0.25f), snowfallRate);
+  if (G.stamp && !G.fly && !G.airborne && G.footing() == synth::Steps::SNOW) {
+    sandbox::snow::Vec2 dir{ G.vel.x, G.vel.z };
+    float len = std::hypot(dir.x, dir.z);
+    if (len < 0.05f) {
+      dir = { std::sin(G.yaw), std::cos(G.yaw) };
+      len = 1.f;
+    }
+    dir.x /= len;
+    dir.z /= len;
+    const Vec3 r = G.right();
+    const float side = G.leftFoot ? 0.11f : -0.11f;
+    const float fx = G.eye.x - r.x * side, fz = G.eye.z - r.z * side;
+    const float area = G.surv && G.surv->creative ? sandbox::snow::kFootCreativeAreaM2 : sandbox::snow::kFootAreaM2;
+    const float rho = sandbox::snow::snow_density_kg_m3(G.windy(), 3.f);
+    gSnowTracks.stamp_contact({ fx, fz }, dir, sandbox::snow::kFootHalfLen, sandbox::snow::kFootHalfWidth, snowDepth,
+                              sandbox::snow::kRiderWeightN, area, rho, sandbox::snow::kFootPackRatio);
+  }
+}
+
+// ---- indoor microclimate: nearby formed bricks set the shelter wall state ----
+
+struct SurvShelterClimate {
+  sandbox::homestead::RoomClimate room{};
+  sandbox::homestead::WallState wall{};
+  uint64_t chart = 0;
+  uint64_t seed = ~uint64_t(0);
+  double lastLived = -1.0;
+  Vec3 anchor{};
+  bool hasRoom = false;
+  bool indoors = false;
+  bool usedBricks = false;
+  int brickCount = 0;
+};
+SurvShelterClimate gSurvClimate;
+
+static float survClimateMixRatio(sandbox::homestead::WallMaterialKind kind) {
+  if (kind == sandbox::homestead::WallMaterialKind::Adobe) return 0.20f;
+  if (kind == sandbox::homestead::WallMaterialKind::Concrete) return 0.60f;
+  return 0.0f;
+}
+
+static bool survClimateWallFromBricks(const Game& G, Vec3 at) {
+  int count[4] = {};
+  float width[4] = {}, moisture[4] = {}, cure[4] = {}, erosion[4] = {};
+  for (const SurvBrick& sb : gSurvClay.bricks) {
+    if (sb.chart != G.W.chart.id || sb.seed != planet::worldSeed) continue;
+    if (std::fabs(sb.pos.y - at.y) > 5.f) continue;
+    if (std::hypot(sb.pos.x - at.x, sb.pos.z - at.z) > 8.f) continue;
+    const int k = int(sb.brick.material.kind);
+    if (k < 0 || k >= 4) continue;
+    count[k]++;
+    width[k] += sb.brick.width_m;
+    moisture[k] += sb.brick.moisture;
+    cure[k] += sb.brick.cure_fraction;
+    erosion[k] += sb.brick.rain_erosion;
+  }
+  int best = -1;
+  for (int k = 0; k < 4; k++)
+    if (count[k] > 0 && (best < 0 || count[k] > count[best])) best = k;
+  if (best < 0) return false;
+  const float n = float(count[best]);
+  const auto kind = static_cast<sandbox::homestead::WallMaterialKind>(best);
+  // One brick width makes one wall leaf; four or more bricks can make a second, thicker leaf.
+  const float layers = count[best] >= 4 ? 2.0f : 1.0f;
+  const float thickness = std::clamp((width[best] / n) * layers, 0.10f, 0.45f);
+  gSurvClimate.wall = sandbox::homestead::make_wall_state(kind, survClimateMixRatio(kind), thickness, moisture[best] / n);
+  gSurvClimate.wall.cure_fraction = std::clamp(cure[best] / n, 0.f, 1.f);
+  gSurvClimate.wall.rain_erosion = std::clamp(erosion[best] / n, 0.f, 1.f);
+  gSurvClimate.usedBricks = true;
+  gSurvClimate.brickCount = count[best];
+  return true;
+}
+
+static float survClimateHeating(const Game& G) {
+  const Survival& s = *G.surv;
+  if (G.homeWarm) return 1800.0f;
+  for (const Survival::Fire& f : s.fires) {
+    if (f.left <= 0) continue;
+    const Vec3 p = G.localOf(f.n, f.y);
+    if (std::hypot(p.x - G.eye.x, p.y - G.eye.y + 1.f, p.z - G.eye.z) < 4.f) return 1800.0f;
+  }
+  return 0.0f;
+}
+
+static void curioClimateTick(Game& G, float dt) {
+  using S = Survival;
+  S& s = *G.surv;
+  const double height = std::max(0.0, double(G.eye.y + G.W.datum));
+  const float outside = G.airTempC(G.under(), height);
+  if (gSurvClimate.seed != planet::worldSeed || gSurvClimate.chart != G.W.chart.id ||
+      s.lived + 1e-3 < gSurvClimate.lastLived) {
+    gSurvClimate = SurvShelterClimate{};
+    gSurvClimate.room.air_temp_c = outside;
+    gSurvClimate.room.volume_m3 = 36.0f;
+    gSurvClimate.room.wall_area_m2 = 24.0f;
+    gSurvClimate.room.air_changes_per_hour = 0.35f;
+    gSurvClimate.room.wall_mass_share = 0.02f;
+    gSurvClimate.wall = sandbox::homestead::make_wall_state(sandbox::homestead::WallMaterialKind::WattleAndDaub,
+                                                            0.0f, 0.12f, 0.15f);
+    gSurvClimate.wall.cure_fraction = 1.0f;
+    gSurvClimate.chart = G.W.chart.id;
+    gSurvClimate.seed = planet::worldSeed;
+  }
+  gSurvClimate.lastLived = s.lived;
+  const bool indoors = G.beach.indoors && !s.inCave;
+  if (indoors) {
+    gSurvClimate.anchor = G.eye;
+    gSurvClimate.hasRoom = true;
+    if (!survClimateWallFromBricks(G, gSurvClimate.anchor)) {
+      gSurvClimate.wall = sandbox::homestead::make_wall_state(sandbox::homestead::WallMaterialKind::WattleAndDaub,
+                                                              0.0f, 0.12f, 0.15f);
+      gSurvClimate.wall.cure_fraction = 1.0f;
+      gSurvClimate.usedBricks = false;
+      gSurvClimate.brickCount = 0;
+    }
+    gSurvClimate.room.heating_w = survClimateHeating(G);
+    gSurvClimate.room.solar_gain_w = 0.0f;
+    sandbox::homestead::step_indoor_microclimate(gSurvClimate.room, gSurvClimate.wall, outside, double(dt));
+    // Cold rooms pull warmth down; warm rooms add warmth. 15 C is the neutral point of this correction.
+    if (dt > 0.0f) {
+      s.warmth += dt * (gSurvClimate.room.air_temp_c - 15.0f) / 600.0f;
+      s.warmth = std::clamp(s.warmth, 0.f, 1.f);
+    }
+    gSurvClimate.indoors = true;
+  } else {
+    gSurvClimate.indoors = false;
+    gSurvClimate.room.heating_w = 0.0f;
+    if (gSurvClimate.hasRoom && std::hypot(G.eye.x - gSurvClimate.anchor.x, G.eye.z - gSurvClimate.anchor.z) < 10.f) {
+      sandbox::homestead::step_indoor_microclimate(gSurvClimate.room, gSurvClimate.wall, outside, double(dt));
+    } else {
+      gSurvClimate.hasRoom = false;
+      gSurvClimate.room.air_temp_c = outside;
+    }
+  }
+}
+
+static void curioClimatePrompt(Game& G, std::string& prompt) {
+  if (!gSurvClimate.indoors) return;
+  char buf[64];
+  const char* wall = gSurvClimate.usedBricks
+                         ? sandbox::homestead::wall_material_name(gSurvClimate.wall.material.kind)
+                         : "daub";
+  snprintf(buf, sizeof buf, "Room %.0f C (%s)", gSurvClimate.room.air_temp_c, wall);
+  if (!prompt.empty()) prompt += "   ";
+  prompt += buf;
+}
+
 }  // namespace
 
 // ---- what E does with them
@@ -943,10 +1848,15 @@ bool Game::curioUse(bool doIt, std::string& words) {
   if (s.inCave || seat >= 0 || s.building >= 0) return false;
   int piece, thing;
   const bool seen = lookedAt(piece, thing, 3.2f);
+  if (seen && thing >= 0 && survIsVesselShape(s.things[thing].shape)) {
+    if (curioVesselUse(*this, s.things[thing], doIt, words)) return true;
+  }
   if (!seen || thing < 0 || !isCurio(s.things[thing].shape)) {
     if (seen) return false;  // a piece or another thing: build/home/reach handle it
     if (gSurvCabin.active && curioCabinUse(*this, doIt, words)) return true;
     if (curioRaftUse(*this, doIt, words)) return true;
+    if (curioBrickUse(*this, doIt, words)) return true;
+    if (curioLimestoneUse(*this, doIt, words)) return true;
     if (curioClayUse(*this, doIt, words)) return true;
     if (curioCabinUse(*this, doIt, words)) return true;
     return false;
@@ -1180,6 +2090,7 @@ void Game::curioTick(float dt) {
   if (gSurvCabin.chart == s.cabinChart && gSurvCabin.house == s.cabinHouse && gSurvCabin.builder) cabinFields(*this, gSurvCabin);
   survRaftTick(*this, dt);
   curioSmokeTick(*this, dt);
+  curioClayHousekeeping(*this, dt);
   // Cave crawl hook: classify the low-roof pinches with CrawlWalker and lower the camera in curioHud.
   if (s.inCave) {
     if (!gSurvCrawl.wasInCave || gSurvCrawl.caveId != s.caveIs || !gSurvCrawl.walker) {

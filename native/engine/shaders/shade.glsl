@@ -728,10 +728,14 @@ void lookAt(vec2 p, vec4 s, vec3 V) {
   }
   if (snow > 0.0) {
     float h1 = grain > 0.0 ? hash3(ivec2(floor(p / 0.0022)), 1).z : 0.5;
-    alb = mix(alb, SNOWC * 1.18 * (0.97 + 0.05 * h1 * grain), snow);
+    vec2 snowP = snowPatchSample(p);
+    float packedSnow = clamp(snowP.y, 0.0, 1.0);
+    alb = mix(alb, SNOWC * 1.18 * (0.97 + 0.05 * h1 * grain) * (1.0 - 0.14 * packedSnow), snow);
     vec2 w = s.yz + driftSlope(p) * smoothstep(0.7, 0.2, length(s.yz));
+    if (snowP.x != 0.0 || packedSnow > 0.0) w += snowPatchSlope(p);
     if (fine > 0.0) w += 0.10 * fine * (vec2(vnoise(p * 90.0), vnoise(p * 90.0 + 50.0)) - 0.5);
     N = normalize(mix(N, normalize(vec3(-w.x, 1.0, -w.y)), snow));
+    alb = mix(alb, alb * vec3(0.86, 0.92, 1.02), packedSnow * snow);
     glint *= 1.0 - snow;
     gloss *= 1.0 - snow;
   }
