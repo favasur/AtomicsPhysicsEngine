@@ -1913,6 +1913,8 @@ void testGeologyTerrainBridge() {
   check(dug != nullptr && dug->radius == DigRadius, "excavation record keeps the dig radius");
   check(dug != nullptr && dug->nx == p.hit.anchor.nx && dug->ny == p.hit.anchor.ny && dug->nz == p.hit.anchor.nz,
         "excavation record keeps the full double hit direction");
+  // Copy the id before the next harvest adds a record and moves the stored excavation vector.
+  const uint64_t dugId = dug != nullptr ? dug->id : 0;
   check(!recordDig(world, store, p.hit), "a second dig at the same place does not add a duplicate excavation");
   check(store.excavationCount() == 1, "duplicate dig leaves the excavation count unchanged");
 
@@ -1927,7 +1929,7 @@ void testGeologyTerrainBridge() {
         "ground rock after a repeated dig matches strataAt at the deeper depth");
   probe.depth = secondDepth;
   const ExcavationRecord* deeper = store.findExcavationNear(world, probe);
-  check(deeper != nullptr && deeper->id != dug->id, "the repeated dig leaves a deeper excavation record");
+  check(deeper != nullptr && deeper->id != dugId, "the repeated dig leaves a deeper excavation record");
 }
 
 void testDeepStrataRubble() {
@@ -2597,6 +2599,8 @@ void testTunnelPortalMask() {
   check(node != nullptr, "the portal mouth node exists");
   if (node == nullptr) return;
   const uint64_t nodeId = node->id;
+  const ExcavationRecord mouthNode = *node;  // copy: widening changes the stored record in place
+  node = &mouthNode;
   PortalMask mask;
   const std::size_t oneCells = buildPortalMask(world, store, mask);
   check(oneCells > 0 && mask.count() == oneCells, "a 1.0 m drift that meets the surface marks portal cells");
@@ -4044,16 +4048,17 @@ void testCaveChamberCaveIns() {
   const ExcavationRecord* twice = store.findTunnelNodeById(in.nodeId);
   check(twice != nullptr && near(twice->collapse, 2.0 * CaveInCeilingRaise, 1e-12),
         "repeat natural cave-ins raise the ceiling up to the existing cap");
+  const ExcavationRecord twiceCopy = twice != nullptr ? *twice : ExcavationRecord{};
 
   // A timber beam within support reach stabilizes the same chamber: no new store or rubble writes.
   SupportBeam post;
   post.radius = 0.08;
   post.a = PlanetAnchor{ anchor.nx, anchor.ny, anchor.nz, anchor.height - wide.radius };
-  post.b = PlanetAnchor{ anchor.nx, anchor.ny, anchor.nz, anchor.height + wide.radius + twice->collapse };
+  post.b = PlanetAnchor{ anchor.nx, anchor.ny, anchor.nz, anchor.height + wide.radius + twiceCopy.collapse };
   check(store.addSupportBeam(world, post), "a timber beam supports the natural chamber check");
   const uint32_t revBefore = store.revision();
   const std::size_t bulkBefore = store.bulkCount();
-  NaturalCaveInResult held = caveInNaturalNode(world, store, *twice);
+  NaturalCaveInResult held = caveInNaturalNode(world, store, twiceCopy);
   check(!held.applied && !held.newlyStored && held.supported && held.widened &&
             store.revision() == revBefore && store.bulkCount() == bulkBefore && store.tunnelNodes(world).size() == 1,
         "a supported natural chamber does not cave in or write anything to the store");

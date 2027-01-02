@@ -7,7 +7,24 @@ struct News {
 };
 
 static constexpr News NEWS[] = {
-  { "Version 27.01.01: Roads, real vehicles and the sky", nullptr },
+  { "Version 27.01.02: Railways, clay and wild weather", nullptr },
+  { "Solid planets to land on",
+    "Mercury, Venus, Mars, Pluto, Ceres, Eris, Haumea and Makemake are playable worlds by default. Each has its own "
+    "surface seed, rock colours, gravity and World menu globe. Venus has dense yellow haze and Mars has thin dusty air; "
+    "the other solid worlds are airless. All of them can be landed on and dug, and the home system sky shows them." },
+  { "Solar System photometry and belts",
+    "Planets and major moons now carry empirical brightness curves with heliocentric positions and apparent magnitude at "
+    "retarded emission time, including Mars seasons, Uranus sub-latitudes, Neptune's drift, Saturn's oblate globe and "
+    "ice-ring opposition surge. Belt populations share a two-parameter magnitude law with taxonomy-derived albedo." },
+  { "World creation and space flight",
+    "One radius sets a planet's mass, surface gravity and escape speed from Earth's mean density. Flight between worlds "
+    "keeps its gentle response near a surface, accelerates without an upper cap in deep space and brakes smoothly toward "
+    "the next world." },
+  { "El Nino cycles and sinkholes",
+    "Earth-like equatorial oceans run a coupled recharge-discharge El Nino oscillator with seasonal phase locking and "
+    "seeded westerly wind bursts. Its rainfall dipole feeds storms, infiltration, landslides, liquefaction and "
+    "cover-collapse sinkholes whose cavity water, buoyancy and saturated cover pressure move through wet and dry spells; "
+    "the journal reports the dipole, rain multiplier and sinkhole state." },
   { "Survival: the restless planet is always on",
     "Every Survival world now moves: plates, faults, volcanoes, landslides and earthquakes run with no option to turn "
     "them off. The geological clock is slowed to about 4.75 years a second so crust jolts and quakes are rarer." },
@@ -20,13 +37,60 @@ static constexpr News NEWS[] = {
   { "Rafts and log cabins in Survival",
     "Tie logs into a raft, steer it with W/S/A/D and ride it. Build a log cabin step by step with E, then add a log, "
     "thatch or shingle roof. Raft motion and cabin state are saved." },
+  { "Clay deposits and hand forming",
+    "Four real clay types (kaolin, sedimentary grey-blue, fireclay and red alluvial) lie in continuous depth and "
+    "thickness fields with readable surface signs and no voxel grid. Dig clay in Survival and hand-form pots, coils and "
+    "slabs with press and pinch strokes: clay volume is conserved, seams must be welded, and Pit Kiln rules check wall "
+    "thickness, open floors and cavity volume before firing." },
+  { "Bricks, limestone and warm rooms",
+    "Combine piles of clay, sand, fibre, limestone powder, gravel and water into adobe, hempcrete or concrete bricks "
+    "that dry, carbonate or hydrate in the weather; limestone outcrops add marine, tufa and travertine deposits to "
+    "grind. Wall spans track moisture, cure, rain erosion and plaster, and feed a room climate model where thickness, "
+    "damp and binder cure set heat loss and indoor air temperature." },
+  { "Snow tracks and powder",
+    "Footsteps carve troughs and push compacted side berms into a sliding 32 m snow patch that stays locked to the "
+    "world. Contact pressure sets sink depth; loose powder drags and slows you, packed crust shades tighter with a "
+    "bluer tint and catches fewer glints, and fresh snowfall softens tracks over time." },
+  { "Crawl through narrow caves",
+    "Cave tunnels now pinch into low-roof, narrow crawl passages with smooth continuous profiles and irregular spacing. "
+    "You crouch automatically when headroom drops and crawl when it is lower still, with eye height and speed following "
+    "your posture until the roof rises again; posture is saved." },
   { "Storms howl and bend trees",
     "Blizzards and sandstorms now howl and throw gusting snow and sand puffs. Strong gusts shake trees and can uproot "
     "them with their roots showing at the base." },
-  { "Solid planets to land on",
-    "Mercury, Venus, Mars, Pluto, Ceres, Eris, Haumea and Makemake are playable worlds by default. Each has its own "
-    "surface seed, rock colours, gravity and World menu globe. Venus has dense yellow haze and Mars has thin dusty air; "
-    "the other solid worlds are airless. All of them can be landed on and dug, and the home system sky shows them." },
+  { "Global winds and driven storms",
+    "A three-cell global wind model spins surface winds with Coriolis terms, seasonal ITCZ shift and Rossby waves. "
+    "Blizzards, sandstorms and downhill avalanches advect with that wind, grow snow and sand lobes, throw gusting "
+    "particles and reduce visibility; storm wind drags loose parts, feeds wave height and sets the howl." },
+  { "Railways and the Sapsan",
+    "Build mainline or subway rail with R, single or double track with T, mainline or subway profile with V and station "
+    "nodes with C. Rails get ballast, sleepers, raised steel heads, level-crossing flangeway panels and tighter curve "
+    "and grade limits. Press B to spawn the red-and-cream Sapsan high-speed train: grade gravity slows climbs, Nadal "
+    "flange-climb limits cause derailment, bogies detach in two stages and couplers break." },
+  { "Bridges, tunnels and subways",
+    "Roads and rails classify every span as ground, viaduct or tunnel from clearance and crossings. Concrete piers and "
+    "portal gantry columns physically push bodies aside, stacked decks pick the right layer to stand on, and hillside "
+    "tunnels keep the land above intact, cut arch portals open and collide with vault walls and ceilings. Subway lines "
+    "add bored tubes, platforms and stairs, station caverns and strip lights." },
+  { "Vehicle physics, tyres and fleet parking",
+    "The headless vehicle core now takes plain SI chassis, any-number-of-wheels and drivetrain data, with spring-damper "
+    "suspension, critical-damping helpers and progressive bump stops. Pacejka Magic Formula tyres give load-sensitive "
+    "peak grip and a combined-slip ellipse, anti-roll transfers load into the friction circle, automatic shifts have a "
+    "delay and RPM gap, surface queries return heightfield or tunnel-floor grip and sink, and local gravity comes "
+    "straight from the world or interior. A 224-slot fleet keeps sleeping vehicles as static records until entered or "
+    "bumped." },
+  { "Water vessels on shared hull physics",
+    "Boats, kayaks and jet skis share one planet-anchored submerged-triangle hull solver. Every fixed tick clips each "
+    "hull triangle against the local wave surface, then adds Archimedes buoyancy at the shifted centre of buoyancy, "
+    "normal and tangential water drag, planing lift, hull-speed wave-making drag and wave slamming. Boats get vectored "
+    "propulsion and rudder foil lift with prop wash, kayaks get directional drag, righting-arm roll stability and "
+    "off-centre paddle strokes, and jet skis get momentum-flux waterjet thrust, off-throttle steering loss, airborne "
+    "pump unloading and rider weight shift." },
+  { "Vehicle spawner (F11)",
+    "Press F11 in the home sandbox to open a vehicle window: spawn a boat, kayak, jet ski or log raft on open water, or "
+    "a car, truck or bicycle on the ground. Drive the active craft with W/S and steer with A/D; the HUD shows speed in "
+    "knots or km/h." },
+  { "Version 27.01.01: Roads, real vehicles and the sky", nullptr },
   { "Road network and traffic",
     "Build a connected road network with junctions, pads and road signs. Roads carry real lane arrays, asphalt markings and "
     "lane-following traffic cars with procedural engine and tyre sound. Tier 1 traffic advances with kinematic lane stepping." },
@@ -37,20 +101,9 @@ static constexpr News NEWS[] = {
     "Assign per-lane left, straight, right and U-turn movements at junctions from the F8 lane-rule mode, with per-node "
     "U-turn policies. Procedural arrows on the asphalt are generated from the same lane-rule data." },
   { "Headless vehicle physics",
-    "A planet-anchored double-precision vehicle core takes plain SI chassis, any-number-of-wheels and drivetrain data "
-    "and simulates spring-damper suspension with critical-damping helpers and progressive bump stops, Pacejka Magic "
-    "Formula tyres with load-sensitive peak grip and a combined-slip ellipse, brakes, reverse, anti-roll load transfer, "
-    "engine RPM and sleeping. Surface queries return heightfield or tunnel-floor grip and sink, and local gravity comes "
-    "straight from the world or interior. Low-speed tyre relaxation holds static friction below 1.5 m/s, automatic "
-    "shifts have a delay and RPM gap, and asleep parked vehicles use static records outside the 224 live slots until "
-    "entered or bumped. A curved-planet lane follower keeps road vehicles on the lane surface." },
-  { "Water vessels on shared hull physics",
-    "Boats, kayaks and jet skis share one planet-anchored submerged-triangle hull solver. Every fixed tick clips each "
-    "hull triangle against the local wave surface, then adds Archimedes buoyancy at the shifted centre of buoyancy, "
-    "normal and tangential water drag, planing lift, hull-speed wave-making drag and wave slamming. Boats get vectored "
-    "propulsion and rudder foil lift with prop wash, kayaks get directional drag, righting-arm roll stability and "
-    "off-centre paddle strokes, and jet skis get momentum-flux waterjet thrust, off-throttle steering loss, airborne "
-    "pump unloading and rider weight shift." },
+    "A planet-anchored double-precision vehicle core simulates chassis, suspension, tyres, drivetrain, brakes, reverse, "
+    "anti-roll and sleeping. Low-speed tyre relaxation holds static friction below 1.5 m/s, and a curved-planet lane "
+    "follower keeps road vehicles on the lane surface." },
   { "Earth-scale surface and air",
     "Earth-radius worlds use relative-to-eye double precision, horizon-culled cube-sphere tiles, reversed-Z depth and "
     "metre-bounded local hazards. A continuous Rayleigh and Mie atmosphere shell grows from 12 km on small worlds to "
