@@ -28,11 +28,11 @@
 
 namespace {
 
-// ~95 geological years each real second: the first events arrive within a few tens of seconds of play, and the
-// cold slab still stays cold for a long session (its thermal time constant is ~24000 years).
-constexpr double TectonicSecondsPerRealSecond = 3.0e9;
+// ~4.75 geological years each real second: the first events arrive within several minutes of play, not seconds,
+// and the cold slab still stays cold for a long session (its thermal time constant is ~24000 years).
+constexpr double TectonicSecondsPerRealSecond = 1.5e8;
 constexpr double TectonicGeologicalStep = 1.0e8;  // one plate-world step, about 3.2 years
-constexpr int TectonicStepsPerTick = 12;          // catch-up limit for one frame (about 0.4 s of real time)
+constexpr int TectonicStepsPerTick = 12;          // catch-up limit for one frame
 constexpr int TectonicAdvanceGuard = 20000;       // most steps one explicit advance may run
 constexpr size_t TectonicLogSize = 4;
 constexpr double TectonicMillimetresPerYearPerMps = 3.15576e10;  // 1 m/s in mm per Julian year

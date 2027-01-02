@@ -5,6 +5,9 @@
 struct Herds;  // survival_beasts.inc
 struct BeastAnimal;
 
+// the local sliding snow deformation patch round the player (sandbox/snow_tracks.hpp)
+inline sandbox::snow::SnowTrackPatch gSnowTracks;
+
 struct Game {
   Beach beach;
   float eyeWide = 0;
@@ -17,6 +20,7 @@ struct Game {
   double last = 0, fps = 0;
   float tool[2] = {};
   bool stamp = false, held = false, mute = false;
+  float snowDepthHere = 0.f, snowDragNow = 0.f, snowSpeedNow = 1.f;  // local snow depth and contact feel
   std::wstring shot;
   tickets::Draft ticket;  // F1 report: screenshot, category and what the player wrote
   int ticketScroll = 0;
@@ -371,20 +375,40 @@ struct Game {
   // There is no air to carry sound out there: only a dull rest comes through your suit
   float loud() const { return mute ? 0.f : set_[Settings::VOLUME] * (inSpace ? 0.18f : 1.f); }
 
+  // ground-layer surface: terrain plus fill roadbeds and pads. Bridge decks are separate layers, so a ground-level body under
+  // an overpass is never teleported onto it.
   float groundAt(float x, float z) const {
     const planet::D3 n = W.chart.dir(x, z);
     return float(std::max(road::height(n, planet::height(n)), planet::body ? -1e9 : 0.0) - W.datum);
   }
 
+  // layered support for a body at bodyY (same local height as the return value): H_final plus every bridge deck covering
+  // (x, z) at or below bodyY + stepUp, picking the highest. Handles 2, 3 and 4 stacked decks without special cases.
+  float groundAt(float x, float z, float bodyY, float stepUp = 0.7f) const {
+    const planet::D3 n = W.chart.dir(x, z);
+    const road::SupportInfo s = road::support(n, planet::height(n), double(bodyY) + W.datum, double(stepUp));
+    return float(std::max(s.h, planet::body ? -1e9 : 0.0) - W.datum);
+  }
+
   double terrainAt(const planet::D3& n) const { return road::height(n, planet::height(n)); }
 
-  // the road or embankment height under x, z, when a road touches that place
+  // the road or embankment height under x, z, when a road touches that place (ground layer)
   bool roadGround(float x, float z, float& out) const {
     const planet::D3 n = W.chart.dir(x, z);
     bool on = false;
     const double h = road::height(n, planet::height(n), &on);
     if (!on) return false;
     out = float(std::max(h, planet::body ? -1e9 : 0.0) - W.datum);
+    return true;
+  }
+
+  // layered road support: picks the fill/deck at or below the body's feet plus stepUp
+  bool roadGround(float x, float z, float bodyY, float& out, float stepUp = 0.7f, bool* outTunnel = nullptr) const {
+    const planet::D3 n = W.chart.dir(x, z);
+    const road::SupportInfo s = road::support(n, planet::height(n), double(bodyY) + W.datum, double(stepUp));
+    if (outTunnel) *outTunnel = s.onTunnel;
+    if (!s.onRoad) return false;
+    out = float(std::max(s.h, planet::body ? -1e9 : 0.0) - W.datum);
     return true;
   }
 
@@ -396,9 +420,9 @@ struct Game {
   char roadToolInfo[200] = {};  // live preview line for the road tool HUD
   void makeRoads();
   void updateRoadMesh();
-  bool roadRaycast(double& x, double& z, float maxDist = 140.f) const;  // ray onto H_final in the view chart
+  bool roadRaycast(double& x, double& z, float maxDist = 140.f, bool horizonFallback = false) const;  // ray onto H_final; optionally clamp to horizon
   void updateRoadPreview();  // live snapped point, snap type, elevation and pending geometry
-  void roadTool(float dt);  // road placement and edit tool (F6) and marking editor (F8)
+  void roadTool(float dt);  // road placement and edit tool (Shift+T) and marking editor (F8)
   void roadTraffic(float dt);  // lane-graph autonomous traffic (F10)
 
   bool playable() const { return beach.live() && (beach.liveFrames > 4); }

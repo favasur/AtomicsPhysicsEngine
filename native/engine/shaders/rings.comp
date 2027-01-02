@@ -15,5 +15,6 @@ void main() {
   footG = max(DX, 0.6 * max(wide, r * 2.0 * pc.g.azHalf / float(SEG)));
   vec2 d = vec2(sin(a), cos(a)), p = pc.g.cam.xz + r * d;
   float y = heightOver(p, d, r, wide);
+  if (pc.k == 0u) y += snowDeltaH(p);  // local snow troughs and berms sit on the base land surface
   pc.g.TSH.d[MESH_AT + seg + (SEG + 1) * ring] = floatBitsToUint(y);
 }

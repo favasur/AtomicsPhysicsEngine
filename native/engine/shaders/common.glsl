@@ -204,6 +204,7 @@ layout(buffer_reference, scalar) buffer Globals {
   // the road and embankment strips (three vec4 per vertex: local x, height, local z, kind; normal xyz, lateral distance;
   // s, w, half width, distance to the segment end) and the terrain-override samples of the road network
   V4 ROADV, ROADG;
+  U1 SNOW;  // the local snow deformation patch round the player (floats read through uintBitsToFloat)
 };
 
 layout(push_constant, scalar) uniform PC {
@@ -213,6 +214,46 @@ layout(push_constant, scalar) uniform PC {
 }
 
 pc;
+
+// Bilinear sample of the local snow patch: x = delta_h (m), y = compaction (0 loose .. 1 packed).
+// Zero outside the patch or while it is off.
+vec2 snowPatchSample(vec2 p) {
+  U1 s = U1(pc.g.SNOW);
+  if (uintBitsToFloat(s.d[4]) < 0.5) return vec2(0.0);
+  float cs = uintBitsToFloat(s.d[2]);
+  if (!(cs > 0.0)) return vec2(0.0);
+  vec2 origin = vec2(uintBitsToFloat(s.d[0]), uintBitsToFloat(s.d[1]));
+  float resF = uintBitsToFloat(s.d[5]);
+  vec2 t = p / cs - 0.5 - origin;
+  float c = resF - 1.0;
+  if (t.x < 0.0 || t.y < 0.0 || t.x > c || t.y > c) return vec2(0.0);
+  int res = int(resF);
+  ivec2 i = ivec2(floor(t));
+  vec2 f = fract(t);
+  int x0 = i.x, z0 = i.y, x1 = min(x0 + 1, res - 1), z1 = min(z0 + 1, res - 1);
+  int a = 8 + 2 * (z0 * res + x0), b = 8 + 2 * (z0 * res + x1);
+  int a1 = 8 + 2 * (z1 * res + x0), b1 = 8 + 2 * (z1 * res + x1);
+  float dh = mix(mix(uintBitsToFloat(s.d[a]), uintBitsToFloat(s.d[b]), f.x),
+                 mix(uintBitsToFloat(s.d[a1]), uintBitsToFloat(s.d[b1]), f.x), f.y);
+  float cp = mix(mix(uintBitsToFloat(s.d[a + 1]), uintBitsToFloat(s.d[b + 1]), f.x),
+                 mix(uintBitsToFloat(s.d[a1 + 1]), uintBitsToFloat(s.d[b1 + 1]), f.x), f.y);
+  return vec2(dh, cp);
+}
+
+float snowDeltaH(vec2 p) { return snowPatchSample(p).x; }
+
+float snowCompaction(vec2 p) { return snowPatchSample(p).y; }
+
+// Slope of the snow patch height offset (metres per metre), from central differences one texel wide.
+vec2 snowPatchSlope(vec2 p) {
+  U1 s = U1(pc.g.SNOW);
+  if (uintBitsToFloat(s.d[4]) < 0.5) return vec2(0.0);
+  vec2 c = snowPatchSample(p);
+  if (abs(c.x) + c.y < 0.002) return vec2(0.0);
+  float e = max(uintBitsToFloat(s.d[2]), 1e-3);
+  return vec2(snowDeltaH(p + vec2(e, 0.0)) - snowDeltaH(p - vec2(e, 0.0)),
+              snowDeltaH(p + vec2(0.0, e)) - snowDeltaH(p - vec2(0.0, e))) / (2.0 * e);
+}
 
 // Liquid water density from the two-state model near its 4 C maximum; matches the model at 1..20 C.
 float waterDensityAt(float temperatureK) {
@@ -518,6 +559,7 @@ float roadSurface(vec2 p, float hTerrain) {
         wall = !bridge;
         reps = bridge ? -flag : -(flag + 50.0);
       }
+      if (has && bridge) has = false;  // bridge spans never displace terrain: the deck is a separate mesh and collision layer
       i = j + 1;
     }
     if (!has) continue;

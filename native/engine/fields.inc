@@ -7,6 +7,8 @@ static sandbox::weather::WeatherEvents gWeatherEvents;
 static bool gWeatherInit = false, gWeatherActive = false;
 static double gWeatherTime = 0.0, gWeatherStamp = -1.0;
 static uint64_t gWeatherAvalancheSeen = 0;
+static float gWeatherHowl = 0.f;
+static double gWeatherFellCool = 0.0;
 
 static sandbox::weather::Vec3 weatherVec(const planet::D3& d) { return { d.x, d.y, d.z }; }
 
@@ -19,8 +21,11 @@ static void weatherEventsOn(Game& game, float dt) {
   if (planet::body || game.bubble || planet::columnWorld() || planet::foreign || !game.beach.live() ||
       game.surv && game.surv->inCave) {
     gWeatherActive = false;
+    gWeatherHowl = 0.f;
+    sandbox::setWindHowlLevel(0.f);
     return;
   }
+  if (gWeatherInit) sandbox::setWindHowlLevel(gWeatherHowl);
   const double stamp = game.beach.simTime;
   if (!gWeatherInit) {
     sandbox::weather::WeatherConfig cfg;
@@ -80,14 +85,33 @@ static void weatherEventsOn(Game& game, float dt) {
     for (int i = 0; i < 3; i++) game.start(Game::DUST, p, 2.6f, 1.4f, 3.2f);
   }
 
-  // Sandstorm: visible blowing dust puffs around the player while the storm covers the site.
+  // Sandstorm and blizzard: visible gusting dust and snow puffs around the player.
   const double sand = gWeatherEvents.eventIntensityAt(viewer, sandbox::weather::EventKind::Sandstorm);
-  if (sand > 0.16 && game.fx.size() < 48) {
-    for (int i = 0; i < 2; i++) {
-      const float ang = Game::any(0.0f, 6.2831853f), rad = Game::any(2.0f, 9.0f);
+  const double bliz = gWeatherEvents.eventIntensityAt(viewer, sandbox::weather::EventKind::Blizzard);
+  const double storm = std::max(sand, 0.9 * bliz);
+  const sandbox::weather::WindSample windNow = gWeatherEvents.windAt(weatherVec(n), gWeatherTime);
+  const double windSpeed = windNow.valid ? windNow.speedMps : 0.0;
+  const float howl = float(std::clamp(storm * (0.35 + 0.65 * std::clamp(windSpeed / 22.0, 0.0, 1.0)), 0.0, 1.0));
+  gWeatherHowl = howl;
+  sandbox::setWindHowlLevel(howl);
+  if (storm > 0.16 && game.fx.size() < 64) {
+    const int count = storm > 0.55 ? 3 : 2;
+    for (int i = 0; i < count; i++) {
+      const float ang = Game::any(0.0f, 6.2831853f), rad = Game::any(2.0f, 10.0f);
       const float px = game.eye.x + std::cos(ang) * rad, pz = game.eye.z + std::sin(ang) * rad;
-      game.start(Game::DUST, { px, game.groundAt(px, pz) + 0.15f, pz }, 1.6f + float(sand), float(sand), 2.4f);
+      game.start(Game::DUST, { px, game.groundAt(px, pz) + 0.15f, pz }, 1.5f + float(storm) * 1.3f, 0.7f + float(storm),
+                 2.2f + float(storm) * 0.8f);
     }
+  }
+  // Strong storm gusts shake and uproot some trees near the player, exposing their roots at the base.
+  gWeatherFellCool -= h;
+  if (storm > 0.50 && gWeatherFellCool <= 0.0 && game.falling.size() < 9) {
+    const float ang = Game::any(0.0f, 6.2831853f), rad = Game::any(7.0f, 23.0f);
+    const float px = game.eye.x + std::cos(ang) * rad, pz = game.eye.z + std::sin(ang) * rad;
+    const Vec3 p{ px, game.groundAt(px, pz), pz };
+    game.fellTrees(p, 1.0f + 0.8f * float(storm));
+    if (!game.falling.empty()) game.sound.creak = 0.55f * game.loud();
+    gWeatherFellCool = 1.4 + Game::any(0.0f, 1.8f) * (1.2 - float(storm));
   }
 }
 

@@ -806,6 +806,24 @@ struct Survival {
 
   std::vector<Wreck> wrecks;
 
+  // Saved state of the custom rafts, log cabins and cave crawl posture (survival_curios.inc).
+  struct RaftSave {
+    uint64_t id = 0;
+    float seedBase = 0;
+    int logs = 4;
+    planet::D3 n;
+    double height = 0;
+    Quat q;
+    Vec3 v{}, w{};
+  };
+  std::vector<RaftSave> rafts;
+  bool cabinActive = false, cabinRoof = false;
+  uint64_t cabinChart = 0;
+  int cabinHouse = -1, cabinRoofShape = 0;
+  std::vector<int> cabinMask;
+  int crawlPosture = 0;
+  float crawlDrop = 0;
+
   static constexpr float WIDE = 3.0f, HIGH = 2.7f, SILL = 0.2f;  // SILL: the top of a floor, where walls stand
   std::vector<House> houses;
   std::vector<Piece> pieces;
@@ -1064,6 +1082,16 @@ struct Survival {
     if (work.shape >= 0 && work.tempT >= 0) fprintf(h, "workT %g\n", work.tempT);
     for (auto& [id, o] : generators)
       fprintf(h, "generator %llu %g %d %g %g\n", (unsigned long long)id, o.burn, o.on ? 1 : 0, o.wireT, o.wireHeat);
+    for (const RaftSave& r : rafts)
+      fprintf(h, "raft %llu %g %d %.12g %.12g %.12g %.12g %g %g %g %g %g %g %g %g %g %g\n", (unsigned long long)r.id, r.seedBase,
+              r.logs, r.n.x, r.n.y, r.n.z, r.height, r.q.x, r.q.y, r.q.z, r.q.w, r.v.x, r.v.y, r.v.z, r.w.x, r.w.y, r.w.z);
+    if (cabinHouse >= 0 || cabinActive || cabinRoof || !cabinMask.empty()) {
+      fprintf(h, "cabin %d %llu %d %d %d %d", cabinActive ? 1 : 0, (unsigned long long)cabinChart, cabinHouse,
+              cabinRoof ? 1 : 0, cabinRoofShape, (int)cabinMask.size());
+      for (int v : cabinMask) fprintf(h, " %d", v);
+      fprintf(h, "\n");
+    }
+    if (crawlPosture || crawlDrop > 0.001f) fprintf(h, "crawl %d %g\n", crawlPosture, crawlDrop);
     if (fclose(h) == 0) platform::replaceFile(t, file);
   }
 
@@ -1188,7 +1216,29 @@ struct Survival {
         if (good && n >= 0 && n < (int)things.size()) things[n].integrity = std::clamp(v, 0.f, 1.f);
       } else if (!strcmp(k, "breath")) good = fscanf(h, "%f", &breath) == 1;
       else if (!strcmp(k, "stamina")) good = fscanf(h, "%f", &stamina) == 1;
-      else break;
+      else if (!strcmp(k, "raft")) {
+        RaftSave r;
+        int logs = 4;
+        good = fscanf(h, "%llu %g %d %lf %lf %lf %lf %f %f %f %f %f %f %f %f %f %f", &id, &r.seedBase, &logs, &r.n.x, &r.n.y,
+                      &r.n.z, &r.height, &r.q.x, &r.q.y, &r.q.z, &r.q.w, &r.v.x, &r.v.y, &r.v.z, &r.w.x, &r.w.y, &r.w.z) == 17;
+        if (good && logs >= 1 && logs <= 64) r.id = id, r.logs = logs, rafts.push_back(r);
+      } else if (!strcmp(k, "cabin")) {
+        int active = 0, roof = 0, count = 0;
+        good = fscanf(h, "%d %llu %d %d %d %d", &active, &id, &cabinHouse, &roof, &cabinRoofShape, &count) == 6;
+        if (good) {
+          cabinActive = active != 0;
+          cabinChart = id;
+          cabinRoof = roof != 0;
+          cabinMask.clear();
+          for (int i = 0; i < count && good; i++) {
+            int m = 0;
+            good = fscanf(h, "%d", &m) == 1;
+            if (good) cabinMask.push_back(m);
+          }
+        }
+      } else if (!strcmp(k, "crawl")) {
+        good = fscanf(h, "%d %f", &crawlPosture, &crawlDrop) == 2;
+      } else break;
     }
     fclose(h);
     warmth = std::clamp(warmth, 0.f, 1.f);

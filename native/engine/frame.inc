@@ -417,6 +417,8 @@ void Game::frame(double dt) {
   g.grab[1] = std::clamp(0.18f * brush / 0.35f, 0.075f, 0.34f);
   g.grab[2] = 0.70f * g.grab[1];
   g.grab[3] = tip * tip * (3 - 2 * tip);
+  curioSnowTick(*this, float(std::min(dt, 0.05)));
+  beach.setSnow(gSnowTracks, snowDepthHere, snowDepthHere > 0.01f);
   float side = leftFoot ? 0.11f : -0.11f;
   g.foot[0] = eye.x - g.right.x * side;
   g.foot[1] = eye.z - g.right.z * side;

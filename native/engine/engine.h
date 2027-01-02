@@ -113,6 +113,11 @@ struct Beach {
   static constexpr VkDeviceSize ROAD_BYTES = (VkDeviceSize)ROAD_VERTS * 48;
   static constexpr VkDeviceSize ROADG_BYTES = (2 + 2 * (VkDeviceSize)ROAD_SAMPLES) * 16;
   vk::Buffer ROADV, ROADVstage, ROADG, ROADGstage;
+  // the local snow deformation patch (sandbox/snow_tracks.hpp): header + delta_h and compaction per texel
+  static constexpr int SNOW_RES = 256;
+  static constexpr VkDeviceSize SNOW_BYTES = (8 + 2 * (VkDeviceSize)SNOW_RES * SNOW_RES) * sizeof(float);
+  vk::Buffer SNOW[FRAMES], SNOWstage[FRAMES];
+  uint32_t snowRevision = 0, snowCopied = ~0u;
   VkPipeline roadDraw = nullptr, roadDrawU = nullptr;  // the road strips: above and under water
   uint32_t roadVerts = 0;
   uint32_t roadRevision = 0, roadCopied = ~0u;
@@ -184,6 +189,7 @@ private:
   struct Now;
 
 public:
+  void setSnow(const sandbox::snow::SnowTrackPatch& patch, float snowDepth, bool active);
   void makePackPipelines(vk::Context& c);
   void drawPacked(VkCommandBuffer c, const Now& now);
   void drawOver(VkCommandBuffer c, const Now& now);
@@ -641,7 +647,7 @@ private:
                                            &PT, &CNT, &BIN, &TILE, &SKC,  &CLD, &FX,  &RK,  &DRW, &TSH,  &INST, &TDR, &TUN, &PORTAL,
                                            &ROADV, &ROADG };
     for (int i = 0; i < 2; i++) all.insert(all.end(), { &U[i], &S[i], &M[i], &F[i], &B[i], &TP[i] });
-    for (int i = 0; i < FRAMES; i++) all.insert(all.end(), { &Bv[i], &MTv[i], &MBv[i], &BSHv[i] });
+    for (int i = 0; i < FRAMES; i++) all.insert(all.end(), { &Bv[i], &MTv[i], &MBv[i], &BSHv[i], &SNOW[i] });
     return all;
   }
 
@@ -751,6 +757,10 @@ inline void Beach::makeBuffers(vk::Context& c) {
   ROADVstage = c.buffer(ROAD_BYTES, false);
   ROADG = c.buffer(ROADG_BYTES, true);
   ROADGstage = c.buffer(ROADG_BYTES, false);
+  for (int i = 0; i < FRAMES; i++) {
+    SNOW[i] = c.buffer(SNOW_BYTES, true);
+    SNOWstage[i] = c.buffer(SNOW_BYTES, false);
+  }
   if (planet::wild) makeSurvival();
   for (auto& x : UIV) x = c.buffer(UIMAX * 32 + Crafting::ASK, false);
 }

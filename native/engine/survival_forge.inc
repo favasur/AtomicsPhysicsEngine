@@ -606,7 +606,7 @@ const char* Game::goalWords() const {
   static constexpr const char* G[GOALS] = {
     "Gather flint, a stick and fibre, then make a flint knife (Tab)", "Make a stone axe",
     "Make a stone pickaxe", "Make a campfire or a shelter before the night",
-    "Find clay: look down at the river bank or in the swamp", "Build a workbench",
+    "Find clay: look down at a clay seam, river bank or swamp", "Build a workbench",
     "Build a furnace of stone and clay", "Lay logs in your campfire for charcoal",
     "Find green copper ore in a cave", "Smelt a copper bar in the furnace",
     "Make a copper pickaxe at the workbench", "Go deeper into the caves for iron ore",

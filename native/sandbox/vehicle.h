@@ -653,6 +653,22 @@ class Vessel {
   const VesselForces& lastForces() const { return lastForces_; }
   void setVelocityLocal(Vec3 v) { state_.velocityLocal = v; }
   void setAngularVelocityLocal(Vec3 w) { state_.angularVelocityLocal = w; }
+  // Sync a loose floating body from its world state without clearing the fixed-step accumulator.
+  void setWorldState(const PlanetAnchor& anchor, const Quat& orientation, const Vec3& velocityLocal,
+                     const Vec3& angularVelocityLocal) {
+    Vec3 n{ anchor.nx, anchor.ny, anchor.nz };
+    if (lengthOf(n) < 1e-12) n = { 0.0, 0.0, 1.0 };
+    n = normalized(n);
+    state_.anchor.nx = n.x; state_.anchor.ny = n.y; state_.anchor.nz = n.z;
+    state_.anchor.height = std::isfinite(anchor.height) ? anchor.height : 0.0;
+    state_.orientation = normalized(orientation);
+    state_.velocityLocal = velocityLocal;
+    state_.angularVelocityLocal = angularVelocityLocal;
+    asleep_ = false;
+    sleepTimer_ = 0.0;
+    parkedRecord_ = VesselStaticRecord{};
+  }
+  void setTimeSeconds(double seconds) { if (std::isfinite(seconds)) timeSeconds_ = seconds; }
   Vec3 comLocal() const { return dynamicComLocal_; }
   double engineRpm() const { return engineRpm_; }
   bool jetIntakeSubmerged() const { return jetIntakeSubmerged_; }
@@ -766,3 +782,9 @@ double stepKinematicAlongLane(Vehicle& vehicle, const VehicleSurfaceQuery& surfa
 // Engine bridge headers: app.cpp includes vehicle.h at global scope, so the weather-event declarations are
 // available inside the engine include namespace without changing the protected app.cpp include list.
 #include "weather_events.h"
+// Unprotected gameplay modules share the same global-scope bridge for the engine .inc hooks.
+#include "clay_forming.h"
+#include "wood_raft.h"
+#include "log_cabin.h"
+#include "cave_crawl.h"
+#include "snow_tracks.hpp"

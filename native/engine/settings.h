@@ -72,7 +72,6 @@ struct Settings {
     SYNCMODE,
     WORLD_RADIUS,
     CLOSE_DETAIL,
-    RESTLESS,
     COUNT
   };
 
@@ -191,7 +190,6 @@ struct Settings {
     // the sandbox world, from the next start (planet.h worldRadius). Earth's mean radius is the default.
     { "planet_km", "Planet radius (km)", WORLDPAGE, SLIDER, 120, 10000, 6371, false, {} },
     { "close_detail", "Close-up surface detail", LOOK, SLIDER, 0, 2, 1, false, {} },
-    { "restless_planet", "Survival on the restless planet", WORLDPAGE, CHECK, 0, 1, 0, false, {} },
   };
   enum { WINDOWED, BORDERLESS, FULLSCREEN };
   static constexpr const char* WINDOWS[3] = { "Windowed", "Borderless window", "Full screen" };

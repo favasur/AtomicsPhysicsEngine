@@ -107,12 +107,24 @@ std::string testClimes(void (*pump)()) {
                  return y > 10 && y < 45 && c.desert + c.jungle + c.blossom + c.cold < 0.02 && slope(p) < 0.15;
                },
                90, 400),
-           cold = find(
-               [&](D3 p) {
-                 const double y = H(p);
-                 return y > 10 && y < 60 && C(p).cold > 0.97 && slope(p) < 0.15;
-               },
-               120, 900),
+           cold = [&] {
+             // cold land lies toward the poles; scan both cold caps for gentle walkable snow
+             D3 best = home;
+             double bestScore = -1e9;
+             for (int sgn : { 1, -1 })
+               for (double y = 0.82; y <= 0.99; y += 0.01) {
+                 const double r = std::sqrt(std::max(0.0, 1 - y * y));
+                 for (int i = 0; i < 720; i++) {
+                   const double a = 2 * planet::PI * i / 720;
+                   const D3 p = planet::unit({ r * std::cos(a), sgn * y, r * std::sin(a) });
+                   const double h = H(p);
+                   if (h < 6 || h > 120 || C(p).cold < 0.97) continue;
+                   const double q = C(p).cold - 4 * slope(p) - 0.001 * std::fabs(h - 25);
+                   if (q > bestScore) bestScore = q, best = p;
+                 }
+               }
+             return best;
+           }(),
            creek = find(
                [&](D3 p) {
                  const double y = H(p);
@@ -262,6 +274,16 @@ std::string testClimes(void (*pump)()) {
       }
       note("  walked %.1f m, slid %.2f m; %d cells pressed, deepest %.3f m, packed away %.4f m3\n", walked, slid, pressed,
            deepest, gone * planet::DX * planet::DX);
+      float minDh = 0.f, maxComp = 0.f;
+      for (const auto& cell : gSnowTracks.cells) {
+        minDh = std::min(minDh, cell.delta_h);
+        maxComp = std::max(maxComp, cell.compaction);
+      }
+      note("  snow patch: deepest %.3f m, compaction %.2f, speed factor %.2f, drag %.2f\n", minDh, maxComp, G.snowSpeedNow,
+           G.snowDragNow);
+      if (!onIce)
+        say("the snow patch holds carved tracks and slows deep powder",
+            minDh < -0.05f && maxComp > 0.2f && G.snowSpeedNow < 0.95f && G.snowDragNow > 0.05f);
       G.yaw += 3.14159f;
       G.pitch = -0.5f;
       run(40);

@@ -14,6 +14,12 @@ layout(location = 3) in vec4 vRoad;
 layout(location = 4) in float vSeg;
 layout(location = 0) out vec4 o;
 
+// subway tunnel strip lights repeat every 14 m along the liner; this returns the light pool at arc length s
+float subwayLamp(float s) {
+  const float d = abs(fract(s / 14.0 + 0.5) - 0.5) * 14.0;
+  return 1.0 - smoothstep(1.8, 6.2, d);
+}
+
 // lane arrow glyphs in the (s, w) frame: p is (along travel, left of travel) from the glyph centre
 float arrowLine(vec2 p, vec2 a, vec2 b, float halfW, float aa) {
   const vec2 e = b - a;
@@ -225,7 +231,7 @@ void main() {
   vec3 V = normalize(pc.g.cam - vP), N = normalize(vN);
   if (dot(N, V) < 0.0) N = -N;
   float grain = n3(vP * 2.7), fine = n3(vP * 23.0);
-  if (vKind > 21.5) {
+  if (vKind > 21.5 && vKind < 28.5) {
     // vehicle spawner window drawn in the road pass: 22 panel, 23 border, 24 tile, 25 selected tile,
     // 26 icon light, 27 icon dark, 28 idle accent
     vec3 col = vKind < 22.5 ? vec3(0.035, 0.075, 0.095)
@@ -236,6 +242,33 @@ void main() {
              : vKind < 27.5 ? vec3(0.03, 0.06, 0.07)
              : vec3(0.40, 0.58, 0.63);
     o = vec4(col, 1.0);
+    return;
+  }
+  if (vKind > 28.5) {
+    // subway bore: 30 concrete/cast-iron liner with ring joints, 31 platform deck, 32 emissive strip light
+    const float s = vRoad.x, w = vRoad.y;
+    const float lamp = subwayLamp(s);
+    if (vKind > 31.5) {
+      packLit(N, 1.0);
+      o = vec4(finish(vec3(2.4, 1.85, 0.92), vP), 1.0);
+      return;
+    }
+    vec3 base;
+    if (vKind < 30.5) {
+      const float ring = fract(s / 0.8);
+      const float joint = 1.0 - smoothstep(0.015, 0.060, min(ring, 1.0 - ring));
+      base = mix(vec3(0.19, 0.19, 0.18), vec3(0.34, 0.33, 0.31), 0.6 * grain + 0.4 * fine);
+      base *= 0.70 + 0.30 * (1.0 - joint);
+    } else {
+      const vec3 tile = mix(vec3(0.33, 0.32, 0.29), vec3(0.48, 0.46, 0.42), grain);
+      const float seam = max(step(0.95, fract(s / 0.7)), step(0.95, fract(abs(w) / 0.7)));
+      base = tile * (0.84 + 0.16 * (1.0 - seam));
+      base = mix(base, vec3(0.86, 0.72, 0.16), (1.0 - smoothstep(0.05, 0.10, abs(abs(w) - (vRoad.z + 0.35)))) * 0.70);
+    }
+    const vec3 lit = base * (ambient() * 0.28 + vec3(1.15, 0.98, 0.72) * (0.20 + 0.95 * lamp));
+    packLit(N, 0.0);
+    cloudy = cloudLight(vP);
+    o = vec4(finish(lit, vP), 1.0);
     return;
   }
   if (vKind > 12.5) {
@@ -266,7 +299,59 @@ void main() {
     return;
   }
   vec3 alb;
-  if (vKind < 0.5) alb = mix(vec3(0.082, 0.084, 0.088), vec3(0.125, 0.127, 0.130), 0.7 * grain + 0.3 * fine);
+  if (vKind < -0.5) {
+    // railway track bed: crushed ballast across [-W,+W], transverse sleepers every ~0.65 m and raised steel rail heads
+    // at w_track +- 0.7175 m. The rail head uses a short tangent-space parallax and bevel normal like thermoplastic paint.
+    // vKind -1 mainline, -2 subway open ramp, -3 subway bore, -4 subway station bore.
+    const float s = vRoad.x, w = vRoad.y, W = vRoad.z;
+    const float aw = abs(w);
+    const bool subway = vKind < -1.5;
+    const float ballast = 0.65 * grain + 0.35 * fine;
+    vec3 bed = subway ? mix(vec3(0.165, 0.165, 0.158), vec3(0.265, 0.258, 0.242), ballast)
+                      : mix(vec3(0.235, 0.225, 0.205), vec3(0.385, 0.365, 0.335), ballast);
+    // sleepers embed into the ballast on fixed arc-length spacing; shoulders remain loose gravel
+    const float sleeperBand = step(fract(s / 0.65 + 0.08), 0.26) * (1.0 - smoothstep(W - 0.36, W - 0.18, aw));
+    vec3 sleeper = subway ? mix(vec3(0.10, 0.10, 0.095), vec3(0.19, 0.185, 0.17), 0.5 + 0.5 * grain)
+                          : mix(vec3(0.135, 0.105, 0.075), vec3(0.235, 0.195, 0.140), 0.5 + 0.5 * grain);
+    bed = mix(bed, sleeper, sleeperBand * 0.92);
+    // double track uses two centres at +-1.9 m, single track at 0
+    const float centre = W > 3.2 ? (w >= 0.0 ? 1.9 : -1.9) : 0.0;
+    const float dr = abs(w - centre) - 0.7175;
+    const float ad = abs(dr);
+    // short view-dependent parallax toward the rail web/side and bevel normal from the head profile
+    const float viewTilt = clamp(V.y * 0.35, -0.35, 0.35);
+    const float head = (1.0 - smoothstep(0.040, 0.068, ad + 0.015 * viewTilt)) * (1.0 - sleeperBand * 0.15);
+    const float bevel = smoothstep(0.020, 0.055, ad) * head;
+    bed = mix(bed, vec3(0.050, 0.055, 0.060), head * 0.40);
+    bed = mix(bed, vec3(0.560, 0.585, 0.610), head * (0.62 + 0.30 * bevel));
+    bed = mix(bed, vec3(0.86, 0.88, 0.90), head * (1.0 - smoothstep(0.006, 0.020, ad)) * 0.55);
+    // subway third/fourth conductor rails beside the running rails: twin raised copper/steel rails with the same
+    // tangent-space parallax and bevel normal path
+    if (subway) {
+      const float third = abs(abs(w - centre) - 1.02) - 0.045;
+      const float at = abs(third);
+      const float chead = (1.0 - smoothstep(0.030, 0.058, at + 0.014 * viewTilt));
+      const float cbevel = smoothstep(0.015, 0.045, at) * chead;
+      bed = mix(bed, vec3(0.10, 0.085, 0.065), (1.0 - smoothstep(0.09, 0.14, at)) * 0.50);
+      bed = mix(bed, vec3(0.095, 0.085, 0.070), chead * 0.35);
+      bed = mix(bed, vec3(0.72, 0.55, 0.24), chead * (0.66 + 0.28 * cbevel));
+      bed = mix(bed, vec3(0.98, 0.84, 0.48), chead * (1.0 - smoothstep(0.006, 0.018, at)) * 0.55);
+      N = normalize(N + vec3(float(cbevel) * 0.22, 0.0, float(chead - 0.5) * 0.12));
+    }
+    // flange scrape darkening beside the sleepers (recent derailment scars)
+    const float scrape = (1.0 - smoothstep(0.75, 1.45, abs(aw - (W - 0.55)))) * smoothstep(0.35, 0.7, grain);
+    bed = mix(bed, vec3(0.075, 0.068, 0.058), scrape * 0.45);
+    alb = bed;
+    N = normalize(N + vec3(float(bevel) * 0.25, 0.0, float(head - 0.5) * 0.15));
+    if (vKind < -2.5) {
+      // underground rail: lit by the tunnel strip lights instead of sunlight
+      const vec3 lit = alb * (ambient() * 0.22 + vec3(1.0, 0.88, 0.62) * (0.14 + 0.95 * subwayLamp(s)));
+      packLit(N, 0.0);
+      cloudy = cloudLight(vP);
+      o = vec4(finish(lit, vP), 1.0);
+      return;
+    }
+  } else if (vKind < 0.5) alb = mix(vec3(0.082, 0.084, 0.088), vec3(0.125, 0.127, 0.130), 0.7 * grain + 0.3 * fine);
   else if (vKind < 1.5) alb = mix(vec3(0.230, 0.190, 0.130), vec3(0.170, 0.240, 0.105), 0.55 * grain + 0.45 * fine);
   else if (vKind < 3.5) alb = mix(vec3(0.42, 0.41, 0.38), vec3(0.55, 0.54, 0.50), 0.6 * grain + 0.4 * fine);  // retaining wall
   else if (vKind < 4.5) alb = mix(vec3(0.36, 0.35, 0.33), vec3(0.47, 0.46, 0.43), 0.7 * grain + 0.3 * fine);  // pier concrete
@@ -274,7 +359,7 @@ void main() {
   else if (vKind < 6.5) alb = mix(vec3(0.42, 0.45, 0.47), vec3(0.58, 0.61, 0.63), grain);  // guardrail steel
   else if (vKind < 7.5) alb = mix(vec3(0.24, 0.21, 0.17), vec3(0.33, 0.29, 0.23), 0.6 * grain + 0.4 * fine);  // roadside lot gravel
   else alb = mix(vec3(0.45, 0.09, 0.07), vec3(0.65, 0.18, 0.12), grain);  // traffic car paint
-  if (vKind < 0.5 && vRoad.w >= 0.0) {
+  if (vKind > -0.5 && vKind < 0.5 && vRoad.w >= 0.0) {
     const float s = vRoad.x, w = vRoad.y, W = vRoad.z, edgeDist = vRoad.w;
     const float aw = abs(w);
     // crosswalk bars near either end of a segment, hidden outside the junction approach
@@ -290,7 +375,7 @@ void main() {
     alb = mix(alb, vec3(0.70, 0.70, 0.67) * wear, bars);
     alb = mix(alb, vec3(0.78, 0.78, 0.74) * wear, edge);
     alb = mix(alb, paint * wear, clamp(paintA, 0.0, 1.0));
-  } else if (vKind < 0.5 && vRoad.w < -1.5) {
+  } else if (vKind > -0.5 && vKind < 0.5 && vRoad.w < -1.5) {
     // junction pad: vRoad = (local pad x, local pad z, pad header record index, -2). The pad record holds the node's
     // marking rule; arm records follow the polygon vertices. Everything is drawn procedurally here.
     const int hdr = int(vRoad.z + 0.5);
@@ -303,6 +388,23 @@ void main() {
     const float laneW = h1.y;
     const vec2 q = vRoad.xy;
     float white = 0.0, yellow = 0.0;
+    if ((marks & 32) != 0) {
+      // level crossing pad: timber/rubber flangeway panels with warning stripes instead of road crosswalks
+      const float panel = step(abs(q.x), laneW * 0.62) * step(abs(q.y), laneW * 0.62);
+      const float groove = max(1.0 - smoothstep(0.04, 0.08, abs(abs(q.y) - 0.7175)),
+                              1.0 - smoothstep(0.04, 0.08, abs(abs(q.x) - 0.7175)));
+      vec3 panelCol = mix(vec3(0.19, 0.13, 0.085), vec3(0.30, 0.21, 0.13), grain);
+      alb = mix(alb, panelCol, panel * 0.92);
+      alb = mix(alb, vec3(0.025, 0.025, 0.028), groove * 0.85);
+      const float stripe = step(0.5, fract((q.x + abs(q.y)) / 0.55)) * step(abs(max(abs(q.x), abs(q.y))), laneW * 0.78) * (1.0 - panel);
+      alb = mix(alb, vec3(0.92, 0.70, 0.10), stripe * 0.88);
+      float sunX = max(dot(N, pc.g.sun), 0.0);
+      if (sunX > 0.0) sunX *= sunVisible(vP.xz, vP.y, -1);
+      packLit(N, sunX);
+      cloudy = cloudLight(vP);
+      o = vec4(finish(alb / PI * (sunlight() * sunX + ambient() * (0.6 + 0.4 * N.y)), vP), 1.0);
+      return;
+    }
     // arm records: (outward dir x, z, half width, -3), (distance to pad edge, leaving lanes, approaching lanes, -3)
     // Lanes keep right: approaching lanes sit on the +side of the outward arm direction, leaving lanes on -side.
     const int arm0 = hdr + 1 + polyN;
