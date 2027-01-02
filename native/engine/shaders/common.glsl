@@ -26,13 +26,6 @@ layout(buffer_reference, scalar) buffer V4 { vec4 d[]; };
 
 layout(buffer_reference, scalar) buffer U1 { uint d[]; };
 
-// The local sliding snow patch (sandbox/snow_tracks.hpp): header, then delta_h and compaction per texel.
-layout(buffer_reference, scalar) buffer SnowPatch {
-  vec4 origin;  // origin cell x, origin cell z, cell size (m), snow depth at the player (m)
-  vec4 params;  // x: 1 while snow tracks are on, y: texels along a side
-  float d[];    // two per texel: delta_h (m, < 0 trough, > 0 berm), compaction 0..1
-};
-
 layout(buffer_reference, scalar, buffer_reference_align = 8) buffer Pairs { uvec2 d[]; };
 
 #include "planet.glsl"
@@ -211,7 +204,7 @@ layout(buffer_reference, scalar) buffer Globals {
   // the road and embankment strips (three vec4 per vertex: local x, height, local z, kind; normal xyz, lateral distance;
   // s, w, half width, distance to the segment end) and the terrain-override samples of the road network
   V4 ROADV, ROADG;
-  SnowPatch SNOW;  // the local snow deformation patch round the player
+  U1 SNOW;  // the local snow deformation patch round the player (floats read through uintBitsToFloat)
 };
 
 layout(push_constant, scalar) uniform PC {
@@ -225,21 +218,25 @@ pc;
 // Bilinear sample of the local snow patch: x = delta_h (m), y = compaction (0 loose .. 1 packed).
 // Zero outside the patch or while it is off.
 vec2 snowPatchSample(vec2 p) {
-  SnowPatch s = SnowPatch(pc.g.SNOW);
-  if (s.params.x < 0.5) return vec2(0.0);
-  float cs = s.origin.z;
+  U1 s = U1(pc.g.SNOW);
+  if (uintBitsToFloat(s.d[4]) < 0.5) return vec2(0.0);
+  float cs = uintBitsToFloat(s.d[2]);
   if (!(cs > 0.0)) return vec2(0.0);
-  vec2 t = p / cs - 0.5 - s.origin.xy;
-  float c = s.params.y - 1.0;
+  vec2 origin = vec2(uintBitsToFloat(s.d[0]), uintBitsToFloat(s.d[1]));
+  float resF = uintBitsToFloat(s.d[5]);
+  vec2 t = p / cs - 0.5 - origin;
+  float c = resF - 1.0;
   if (t.x < 0.0 || t.y < 0.0 || t.x > c || t.y > c) return vec2(0.0);
-  int res = int(s.params.y);
+  int res = int(resF);
   ivec2 i = ivec2(floor(t));
   vec2 f = fract(t);
   int x0 = i.x, z0 = i.y, x1 = min(x0 + 1, res - 1), z1 = min(z0 + 1, res - 1);
   int a = 8 + 2 * (z0 * res + x0), b = 8 + 2 * (z0 * res + x1);
   int a1 = 8 + 2 * (z1 * res + x0), b1 = 8 + 2 * (z1 * res + x1);
-  float dh = mix(mix(s.d[a], s.d[b], f.x), mix(s.d[a1], s.d[b1], f.x), f.y);
-  float cp = mix(mix(s.d[a + 1], s.d[b + 1], f.x), mix(s.d[a1 + 1], s.d[b1 + 1], f.x), f.y);
+  float dh = mix(mix(uintBitsToFloat(s.d[a]), uintBitsToFloat(s.d[b]), f.x),
+                 mix(uintBitsToFloat(s.d[a1]), uintBitsToFloat(s.d[b1]), f.x), f.y);
+  float cp = mix(mix(uintBitsToFloat(s.d[a + 1]), uintBitsToFloat(s.d[b + 1]), f.x),
+                 mix(uintBitsToFloat(s.d[a1 + 1]), uintBitsToFloat(s.d[b1 + 1]), f.x), f.y);
   return vec2(dh, cp);
 }
 
@@ -249,11 +246,11 @@ float snowCompaction(vec2 p) { return snowPatchSample(p).y; }
 
 // Slope of the snow patch height offset (metres per metre), from central differences one texel wide.
 vec2 snowPatchSlope(vec2 p) {
-  SnowPatch s = SnowPatch(pc.g.SNOW);
-  if (s.params.x < 0.5) return vec2(0.0);
+  U1 s = U1(pc.g.SNOW);
+  if (uintBitsToFloat(s.d[4]) < 0.5) return vec2(0.0);
   vec2 c = snowPatchSample(p);
   if (abs(c.x) + c.y < 0.002) return vec2(0.0);
-  float e = max(s.origin.z, 1e-3);
+  float e = max(uintBitsToFloat(s.d[2]), 1e-3);
   return vec2(snowDeltaH(p + vec2(e, 0.0)) - snowDeltaH(p - vec2(e, 0.0)),
               snowDeltaH(p + vec2(0.0, e)) - snowDeltaH(p - vec2(0.0, e))) / (2.0 * e);
 }
